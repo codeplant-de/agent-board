@@ -352,7 +352,7 @@ test('a misspelt key at any level is a warning naming the nearest known key, not
 
 test('an unknown key close to no known one lists the keys of its level', () => {
   assert.deepEqual(configWarnings({ backend: { command: ['/x'] } }), [
-    'unknown key "backend", ignored; known here: machine, lanes, defaultCwd, pauseAfterMinutes, inactivityMinutes, maxRunHours, autoUpdate, agents, repos, dirs, usageLimits, titlePrompt',
+    'unknown key "backend", ignored; known here: machine, lanes, defaultCwd, pauseAfterMinutes, inactivityMinutes, maxRunHours, autoUpdate, agents, repos, dirs, usageLimits, titlePrompt, intakeScripts',
   ]);
 });
 
@@ -540,4 +540,76 @@ test('a dirs entry takes ciIgnore, a list of 1 to 20 valid check-name patterns',
       /dirs\["\/a"\]\.ciIgnore must be a list of 1 to 20 check names/,
       JSON.stringify(ciIgnore).slice(0, 40),
     );
+});
+
+const SCRIPT = { command: ['/opt/gr.sh', 'acme/app=/work/app'], mode: 'batch', every: '10m', dir: '/work/app' };
+
+test('intakeScripts is undefined without the key, and a script is read with its defaults', () => {
+  assert.equal(parseConfig(valid).intakeScripts, undefined);
+  const config = parseConfig({
+    ...valid,
+    intakeScripts: { 'github-reviews': SCRIPT, inbox: { command: ['x'], mode: 'stream', dir: '~/work' } },
+  });
+  assert.deepEqual(config.intakeScripts, {
+    'github-reviews': {
+      command: ['/opt/gr.sh', 'acme/app=/work/app'],
+      mode: 'batch',
+      everyMs: 600_000,
+      timeoutMs: 300_000,
+      dir: '/work/app',
+      close: true,
+    },
+    inbox: { command: ['x'], mode: 'stream', dir: `${homedir()}/work`, close: true },
+  });
+});
+
+test('a batch script takes its own timeout and close:false; durations read as the flags do', () => {
+  const config = parseConfig({
+    ...valid,
+    intakeScripts: { a: { ...SCRIPT, every: '1h30m', timeout: '2h', close: false } },
+  });
+  assert.deepEqual(
+    [config.intakeScripts?.['a']?.everyMs, config.intakeScripts?.['a']?.timeoutMs, config.intakeScripts?.['a']?.close],
+    [90 * 60_000, 120 * 60_000, false],
+  );
+});
+
+test('a bad intakeScripts entry is refused with a pointed message', () => {
+  const refused = (intakeScripts: unknown, message: RegExp): void =>
+    assert.throws(() => parseConfig({ ...valid, intakeScripts }), message, JSON.stringify(intakeScripts));
+  refused([], /intakeScripts must be an object keyed by script name/);
+  refused({ 'Bad Name': SCRIPT }, /intakeScripts name "Bad Name" must be lowercase letters, digits and hyphens/);
+  refused({ '-a': SCRIPT }, /must be lowercase letters/);
+  refused({ ['a'.repeat(41)]: SCRIPT }, /must be lowercase letters/);
+  refused({ a: 'x' }, /intakeScripts\.a must be an object/);
+  refused(
+    { a: { ...SCRIPT, extra: 1 } },
+    /intakeScripts\.a has no setting "extra" \(it takes command, mode, every, timeout, dir, close\)/,
+  );
+  refused({ a: { ...SCRIPT, mode: 'sometimes' } }, /a\.mode must be "batch" or "stream"/);
+  refused({ a: { ...SCRIPT, command: 'run.sh' } }, /a\.command must be a list of 1 to 100 strings/);
+  refused({ a: { ...SCRIPT, command: [] } }, /a\.command must be a list/);
+  refused({ a: { ...SCRIPT, command: ['x', 3] } }, /a\.command must be a list/);
+  refused({ a: { ...SCRIPT, command: ['x\0y'] } }, /a\.command must be a list/);
+  refused({ a: { ...SCRIPT, command: ['x'.repeat(5000)] } }, /a\.command must be a list/);
+  refused({ a: { ...SCRIPT, command: [''] } }, /a\.command must start with the program to run/);
+  refused({ a: { ...SCRIPT, dir: 'relative/dir' } }, /a\.dir must be an absolute path/);
+  refused({ a: { ...SCRIPT, dir: undefined } }, /a\.dir must be an absolute path/);
+  refused({ a: { ...SCRIPT, every: undefined } }, /a\.every is required for a batch script/);
+  refused({ a: { ...SCRIPT, every: '30s' } }, /a\.every: "30s" is not a duration/);
+  refused({ a: { ...SCRIPT, every: 10 } }, /a\.every must be a duration such as "10m"/);
+  refused({ a: { ...SCRIPT, every: '0m' } }, /a\.every: a duration must be longer than zero/);
+  refused({ a: { ...SCRIPT, timeout: 'soon' } }, /a\.timeout: "soon" is not a duration/);
+  refused({ a: { ...SCRIPT, close: 'yes' } }, /a\.close must be true or false/);
+  refused({ a: { command: ['x'], mode: 'stream', dir: '/w', every: '10m' } }, /a\.every belongs to a batch script/);
+  refused({ a: { command: ['x'], mode: 'stream', dir: '/w', timeout: '10m' } }, /a\.timeout belongs to a batch script/);
+  refused(
+    Object.fromEntries(Array.from({ length: 51 }, (_, index) => [`s${index}`, SCRIPT])),
+    /lists more than 50 scripts/,
+  );
+});
+
+test('intakeScripts is a known key, and the removed intake key stays a warning of its own', () => {
+  assert.deepEqual(configWarnings({ ...valid, intakeScripts: { a: SCRIPT } }), []);
+  assert.deepEqual(configWarnings({ ...valid, intake: {} }), [REMOVED_INTAKE]);
 });

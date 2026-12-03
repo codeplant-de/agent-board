@@ -6,12 +6,13 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { isSafeTaskId } from '@agent-board/shared';
+import { isIntakeName, INTAKE_NAME_RULE } from '../config/config.mts';
 import { ReportedFailure, UsageError } from '../cli.mts';
 import { plainLine } from '../output/terminal.mts';
 import { logFile } from '../worker/logs.mts';
 import { AGENT_NAMES, agentFile, agentLabel, agentLog, agentTarget, bootstrapCommand } from './launchd.mts';
 import type { AgentName } from './launchd.mts';
-import { LISTEN_SERVICE, WATCH_SERVICE } from './setup.mts';
+import { INTAKE_SCRIPTS_SERVICE, LISTEN_SERVICE, WATCH_SERVICE } from './setup.mts';
 import type { SetupDeps } from './setup.mts';
 import { SystemError } from './system.mts';
 
@@ -25,6 +26,7 @@ const SERVICES: Record<WorkerUnit, string> = {
   dispatch: 'agent-board-dispatch.service',
   listen: LISTEN_SERVICE,
   watch: WATCH_SERVICE,
+  'intake-scripts': INTAKE_SCRIPTS_SERVICE,
 };
 const RESTARTED_UNIT: Record<WorkerUnit, string> = { ...SERVICES, dispatch: 'agent-board-dispatch.timer' };
 
@@ -140,17 +142,41 @@ function sinceTime(text: string): string {
 
 const isWorkerUnit = (word: string): word is WorkerUnit => WORKER_UNITS.some((unit) => unit === word);
 
-// Prints the log of one unit (or all of them) or of a task. A task's log is the file its worker wrote on the machine that ran it.
+export const INTAKE_LOG_PREFIX = 'intake:';
+
+// Prints the log of one unit (or all of them), of a task or of an intake script. A task's log is the file its worker wrote on the
+// machine that ran it; an intake script's is the file the intake unit wrote (`intake:<name>`).
 export async function showLogs(deps: LogsDeps, target: string | undefined, flags: LogsFlags): Promise<void> {
   const count = lineCount(flags.lines);
   const follow = flags.follow ? ['-f'] : [];
+  if (target?.startsWith(INTAKE_LOG_PREFIX) === true) {
+    const name = target.slice(INTAKE_LOG_PREFIX.length);
+    if (!isIntakeName(name))
+      throw new UsageError(
+        `"${plainLine(name).slice(0, 40)}" is not the name of an intake script (${INTAKE_NAME_RULE})`,
+      );
+    if (flags.since !== undefined)
+      throw new UsageError('--since works for the units on Linux only; use --lines for the end of a log');
+    const file = join(deps.logDir, 'intake', `${name}.log`);
+    return runLogs(
+      deps,
+      tailArgv(
+        count,
+        follow,
+        [file],
+        () => `this machine has no log for the intake script ${name}: ${file} does not exist`,
+      ),
+    );
+  }
   const isTask = target !== undefined && !isWorkerUnit(target);
   if (flags.since !== undefined && (isTask || deps.platform !== 'linux'))
     throw new UsageError('--since works for the units on Linux only; use --lines for the end of a log');
   const since = flags.since === undefined ? [] : [`--since=${sinceTime(flags.since)}`];
   if (isTask) {
     if (!isSafeTaskId(target))
-      throw new UsageError(`"${plainLine(target).slice(0, 40)}" is not ${WORKER_UNITS.join(', ')} or a task id`);
+      throw new UsageError(
+        `"${plainLine(target).slice(0, 40)}" is not ${WORKER_UNITS.join(', ')}, intake:<script> or a task id`,
+      );
     const file = logFile(deps.logDir, target);
     return runLogs(
       deps,

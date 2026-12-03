@@ -52,8 +52,13 @@ export const LISTEN_SERVICE = `agent-board-${LISTEN_NAME}.service`;
 const WATCH_NAME: ToolUnitName = 'watch';
 export const WATCH_SERVICE = `agent-board-${WATCH_NAME}.service`;
 
+// The intake unit runs the intake scripts of config.json (`board intake`). Its name is not `intake`: setup deletes the files of the
+// removed built-in intake, which had that name.
+const INTAKE_SCRIPTS_NAME: ToolUnitName = 'intake-scripts';
+export const INTAKE_SCRIPTS_SERVICE = `agent-board-${INTAKE_SCRIPTS_NAME}.service`;
+
 // The services that keep running code until they are restarted.
-export const LONG_RUNNING_SERVICES = [LISTEN_SERVICE, WATCH_SERVICE];
+export const LONG_RUNNING_SERVICES = [LISTEN_SERVICE, WATCH_SERVICE, INTAKE_SCRIPTS_SERVICE];
 
 // Exit 75 is `flock -E 75`: another tick holds the lock, which is not a failure.
 const UNITS: Record<
@@ -101,7 +106,7 @@ export interface RenderInput {
   // The absolute path of flock.
   flock: string;
   // The command that runs `internal <name>`.
-  command: (name: UnitName | 'listen' | 'watch') => string[];
+  command: (name: UnitName | 'listen' | 'watch' | 'intake-scripts') => string[];
 }
 
 export function renderUnits({ flock, command }: RenderInput): UnitFile[] {
@@ -190,7 +195,29 @@ RestartSec=5
 WantedBy=default.target
 `,
   };
-  return [...timed, listen, watch];
+  const intakeScripts: UnitFile = {
+    file: INTAKE_SCRIPTS_SERVICE,
+    text: `[Unit]
+Description=agent-board intake unit: runs the intake scripts of config.json and schedules what they print
+# systemd must keep restarting it, not give up.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# PATH is for the scripts it runs, which find gh and board on it.
+Environment=PATH=${UNIT_PATH}
+ExecStart=${command('intake-scripts').map(quoteExecArg).join(' ')}
+Restart=always
+RestartSec=5
+# Stopping signals the unit only; it ends the scripts itself (SIGTERM, then SIGKILL after 10 s).
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
+`,
+  };
+  return [...timed, listen, watch, intakeScripts];
 }
 
 export function unitDirectory(env: Record<string, string | undefined>): string {
@@ -328,7 +355,7 @@ function installCopy(deps: SetupDeps, path: string, file: string, text: string):
   return true;
 }
 
-// macOS: two launchd agents in ~/Library/LaunchAgents, written as copies and loaded into the user's gui domain. A loaded
+// macOS: the launchd agents in ~/Library/LaunchAgents, written as copies and loaded into the user's gui domain. A loaded
 // agent whose file changed is loaded again; with --enable every agent is.
 async function setupDarwin(deps: SetupDeps, flags: SetupFlags): Promise<void> {
   const { launchd } = deps;
@@ -367,7 +394,7 @@ async function setupDarwin(deps: SetupDeps, flags: SetupFlags): Promise<void> {
   };
   if (flags.enable) {
     for (const agent of agents) await load(agent);
-    deps.print('loaded the dispatch agent, the listener and the watch agent');
+    deps.print('loaded the dispatch agent, the listener, the watch agent and the intake agent');
     return;
   }
   const loaded = await Promise.all(agents.map((agent) => launchd.loaded(agent.name)));
@@ -378,7 +405,7 @@ async function setupDarwin(deps: SetupDeps, flags: SetupFlags): Promise<void> {
   }
   if (loaded.every(Boolean))
     deps.print(
-      `the dispatch, listener and watch agents are loaded already; the next tick runs the new files. To restart the listener and the watch agent: launchctl kickstart -k ${agentTarget(launchd.uid, 'listen')} ${agentTarget(launchd.uid, 'watch')}`,
+      `the dispatch, listener, watch and intake agents are loaded already; the next tick runs the new files. To restart the listener, the watch agent and the intake agent: launchctl kickstart -k ${agentTarget(launchd.uid, 'listen')} ${agentTarget(launchd.uid, 'watch')} ${agentTarget(launchd.uid, 'intake-scripts')}`,
     );
   else
     deps.print(
@@ -397,7 +424,7 @@ async function removeIntakeUnits(deps: SetupDeps): Promise<void> {
   await deps.run('systemctl', ['--user', 'stop', 'agent-board-intake.service']).catch(() => undefined);
   for (const file of leftover) rmSync(join(deps.unitDir, file), { force: true });
   deps.print(
-    `removed ${leftover.map((file) => join(deps.unitDir, file)).join(' and ')}: the built-in intake no longer exists; run the github-reviews script instead`,
+    `removed ${leftover.map((file) => join(deps.unitDir, file)).join(' and ')}: the built-in intake no longer exists; register the github-reviews script with board intake add instead`,
   );
 }
 
@@ -435,13 +462,16 @@ export async function setup(deps: SetupDeps, flags: SetupFlags): Promise<void> {
   }
   if (flags.enable) {
     await deps.run('systemctl', ['--user', 'enable', '--now', ...ENABLE_UNITS]);
-    deps.print('enabled and started the dispatch timer, the listener and the watch unit');
+    deps.print('enabled and started the dispatch timer, the listener, the watch unit and the intake unit');
   } else {
     const enabled = await Promise.all(ENABLE_UNITS.map((unit) => deps.unitEnabled?.(unit) ?? Promise.resolve(false)));
     if (enabled.every(Boolean))
       deps.print(
-        'the timer, the listener and the watch unit are enabled already; the next tick runs the new units, and the listener and the watch unit once they are restarted: systemctl --user restart agent-board-listen agent-board-watch',
+        'the timer, the listener, the watch unit and the intake unit are enabled already; the next tick runs the new units, and the others once they are restarted: systemctl --user restart agent-board-listen agent-board-watch agent-board-intake-scripts',
       );
-    else deps.print(`Enable the timer, the listener and the watch unit when you are ready:\n  ${ENABLE_COMMAND}`);
+    else
+      deps.print(
+        `Enable the timer, the listener, the watch unit and the intake unit when you are ready:\n  ${ENABLE_COMMAND}`,
+      );
   }
 }
