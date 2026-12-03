@@ -233,7 +233,7 @@ Update the server first; against an older one `push` and `rm --board` refuse wit
 - The first apply on a machine moves its own definition of each board name (an `agents/` file or a `config.json` entry) to `agents.replaced/`. Push one agent at a time and check `board agents` on the other machines.
 - Read the accepted limit under [Agents on the board](workers.md#agents-on-the-board) before you push: a run that reads the data key can push a definition every machine applies.
 
-### Titles you can rename, and agent-written titles (CLI 0.33.0)
+### Titles you can rename, and agent-written titles (CLI 0.34.0)
 
 A new server feature, `task.title`. You can rename a task in any state from its page, or with `board task <task> set title` and `unset title`. A task you leave unnamed gets a title from the worker after its run's first turn (see [Titles](usage.md#titles)). A migration adds `title_set` and the sealed `agent_title` to `task`. Every task you have counts as named, so nothing gets renamed, and no version number is raised.
 
@@ -241,7 +241,7 @@ Update the server first. A server without `task.title` makes `set title` and `un
 
 ### A new version supersedes a keyed task (CLI 0.33.0)
 
-A new server feature, `task.supersede`, and the flag `board schedule --supersede` (with `--key` and `--version`). A differing version then also replaces the work of a task in Todo, Waiting or Running, where it used to be `exists (busy)`. A migration adds two columns to `task`. Nothing changes for the tasks you have, and no version number is raised (see [Scripts](usage.md#scripts)).
+A new server feature, `task.supersede`, and the flag `board schedule --supersede` (with `--key` and `--version`). A differing version then also replaces the work of a task in Todo, Waiting or Running, where it used to be `exists (busy)`. A migration adds two columns to `task`. Nothing changes for the tasks you have, and `MIN_CLIENT` stays where it is (see [Scripts](usage.md#scripts)).
 
 Update the server first. A server without `task.supersede` makes the flag refuse with "the board server does not support superseding yet; update the board server", and nothing else changes. The example `github-reviews.sh` passes the flag, so update the server before you update that script.
 
