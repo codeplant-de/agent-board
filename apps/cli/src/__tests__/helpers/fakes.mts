@@ -235,7 +235,7 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
     },
     async addTask(draft) {
       state.writes.push(
-        `create ${draft.title} | ${draft.input} | ${taskLabels({ input: draft.input, createdBy: draft.createdBy ?? 'user' }).join(',')}${draft.dedupeKey ? ` | key ${draft.dedupeKey}` : ''}`,
+        `create ${draft.title} | ${draft.input} | ${taskLabels({ input: draft.input, createdBy: draft.createdBy ?? 'user' }).join(',')}${draft.dedupeKey ? ` | key ${draft.dedupeKey}` : ''}${draft.group === undefined ? '' : ` | group ${draft.group}`}`,
       );
       const { dedupeKey } = draft;
       const existing = state.tasks.find((candidate) => {
@@ -281,6 +281,7 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
       if (patch.input !== undefined) state.writes.push(`input ${id}: ${patch.input}`);
       if (patch.sessionId !== undefined) state.writes.push(`session ${id}: ${patch.sessionId}`);
       if (patch.next !== undefined) state.writes.push(`next ${id}: ${patch.next}`);
+      if (patch.group !== undefined) state.writes.push(`group ${id}: ${patch.group}`);
       if (patch.workdir !== undefined) state.writes.push(`workdir ${id}: ${patch.workdir}`);
       if (patch.notBefore !== undefined)
         state.writes.push(`notBefore ${id}: ${patch.notBefore?.toISOString() ?? 'cleared'}`);
@@ -700,6 +701,9 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
     // The fake keeps heads as they are, so a test reads them as written.
     async indexHead(sha) {
       return sha;
+    },
+    async indexGroup(group) {
+      return group;
     },
   };
   return state;

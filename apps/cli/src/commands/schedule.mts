@@ -17,9 +17,11 @@ import {
   isModelName,
   isPriority,
   isRecord,
+  isSafeGroup,
   isSafeLane,
   isSafeTaskId,
   MACHINE_NAME_RULE,
+  MAX_GROUP_LENGTH,
   MAX_SCHEDULE_CONCURRENT,
   MAX_SCHEDULE_CRONS,
   MODEL_ALIASES,
@@ -73,6 +75,8 @@ export interface ScheduleArgs {
   // The board creates one task per key; asking again finds it. `version` is what the task was made for (a PR's head sha).
   key: string | undefined;
   version: string | undefined;
+  // The concurrency group (`--group`): tasks of one group never run at the same time.
+  group: string | undefined;
   // With `--key` and `--version`: a differing version also replaces the work of a task that is queued, waiting or running.
   supersede: boolean;
 }
@@ -103,6 +107,7 @@ export interface ScheduleFlags {
   key?: string;
   version?: string;
   supersede?: boolean;
+  group?: string;
 }
 
 const KEY_MAX = 500;
@@ -169,6 +174,10 @@ export function addScheduleOptions(command: Command): Command {
     .option(
       '--supersede',
       'with --key and --version: a differing version also replaces the work of a task in todo, waiting or running: it starts again with the new version',
+    )
+    .option(
+      '--group <name>',
+      `tasks that name the same group never run at the same time: the next one waits in Todo until the other finishes (up to ${MAX_GROUP_LENGTH} characters; the board keeps only a hash of it); with --key, a task found under the key moves to this group`,
     );
 }
 
@@ -238,12 +247,20 @@ export function parseScheduleArgs(flags: ScheduleFlags, words: string[], now: Da
     key: undefined,
     version: undefined,
     supersede: flags.supersede === true,
+    group: undefined,
   };
   if (flags.priority !== undefined) result.priority = checkedPriority(flags.priority);
   if (flags.model !== undefined) result.model = checkedModel(flags.model);
   if (flags.effort !== undefined) result.effort = checkedEffort(flags.effort);
   if (flags.lane !== undefined) result.lane = checkedLane(flags.lane);
   if (flags.agent !== undefined) result.agent = checkedAgent(flags.agent);
+  if (flags.group !== undefined) {
+    result.group = checkedGroup(flags.group);
+    if (flags.after !== undefined || every !== undefined || cron !== undefined)
+      throw new UsageError(
+        '--group names the group of one task; it cannot be combined with --every, --cron or --after',
+      );
+  }
   if (hold && backlog) throw new UsageError('--hold and --backlog cannot be combined');
   if (delay !== undefined && at !== undefined) throw new UsageError('--in and --at cannot be combined');
   if ((delay !== undefined || at !== undefined) && (hold || backlog))
@@ -295,6 +312,12 @@ export function checkedEffort(value: string): Effort {
 
 export function checkedLane(value: string): string {
   if (!isSafeLane(value)) throw new UsageError(`"${value.slice(0, 40)}" is not a lane name (${MACHINE_NAME_RULE})`);
+  return value;
+}
+
+export function checkedGroup(value: string): string {
+  if (!isSafeGroup(value))
+    throw new UsageError(`--group takes 1 to ${MAX_GROUP_LENGTH} characters and no control characters`);
   return value;
 }
 
@@ -588,7 +611,7 @@ const SUPERSEDEABLE: readonly Task['status'][] = ['todo', 'waiting', 'running'];
 // Finds or creates the task of the key; a new version requeues one that waits in Needs me or is Done (with `--supersede`, also replaces one in Todo, Waiting or Running), and a start time moves the wait of one in Todo.
 async function scheduleKeyed(deps: ScheduleDeps, args: ScheduleArgs, key: string): Promise<Scheduled> {
   const { backend } = deps;
-  const { task, created } = await backend.addTask({
+  const { task: found, created } = await backend.addTask({
     title: args.title || defaultTitle(args.prompt),
     ...(args.title ? {} : { titleSet: false }),
     input: args.prompt,
@@ -604,8 +627,21 @@ async function scheduleKeyed(deps: ScheduleDeps, args: ScheduleArgs, key: string
     ...(args.autoDone ? { autoDone: true } : {}),
     ...(args.agent === undefined ? {} : { agent: args.agent }),
     ...(args.version === undefined ? {} : { head: args.version }),
+    ...(args.group === undefined ? {} : { group: args.group }),
     ...(args.notBefore ? { notBefore: args.notBefore } : {}),
   });
+  // A task that was there under the key follows the group of the line, like its version, unless it holds its group now:
+  // moving it would free the old group mid-edit, and a later call moves it.
+  const holdsGroup =
+    found.status === 'running' ||
+    (!found.closed &&
+      (found.status === 'waiting' ||
+        (found.status === 'needs-me' && found.openQuestion) ||
+        (found.status === 'todo' && found.next === 'resume')));
+  const task =
+    created || args.group === undefined || holdsGroup || found.group === (await backend.indexGroup(args.group))
+      ? found
+      : await backend.updateTask(found.id, { group: args.group });
   const say = (verb: string, shown: Task, reason?: ExistsReason, suffix = ''): void =>
     (deps.confirm ?? deps.print)(
       `${verb} ${shown.id} ${deps.link(shown.id)}${reason ? ` (${reason})` : ''}${verb !== 'exists' && args.notBefore ? `, starts ${localTime(args.notBefore)}` : ''}${suffix}`,
@@ -735,6 +771,8 @@ export async function schedule(deps: ScheduleDeps, args: ScheduleArgs): Promise<
           deps.print(
             `${existing.id} keeps its auto-done setting (off); --auto-done applies only to a new task: use \`board task ${existing.id} set auto-done on\``,
           );
+        if (args.group !== undefined && existing.group !== (await backend.indexGroup(args.group)))
+          deps.print(`${existing.id} keeps its group; --group applies only to a new task, or to one found by --key`);
         if (existing.status === 'todo' && args.notBefore) {
           const delayed = await backend.updateTask(existing.id, { notBefore: args.notBefore, expect: 'todo' });
           (deps.confirm ?? deps.print)(
@@ -780,6 +818,7 @@ export async function schedule(deps: ScheduleDeps, args: ScheduleArgs): Promise<
     ...(args.lane === undefined ? {} : { lane: args.lane }),
     ...(args.autoDone ? { autoDone: true } : {}),
     ...(args.agent === undefined ? {} : { agent: args.agent }),
+    ...(args.group === undefined ? {} : { group: args.group }),
   });
   if (warning) await backend.addNote(task.id, warning, { author: 'system' });
   (deps.confirm ?? deps.print)(

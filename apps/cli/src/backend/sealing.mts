@@ -16,6 +16,7 @@ import {
   openPrs,
   openSharedAgents,
   openWatches,
+  groupIndex,
   headIndex,
   parsePolish,
   QuestionError,
@@ -225,7 +226,7 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
     const title = draft.title.trim();
     if (title === '') throw invalid('add-task', 'draft.title must not be empty');
     requireAbsolute('add-task', draft.workdir);
-    const { dedupeKey, workdir, head, agent, id: chosen, ...rest } = draft;
+    const { dedupeKey, workdir, head, group, agent, id: chosen, ...rest } = draft;
     const id = chosen ?? newTaskId();
     const row: RowRef = {
       kind: 'task',
@@ -243,12 +244,13 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
       ...sealed,
       ...(dedupeKey === undefined ? {} : { dedupeKey: await dedupeKeyIndex(keysNow, dedupeKey) }),
       ...(head === undefined ? {} : { head: await headIndex(keysNow, head) }),
+      ...(group === undefined ? {} : { group: await groupIndex(keysNow, group) }),
     };
   };
 
   const sealPatch = async (id: string, patch: TaskPatch): Promise<WireTaskPatch> => {
     requireAbsolute('update-task', patch.workdir);
-    const { input, workdir, head, seal: writer, ...rest } = patch;
+    const { input, workdir, head, group, seal: writer, ...rest } = patch;
     const needsRow = input !== undefined || (workdir !== undefined && workdir !== null);
     if (needsRow && writer === undefined)
       throw invalid('update-task', 'sealing an input or a directory needs the task creator and schedule (patch.seal)');
@@ -271,6 +273,7 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
       ...sealed,
       ...(workdir === null ? { workdir: null } : {}),
       ...(head === undefined ? {} : { head: head === null ? null : await headIndex(await getKeys(), head) }),
+      ...(group === undefined ? {} : { group: await groupIndex(await getKeys(), group) }),
     };
   };
 
@@ -569,6 +572,7 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
     },
     removeSchedule: (id) => inner.removeSchedule(id),
     indexHead: async (sha) => headIndex(await getKeys(), sha),
+    indexGroup: async (group) => groupIndex(await getKeys(), group),
   };
 }
 

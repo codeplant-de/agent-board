@@ -1,5 +1,5 @@
 {
-  "id": "f8263944-c2ad-43e7-b1d4-0fd7845a5745",
+  "id": "e24694fd-0557-4fe6-b1e5-fda81eae6c1f",
   "prevId": "44bf13b3-20d4-4397-8258-fd9151fb4160",
   "version": "7",
   "dialect": "postgresql",
@@ -1551,15 +1551,14 @@
           "primaryKey": false,
           "notNull": false
         },
-        "close_on_stop": {
-          "name": "close_on_stop",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
         "head": {
           "name": "head",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "group_index": {
+          "name": "group_index",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -1631,6 +1630,27 @@
         }
       },
       "indexes": {
+        "task_group_index_idx": {
+          "name": "task_group_index_idx",
+          "columns": [
+            {
+              "expression": "owner",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "group_index",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "task_status_priority_position_idx": {
           "name": "task_status_priority_position_idx",
           "columns": [
@@ -1762,6 +1782,10 @@
         "task_head_blind": {
           "name": "task_head_blind",
           "value": "\"task\".\"head\" ~ '^abh1[.][A-Za-z0-9_-]{43}$'"
+        },
+        "task_group_index_blind": {
+          "name": "task_group_index_blind",
+          "value": "\"task\".\"group_index\" ~ '^abh1[.][A-Za-z0-9_-]{43}$'"
         }
       },
       "isRLSEnabled": true

@@ -184,6 +184,8 @@ export const tasks = pgTable(
     closeOnStop: boolean('close_on_stop').notNull().default(false),
     /** The blind index (abh1.…) of the PR head sha a review task was made for. */
     head: text('head'),
+    /** The blind index (abh1.…) of the task's concurrency group: members never run at the same time. */
+    groupIndex: text('group_index'),
     /** The question note waiting for an answer, if any. */
     openQuestionNoteId: text('open_question_note_id'),
     /** The blind index (abh1.…) of the PR URL; unique per owner. */
@@ -217,6 +219,8 @@ export const tasks = pgTable(
     check('task_watches_sealed', isEnvelope(t.watches)),
     check('task_dedupe_key_blind', isBlindIndex(t.dedupeKey)),
     check('task_head_blind', isBlindIndex(t.head)),
+    check('task_group_index_blind', isBlindIndex(t.groupIndex)),
+    index('task_group_index_idx').on(t.owner, t.groupIndex),
     unique('task_owner_dedupe_key_unique').on(t.owner, t.dedupeKey),
     index('task_status_priority_position_idx').on(t.owner, t.status, t.priority, t.position),
     unique('task_owner_id_unique').on(t.owner, t.id),

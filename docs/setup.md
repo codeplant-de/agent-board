@@ -216,11 +216,17 @@ The listener checks the API range each time it connects. When the server no long
 
 The CLI alone changes. `board config schema --write` saves `config.schema.json` beside `config.json` and adds a `"$schema"` key to it, and `board init` does the same for a new config (see [Config](#config)). A CLI from before this release does not know the key: `board doctor` warns about an unknown key `$schema`, and the dispatcher logs that warning every tick. Update every CLI that reads the file before you run `board config schema --write` or a new `board init`. No version number is raised.
 
-### Closing modes of intake (CLI 0.36.0)
+### Closing modes of intake (CLI 0.37.0)
 
 A new server feature, `task.close`, a new `close` value for intake scripts and the flag `board intake add --close <todo|open>`. In `config.json`, `intakeScripts.<name>.close` takes `true` (the same as `"todo"`, today's behaviour), `false`, `"todo"` or `"open"`. A migration adds a column to `task`. Nothing changes for the scripts and tasks you have, and `MIN_CLIENT` stays where it is.
 
 Update the server first. A server without `task.close` makes mode `open` close only what mode `todo` closes, and the unit says so once per run. An older CLI refuses a config with `"close": "open"`, so set it only after every CLI that reads the file is updated. `board intake list` and `board intake list --json` show the mode (`"close": "todo"` where it said `true`).
+
+### Concurrency groups (CLI 0.36.0)
+
+A new server feature, `task.group`, and a new migration (`task.group_index`). Tasks that name the same group never run at the same time; see [Groups](usage.md#groups). Update the server first. A server without `task.group` makes `board schedule --group` and `board add --group` refuse with "the board server does not support concurrency groups yet; update the board server", and a script line with a `group` field fails for that line alone (counted and logged as `failed`).
+
+An older CLI keeps working. It does not know `group`, but it reads `held` and skips a held task, so its dispatcher respects the groups of tasks made by newer CLIs. It cannot show why: it says "waits for a free slot of its schedule" even for a hold by a group.
 
 ### Titles you can rename, and agent-written titles (CLI 0.35.0)
 

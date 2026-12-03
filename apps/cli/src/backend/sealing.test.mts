@@ -128,6 +128,7 @@ function fakeWire(): FakeWire {
         workdir: sent.workdir ?? null,
         ...(sent.agent === undefined ? {} : { agent: sent.agent }),
         head: sent.head ?? null,
+        ...(sent.group === undefined ? {} : { group: sent.group }),
         createdBy: sent.createdBy ?? 'user',
       };
       if (sent.dedupeKey !== undefined) state.byKey.set(sent.dedupeKey, created);
@@ -140,6 +141,7 @@ function fakeWire(): FakeWire {
       Object.assign(found, { ...(sent.input === undefined ? {} : { input: sent.input }) });
       if (sent.workdir !== undefined) found.workdir = sent.workdir;
       if (sent.head !== undefined) found.head = sent.head;
+      if (sent.group !== undefined) found.group = sent.group;
       return found;
     },
     async supersedeTask(id, body) {
@@ -965,6 +967,24 @@ test('a PR head is stored as its blind index, which the board can compare and no
   assert.equal(superseded.head, await board.indexHead('fedcba9'));
   noMarkers(wire);
   assert.ok(!wire.requests.some((request) => request.includes(sha)));
+});
+
+test('a concurrency group is stored as its blind index, which differs from the key and head indexes of the same text', async () => {
+  const wire = fakeWire();
+  const board = sealingBackend(wire, KEYS);
+  const group = 'pr:https://github.com/o/r/pull/1';
+  const { task: made } = await board.addTask({ title: 't', input: 'i', group });
+  const index = await board.indexGroup(group);
+  assert.equal(made.group, index);
+  assert.ok(index.startsWith('abh1.') && !index.includes('github'));
+  assert.equal(wire.added[0]?.group, index);
+  assert.notEqual(index, await blindIndex(KEYS, group));
+  assert.notEqual(index, await board.indexHead(group));
+  assert.notEqual(index, await board.indexGroup(`${group}2`));
+  const moved = await board.updateTask(made.id, { group: 'pr:other' });
+  assert.equal(moved.group, await board.indexGroup('pr:other'));
+  noMarkers(wire);
+  assert.ok(!wire.requests.some((request) => request.includes('github.com/o/r')));
 });
 
 test('what the board would refuse for its size is refused before it is sent, naming the limit', async () => {
