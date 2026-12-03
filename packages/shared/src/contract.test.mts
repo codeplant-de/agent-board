@@ -19,6 +19,7 @@ import {
   parseVersionCli,
   parseVersionIdentity,
   parseWireAddScheduleResult,
+  parseWireAgentTitle,
   parseWireAsk,
   parseWireFailResult,
   parseWireNote,
@@ -31,6 +32,7 @@ import {
   parseWireScheduleDraft,
   parseWireScheduleEdit,
   parseWireNotes,
+  parseWireRename,
   parseWireRunInbox,
   parseWireSchedules,
   parseWireTask,
@@ -226,6 +228,33 @@ test('a draft may carry a sealed agent, but not together with createdBy agent (a
     /draft.agent cannot go with createdBy agent/,
   );
   assert.throws(() => parseWireTaskDraft({ id: ID, title: TITLE, input: INPUT, agent: 'reviewer' }), /agent/);
+});
+
+test('a task carries titleSet and the sealed agent title when the server has them, and an older server leaves them out', async () => {
+  const agentTitle = await sealed('title', 'Fix it', 'task:Ab3dEf9x:agent');
+  const wire = parseWireTask({ ...task, titleSet: false, agentTitle });
+  assert.deepEqual([wire.titleSet, wire.agentTitle], [false, agentTitle]);
+  assert.deepEqual([parseWireTask(task).titleSet, parseWireTask(task).agentTitle], [undefined, undefined]);
+  assert.equal(parseWireTask({ ...task, agentTitle: null }).agentTitle, null);
+  assert.throws(() => parseWireTask({ ...task, titleSet: 'no' }), /titleSet must be a boolean/);
+});
+
+test('a draft says whether the user named the task', () => {
+  assert.equal(parseWireTaskDraft({ id: ID, title: TITLE, input: INPUT, titleSet: false }).titleSet, false);
+  assert.equal(parseWireTaskDraft({ id: ID, title: TITLE, input: INPUT }).titleSet, undefined);
+  assert.throws(() => parseWireTaskDraft({ id: ID, title: TITLE, input: INPUT, titleSet: 'no' }), /titleSet/);
+});
+
+test("a rename holds a sealed title, whether it is the user's, and the note that keeps the old one; set-title only a sealed title", async () => {
+  const note = { body: BODY, preview: PREVIEW };
+  assert.deepEqual(parseWireRename({ title: TITLE, titleSet: true, note }), { title: TITLE, titleSet: true, note });
+  assert.throws(() => parseWireRename({ title: TITLE, note }), /titleSet must be a boolean/);
+  assert.throws(() => parseWireRename({ title: 'plain', titleSet: true, note }), /encrypted/);
+  assert.throws(() => parseWireRename({ title: TITLE, titleSet: true }), /note/);
+  assert.throws(() => parseWireRename({ title: TITLE, titleSet: true, note, extra: 1 }), /unknown key "extra"/);
+  assert.deepEqual(parseWireAgentTitle({ title: TITLE }), { title: TITLE });
+  assert.throws(() => parseWireAgentTitle({ title: 'plain' }), /encrypted/);
+  assert.throws(() => parseWireAgentTitle({ title: TITLE, titleSet: false }), /unknown key "titleSet"/);
 });
 
 test('a draft takes the dedupe key, parent and creator; unknown keys fail', () => {

@@ -25,6 +25,7 @@ import {
   sealWatches,
   taskLabels,
   textBeforeEdit,
+  textBeforeRename,
 } from '@agent-board/shared';
 import type { Sealer } from '@agent-board/shared';
 import type {
@@ -43,6 +44,8 @@ import type {
 export function task(overrides: Partial<Task> & { id: string }): Task {
   return {
     title: `task ${overrides.id}`,
+    titleSet: true,
+    titleBy: 'user',
     input: '',
     labels: [],
     status: 'todo',
@@ -255,6 +258,7 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
         task: task({
           id: 'new',
           ...fields,
+          titleBy: fields.titleSet === false ? 'default' : 'user',
           requestedLane: lane ?? null,
           createdBy: createdBy ?? 'user',
           machine: machine ?? null,
@@ -353,6 +357,36 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
       ]);
       Object.assign(found, edit);
       return { ...found };
+    },
+    // The server's rules for a rename, minus the sealing: any status, the old title lands in a note of the user's.
+    async renameTask(id, { title }) {
+      const found = state.tasks.find((t) => t.id === id);
+      if (!found) throw new BackendError(`rename-task: no task ${id}`, 404, true);
+      if (title === null && found.scheduleId !== null)
+        throw new BackendError('a card of a schedule keeps the title you give it', 409, true);
+      state.writes.push(`rename-task ${id}: ${title ?? '(the agent names it)'}`);
+      state.notes.set(id, [
+        ...(state.notes.get(id) ?? []),
+        {
+          id: `rename-${(state.notes.get(id) ?? []).length}`,
+          createdAt: new Date(),
+          kind: 'event',
+          author: 'user',
+          text: textBeforeRename(found.title),
+          unreadable: false,
+        },
+      ]);
+      if (title === null) {
+        Object.assign(found, { title: parseFirstLine(found.input), titleSet: false, titleBy: 'default' });
+      } else Object.assign(found, { title, titleSet: true, titleBy: 'user' });
+      return { ...found };
+    },
+    async setAgentTitle(id, title) {
+      const found = state.tasks.find((t) => t.id === id);
+      if (!found) throw new BackendError(`set-title: no task ${id}`, 404, true);
+      if (found.titleSet || found.titleBy === 'agent') throw new BackendError('set-title: refused', 409, true);
+      state.writes.push(`set-title ${id}: ${title}`);
+      Object.assign(found, { title, titleBy: 'agent' });
     },
     async claimTask(id, machine) {
       const found = state.tasks.find((t) => t.id === id);
@@ -691,6 +725,7 @@ export async function wireTask(overrides: Partial<Task> & { id: string }): Promi
   const {
     labels: _labels,
     unreadable: _unreadable,
+    titleBy: _titleBy,
     title,
     input,
     workdir,

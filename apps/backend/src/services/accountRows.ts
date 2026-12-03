@@ -61,6 +61,8 @@ export const TRANSCRIPT_RUN_ID = /^[A-Za-z0-9-]{8,64}$/;
 export const taskRowSchema = z.object({
   id,
   title: sealed('title', 'title'),
+  titleSet: z.boolean().default(true),
+  agentTitle: nullable(sealed('title', 'agentTitle')),
   input: sealed('input', 'input'),
   status: z.enum(taskStatus.enumValues).default('todo'),
   priority: z.enum(taskPriority.enumValues).default('normal'),

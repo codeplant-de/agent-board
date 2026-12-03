@@ -129,6 +129,9 @@ export interface Config {
   repos: Record<string, string>;
   // Undefined when config.json has no `usageLimits` key: nothing is held back for usage.
   usageLimits?: UsageLimits;
+  // The instructions for the title the agent writes after a task's first turn; undefined uses the built-in ones
+  // (`DEFAULT_TITLE_PROMPT`).
+  titlePrompt?: string;
   // The directories workers may run in, in config order; undefined when config.json has no `dirs` key, which is not the
   // same as an empty list: a list that is present will allow only what it names.
   dirs?: DirEntry[];
@@ -625,6 +628,16 @@ export function withBoardAgents(config: Config, configFile: string): Config {
   };
 }
 
+/** The most characters the instructions for a title have: they travel in the prompt of a short, cheap call. */
+export const MAX_TITLE_PROMPT_CHARS = 2000;
+
+function parseTitlePrompt(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.trim() === '' || value.length > MAX_TITLE_PROMPT_CHARS)
+    throw new ConfigError(`config: titlePrompt must be text of 1 to ${MAX_TITLE_PROMPT_CHARS} characters`);
+  return value;
+}
+
 export function parseConfig(raw: unknown): Config {
   if (!isRecord(raw)) throw new ConfigError('config: top level must be an object');
   const rawRepos = raw['repos'] ?? {};
@@ -655,6 +668,7 @@ export function parseConfig(raw: unknown): Config {
   // A setting of a directory wins over the old key it stands for, which every other module goes on reading.
   for (const { path, repo } of dirs ?? []) if (repo !== undefined) repos[repo] = path;
   const usageLimits = parseUsageLimits(raw['usageLimits']);
+  const titlePrompt = parseTitlePrompt(raw['titlePrompt']);
   const defaultDir = dirs?.find((entry) => entry.default === true);
   return {
     machine,
@@ -670,6 +684,7 @@ export function parseConfig(raw: unknown): Config {
     ...parseAgents(raw['agents']),
     repos,
     ...(usageLimits === undefined ? {} : { usageLimits }),
+    ...(titlePrompt === undefined ? {} : { titlePrompt }),
     ...(dirs === undefined ? {} : { dirs }),
   };
 }
@@ -687,6 +702,7 @@ export const TOP_KEYS = [
   'repos',
   'dirs',
   'usageLimits',
+  'titlePrompt',
 ] as const;
 const LANE_KEYS = ['slots', 'cwd', 'default', 'skills'] as const;
 

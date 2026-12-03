@@ -36,6 +36,7 @@ vi.mock('../lib/trpc', () => {
         applyPolish: idle,
         fork: idle,
         edit: idle,
+        rename: idle,
       },
       schedules: { list: { queryOptions: () => ({ queryKey: ['schedules.list'] }) } },
       machines: {
@@ -54,6 +55,8 @@ const task = (id: string, title: string): BoardTask =>
   ({
     id,
     title,
+    titleSet: true,
+    titleBy: 'user',
     input: 'do it',
     labels: [],
     status: 'needs-me',

@@ -7,6 +7,7 @@ import {
   machineDirsBinding,
   prBinding,
   seal,
+  sealAgentTitle,
   sealPr,
   sealWatches,
   watchesBinding,
@@ -392,5 +393,21 @@ describe('the events of a run, as the browser opens them', () => {
     const data = { ...base, kind: 'tool_result', toolUseId: 'toolu_1', isError: false };
     const event = await openEvent(keys, run, await wireEvent(data, 12));
     expect(event).toEqual({ ...data, outputSize: 12 });
+  });
+});
+
+describe('the title of a task, as the browser opens it', () => {
+  it('is the agent’s while the user left it unset, with where it came from, and never leaks the sealed title', async () => {
+    const wire = await wireTask([]);
+    const agentTitle = await sealAgentTitle(sealerFor(keys), 'task0001', 'Why the build is slow');
+    const shown = await openBoardTask(keys, { ...wire, titleSet: false, agentTitle } as typeof wire);
+    expect([shown.title, shown.titleSet, shown.titleBy]).toEqual(['Why the build is slow', false, 'agent']);
+    expect(shown).not.toHaveProperty('agentTitle');
+    const unnamed = await openBoardTask(keys, { ...wire, titleSet: false, agentTitle: null } as typeof wire);
+    expect([unnamed.title, unnamed.titleBy]).toEqual(['A task', 'default']);
+    const named = await openBoardTask(keys, { ...wire, titleSet: true, agentTitle } as typeof wire);
+    expect([named.title, named.titleBy]).toEqual(['A task', 'user']);
+    const older = await openBoardTask(keys, wire);
+    expect([older.title, older.titleSet, older.titleBy]).toEqual(['A task', true, 'user']);
   });
 });

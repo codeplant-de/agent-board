@@ -10,6 +10,7 @@ import {
   machineUsageIndex,
   newTaskId,
   open,
+  defaultTitle,
   openFields,
   openNote,
   openPrs,
@@ -19,6 +20,7 @@ import {
   parsePolish,
   QuestionError,
   seal,
+  sealAgentTitle,
   sealChecked,
   sealFields,
   sealInput,
@@ -34,6 +36,7 @@ import {
   sealWorkdir,
   taskLabels,
   textBeforeEdit,
+  textBeforeRename,
   transcriptBinding,
 } from '@agent-board/shared';
 import type {
@@ -50,6 +53,7 @@ import type {
   Task,
   TaskDraft,
   TaskPatch,
+  TitleRename,
   TranscriptBatch,
   TranscriptEvent,
   WireBackend,
@@ -125,15 +129,25 @@ function promptPrState(wire: WireTask): PrState | null {
 
 async function openTask(keys: Keys, wire: WireTask): Promise<Task> {
   const opener = openerFor(keys);
-  const [{ title, input, workdir, agent, unreadable }, prs, opened] = await Promise.all([
+  const [{ title, titleSet, titleBy, input, workdir, agent, unreadable }, prs, opened] = await Promise.all([
     openFields(opener, taskRef(wire), wire),
     openPrs(opener, wire.id, reportedPrs(wire)),
     openWatches(opener, wire.id, wire.watches),
   ]);
-  const { pr: _pr, prState: _prState, prs: _prs, watches: _watches, watchStops, ...rest } = wire;
+  const {
+    pr: _pr,
+    prState: _prState,
+    prs: _prs,
+    watches: _watches,
+    watchStops,
+    agentTitle: _agentTitle,
+    ...rest
+  } = wire;
   return {
     ...rest,
     title,
+    titleSet,
+    titleBy,
     input,
     workdir,
     agent,
@@ -148,7 +162,12 @@ async function openTask(keys: Keys, wire: WireTask): Promise<Task> {
 }
 
 async function openSchedule(keys: Keys, wire: WireSchedule): Promise<Schedule> {
-  return { ...wire, ...(await openFields(openerFor(keys), { kind: 'schedule', id: wire.id }, wire)) };
+  const {
+    titleSet: _titleSet,
+    titleBy: _titleBy,
+    ...fields
+  } = await openFields(openerFor(keys), { kind: 'schedule', id: wire.id }, wire);
+  return { ...wire, ...fields };
 }
 
 /**
@@ -176,7 +195,7 @@ function edited(command: string, edit: PromptEdit): PromptEdit {
   const input = edit.input.trim();
   if (title === '') throw invalid(command, 'the title must not be empty');
   if (input === '') throw invalid(command, 'the prompt must not be empty');
-  return { title, input };
+  return { title, input, ...(edit.titleSet === undefined ? {} : { titleSet: edit.titleSet }) };
 }
 
 /** `Backend` over a `WireBackend`: seals on the way out, opens on the way in. `keys` may be resolved on first use. */
@@ -318,7 +337,7 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
     },
     // The user's edit of a prompt: sealed as the user, as the browser does, under the row the server holds now.
     async editPrompt(id, edit) {
-      const { title, input } = edited('edit-prompt', edit);
+      const { title, titleSet, input } = edited('edit-prompt', edit);
       const current = await opened(await inner.getTask(id), openTask);
       if (current.createdBy !== 'user')
         throw invalid('edit-prompt', 'only a task you created has a prompt you can edit');
@@ -336,10 +355,46 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
       };
       const wire = await checked('edit-prompt', async () => ({
         title: await sealTitle(sealer, row, title),
+        ...(titleSet === undefined ? {} : { titleSet }),
         input: await sealInput(sealer, row, input),
         previous: await sealNote(sealer, { taskId: id, author: 'user', kind: 'event' }, textBeforeEdit(current)),
       }));
       return opened(await inner.editPrompt(id, wire), openTask);
+    },
+    // The user's rename: sealed as the user, under the row the server holds now; null hands the naming to the agent, which
+    // leaves the first line of the prompt as the stored title.
+    async renameTask(id, { title }: TitleRename) {
+      const current = await opened(await inner.getTask(id), openTask);
+      if (current.unreadable.includes('title'))
+        throw invalid('rename-task', 'the title cannot be read, so what it says now could not be kept');
+      if (title === null && current.scheduleId !== null)
+        throw invalid('rename-task', 'a card of a schedule keeps the title you give it; the agent does not name it');
+      if (title === null && current.unreadable.includes('input'))
+        throw invalid('rename-task', 'the prompt cannot be read, so its first line could not be made the title');
+      const text = title === null ? defaultTitle(current.input) : title.trim();
+      if (text === '') throw invalid('rename-task', 'the title must not be empty');
+      const row: RowRef = {
+        kind: 'task',
+        id,
+        createdBy: current.createdBy,
+        scheduleId: current.scheduleId,
+        agent: current.agent ?? null,
+        forkOf: current.forkOf ?? null,
+      };
+      const wire = await checked('rename-task', async () => ({
+        title: await sealTitle(sealer, row, text),
+        titleSet: title !== null,
+        note: await sealNote(
+          sealer,
+          { taskId: id, author: 'user', kind: 'event' },
+          textBeforeRename(current.title, current.titleBy),
+        ),
+      }));
+      return opened(await inner.renameTask(id, wire), openTask);
+    },
+    // The agent's title for its own task: sealed on the agent's side, never as the user's title.
+    async setAgentTitle(id, title) {
+      await inner.setAgentTitle(id, { title: await checked('set-title', () => sealAgentTitle(sealer, id, title)) });
     },
     async claimTask(id, machine) {
       const claimed = await inner.claimTask(id, machine);

@@ -89,6 +89,8 @@ const COMMAND_FEATURES: Partial<Record<string, ServerFeature>> = {
   'set-dirs': 'machine.dirs',
   'configure-task': 'task.configure',
   'edit-prompt': 'prompt.edit',
+  'rename-task': 'task.title',
+  'set-title': 'task.title',
   'edit-schedule': 'prompt.edit',
   'set-catalog': 'machine.catalog',
   'set-usage': 'machine.usage',
@@ -107,6 +109,7 @@ const RUN_COMMANDS: ReadonlySet<string> = new Set([
   'run-inbox',
   'ack-messages',
   'stopped',
+  'set-title',
 ]);
 
 export function createWebBackend(options: WebBackendOptions): WebBackend {
@@ -158,6 +161,13 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
   // Refuses to send an effort level (or its removal) to a server that would reject the key.
   const requireEffortSupport = async (values: { effort?: Effort | null }): Promise<void> => {
     if (values.effort !== undefined) requireFeature((await connect()).features, 'task.effort');
+  };
+
+  // A draft that asks for an agent-written title goes to a server that has none as an ordinary task: the prompt's first line stays.
+  const withTitleSupport = async <T extends { titleSet?: boolean }>(draft: T): Promise<T> => {
+    if (draft.titleSet !== false || (await connect()).features.has('task.title')) return draft;
+    const { titleSet: _titleSet, ...rest } = draft;
+    return rest as T;
   };
 
   // Refuses to send a lane (or its removal) to a server that would reject the key.
@@ -247,7 +257,7 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
       await requireLaneSupport(draft);
       await requireAutoDoneSupport(draft);
       await requireAgentSupport(draft);
-      return call('add-task', { body: draft }, parseWireAddTaskResult);
+      return call('add-task', { body: await withTitleSupport(draft) }, parseWireAddTaskResult);
     },
     updateTask: async (id, patch) => {
       const checkedId = taskId(id);
@@ -262,6 +272,8 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
       return call('configure-task', { id: checkedId, body }, parseWireTask);
     },
     editPrompt: async (id, body) => call('edit-prompt', { id: taskId(id), body }, parseWireTask),
+    renameTask: async (id, body) => call('rename-task', { id: taskId(id), body }, parseWireTask),
+    setAgentTitle: async (id, body) => send('set-title', { id: taskId(id), body }),
     async claimTask(id, machine) {
       if (!isSafeMachineName(machine))
         throw new BackendError(`"${machine.slice(0, 40)}" is not a valid machine name: use ${MACHINE_NAME_RULE}`);

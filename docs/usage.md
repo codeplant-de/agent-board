@@ -66,25 +66,25 @@ board schedule [--priority p] [--model m] [--effort e] [--lane l] [--auto-done] 
 
 The board's flags come first. Everything from the first other word on is the prompt, flags included. In the example above, `--auto` goes to the skill.
 
-| Flag                           | Effect                                                                                                                      |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `--priority`                   | `urgent`, `high`, `normal` or `low`.                                                                                        |
-| `--model`                      | The Claude model of the task's runs. See [Model](#model).                                                                   |
-| `--effort`                     | The effort level of the task's runs. See [Effort](#effort).                                                                 |
-| `--lane`                       | The lane of the machine that runs the task. See [Lane](#lane).                                                              |
-| `--auto-done`                  | Lets the agent move the task to Done itself. See [Letting the agent mark a task done](#letting-the-agent-mark-a-task-done). |
-| `--agent`                      | Runs the task as a named agent. See [Choosing an agent](#choosing-an-agent).                                                |
-| `--title`                      | The title. It defaults to the prompt's first line.                                                                          |
-| `--hold`                       | Lands the task in Needs me instead of Todo.                                                                                 |
-| `--backlog`                    | Lands the task in Backlog. Cannot be combined with `--hold`.                                                                |
-| `--in`, `--at`                 | Holds the task in Todo until then. See [Delays](#delays).                                                                   |
-| `--every`, `--cron`            | Makes a repeating schedule. See [Repeating schedules](#repeating-schedules).                                                |
-| `--after`, `--delay`           | Makes a schedule that runs after another. See [After another schedule](#after-another-schedule).                            |
-| `--times`, `--until`           | Ends a repeating schedule.                                                                                                  |
-| `--max-concurrent`             | Limits how many tasks of a repeat are under way at once. See [Limiting a schedule](#limiting-a-schedule).                   |
-| `--polish`                     | Parks the task in Backlog and queues a polish task for it. See [Polishing a prompt](#polishing-a-prompt).                   |
-| `--new`                        | Skips the [duplicate check](#duplicate-check).                                                                              |
-| `--key`, `--version`, `--json` | For scripts. See [Scripts](#scripts).                                                                                       |
+| Flag                           | Effect                                                                                                                                    |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `--priority`                   | `urgent`, `high`, `normal` or `low`.                                                                                                      |
+| `--model`                      | The Claude model of the task's runs. See [Model](#model).                                                                                 |
+| `--effort`                     | The effort level of the task's runs. See [Effort](#effort).                                                                               |
+| `--lane`                       | The lane of the machine that runs the task. See [Lane](#lane).                                                                            |
+| `--auto-done`                  | Lets the agent move the task to Done itself. See [Letting the agent mark a task done](#letting-the-agent-mark-a-task-done).               |
+| `--agent`                      | Runs the task as a named agent. See [Choosing an agent](#choosing-an-agent).                                                              |
+| `--title`                      | The title. Without it, the agent names a single task after its first turn, see [Titles](#titles). A repeat takes the prompt's first line. |
+| `--hold`                       | Lands the task in Needs me instead of Todo.                                                                                               |
+| `--backlog`                    | Lands the task in Backlog. Cannot be combined with `--hold`.                                                                              |
+| `--in`, `--at`                 | Holds the task in Todo until then. See [Delays](#delays).                                                                                 |
+| `--every`, `--cron`            | Makes a repeating schedule. See [Repeating schedules](#repeating-schedules).                                                              |
+| `--after`, `--delay`           | Makes a schedule that runs after another. See [After another schedule](#after-another-schedule).                                          |
+| `--times`, `--until`           | Ends a repeating schedule.                                                                                                                |
+| `--max-concurrent`             | Limits how many tasks of a repeat are under way at once. See [Limiting a schedule](#limiting-a-schedule).                                 |
+| `--polish`                     | Parks the task in Backlog and queues a polish task for it. See [Polishing a prompt](#polishing-a-prompt).                                 |
+| `--new`                        | Skips the [duplicate check](#duplicate-check).                                                                                            |
+| `--key`, `--version`, `--json` | For scripts. See [Scripts](#scripts).                                                                                                     |
 
 When this machine has a `dirs` list, `board schedule` refuses in a directory the list does not allow, before it asks the board anything. That holds for a repeating schedule too. Run `board dirs add` there first.
 
@@ -167,7 +167,7 @@ When you requeue the existing task:
 - status, priority, model and effort (`default` for claude's)
 - the lane it asks for (`default` for none), and the lane it runs in while it runs
 - whether its agent may mark it done (`auto-done`)
-- agent and who made it
+- agent, who wrote its title and who made it
 - the machine it is pinned to and its directory, or "the default directory of the machine that takes it"
 - when it starts and its schedule
 - whether its next run resumes its session or starts fresh
@@ -188,6 +188,8 @@ A directory on this machine that the `dirs` list does not cover is marked "not l
 | `board task <task> unset auto-done`                          | Same as `off`.                                                                                           |
 | `board task <task> set dir [path]`                           | Pins the task to this machine and a directory. The default is the current one.                           |
 | `board task <task> unset dir`                                | Removes the directory and the pin. Any machine takes the task in its default directory.                  |
+| `board task <task> set title <text...>`                      | Renames the task, in any status. See [Titles](#titles).                                                  |
+| `board task <task> unset title`                              | Gives the naming back to the agent. See [Titles](#titles).                                               |
 
 Priority, model, effort and auto-done changes work in every status; a lane change works in every status but Running. A model, effort, lane, auto-done or directory change writes no note.
 
@@ -200,7 +202,30 @@ Priority, model, effort and auto-done changes work in every status; a lane chang
 
 On a card of a repeating schedule, a change applies to that card only. The next occurrence takes priority, model, effort, lane, auto-done setting, machine and directory from the schedule again. The command says so, and so does the task page.
 
-`set` and `unset` are refused inside a board run, because an agent does not move a task, pick its model or grant itself the permission to finish it. Viewing works there.
+`set` and `unset` are refused inside a board run, because an agent does not move a task, pick its model or grant itself the permission to finish it, and does not name it for you. Viewing works there.
+
+#### Titles
+
+A task's title comes from one of three places, and `board task <task>` and `--json` (`titleSet`, `titleBy`) say which:
+
+- **You wrote it** (`user`). A title you type in the New task form, with `board schedule --title` or in a rename. Nothing else ever changes it.
+- **The agent wrote it** (`agent`). When you leave the title empty, the task starts with the first line of its prompt as its title and the agent names it after the first turn of its first run, as it would appear on a card: a few plain words that name the subject and the goal. The task page then says "Named by the agent". A fork starts with the title `Fork of <title>`, which counts as yours, unless the parent's title was written by the agent: then the field starts empty and the fork is named by its agent too.
+- **The first line of the prompt** (`default`). What an unnamed task shows until its agent has written a title, and what stays when the title could not be written.
+
+The agent's title is written once. It comes from a separate, short `claude -p` call that the worker starts in the background when the first turn of the run ends: model `haiku`, no tools, no MCP servers and no settings, in an empty directory, and with the prompt of the task and the first turn's answer (each cut to 4000 characters) on stdin. It never delays the run. A failure, a call that takes longer than 60 seconds or a reply that is not one line of at most 100 characters only leaves a line in the run's log. The machine's `titlePrompt` setting changes the instructions (see [Configuration](setup.md#config)). The call needs the server feature `task.title`, and a task the agent has no title for is never renamed behind your back: a title you wrote is not touched.
+
+**Renaming.** The pencil beside the title on the task page renames the task in any status, running or done included, and for a task of any creator, an agent's proposal or a card of a repeating schedule too (a card only that card, not its schedule). Your browser seals the new title as yours, and the old title stays in a note on the task, which runs never receive. An **empty title** gives the naming back to the agent: the first line of the prompt becomes the title, and the agent writes a new one after the first turn of the task's next run. A card of a schedule cannot be given back, since its schedule owns the title.
+
+The same from a terminal:
+
+| Command                                     | Effect                                                                                |
+| ------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `board task <task> set title <text...>`     | New title. The text is every word after `title`, on one line.                         |
+| `board task <task> set title -`             | Reads the title from stdin.                                                           |
+| `board task <task> set title --file <path>` | Reads it from a regular file in `/tmp`.                                               |
+| `board task <task> unset title`             | The agent names the task again; the first line of the prompt stands in until it does. |
+
+Both need the server feature `task.title` and are refused inside a board run: a title the agent writes for you goes through its own call and is only ever shown as the agent's. `--dry-run` prints what would be sent.
 
 #### Editing the prompt
 
@@ -217,12 +242,14 @@ A card of a repeating schedule has no **Edit prompt**: its prompt belongs to the
 
 The same edit is a command:
 
-| Command                                              | Effect                                                                                       |
-| ---------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `board task <task> set prompt <text...>`             | New prompt, the title stays. The text is every word after `prompt`.                          |
-| `board task <task> set prompt -`                     | Reads the prompt from stdin.                                                                 |
-| `board task <task> set prompt --file <path>`         | Reads it from a regular file in `/tmp`, for a long prompt.                                   |
-| `board task <task> set prompt --title <title> <...>` | Sets the title too. An empty `--title ""` makes the title from the first line of the prompt. |
+| Command                                              | Effect                                                                                                                      |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `board task <task> set prompt <text...>`             | New prompt, the title stays (an unnamed task's title stays the prompt's first line). The text is every word after `prompt`. |
+| `board task <task> set prompt -`                     | Reads the prompt from stdin.                                                                                                |
+| `board task <task> set prompt --file <path>`         | Reads it from a regular file in `/tmp`, for a long prompt.                                                                  |
+| `board task <task> set prompt --title <title> <...>` | Sets the title too. An empty `--title ""` makes the title from the first line of the prompt.                                |
+
+In the editor an empty title, or the first line of an unnamed task left as it was, keeps the task unnamed: the title is made from the new prompt, and the agent names the task. Any other title is yours.
 
 The CLI seals the new text as yours, as the browser does, and keeps the old title and prompt in a note on the task. It checks the rules above first and says which one stops it: a task of an agent, a card of a schedule (it points to `board schedules edit`), a task a worker started (it points to `board comment`), a closed task or one outside Todo and Backlog. The same title and prompt change nothing. The server checks the same rules again, so a task claimed in between is refused. `--dry-run` prints what would be sent.
 
@@ -345,6 +372,8 @@ The list is advice. A name that is not in it still runs, and a machine that has 
 **Agent may mark it done.** A checkbox, off by default. See [Letting the agent mark a task done](#letting-the-agent-mark-a-task-done). With Repeating it applies to every task the schedule makes.
 
 **Agent.** See [Choosing an agent](#choosing-an-agent).
+
+**Title.** Leave it empty and the agent names the task after its first turn, see [Titles](#titles). A repeating schedule takes the prompt's first line instead.
 
 **When.** The menu offers Now, Later, Repeating, Backlog and Needs me. Repeating takes an interval (`2h`) or cron expressions (up to 10, run whenever any matches) in the **Repeat** field: when its first row is a cron expression, **Add cron expression** adds a row for another, and the cross at the end of a row removes it, an optional first run, an optional number of runs and an optional **At most at once**, and opens the first pending card. Or pick **Run after** another schedule that has not ended, by title, with an optional delay such as `10m`: the first run, the interval and the cron field give way to it, no card is made yet and the form goes to the Schedules page. The form reads a cron expression in your browser's time zone and shows the server's error if the server cannot read it. With Repeating, the Working directory pins the schedule, so every occurrence runs on that machine and in that directory.
 
@@ -659,7 +688,7 @@ When the task's directory was a worktree that has since been deleted, a resume c
 
 Side work often comes up while you work on one task, and it would profit from what that task's conversation knows. Doing it in the same task makes the thread hard to follow. **Fork** on a task page makes a new task that continues a copy of the task's Claude session, with your instructions as its first message.
 
-The button shows on a task that has a Claude session on a machine, is not closed and is not an agent's proposal or a task of the removed intake that names no agent. The dialog asks for the **Instructions** (required) and a **Title**, which starts as `Fork of <title>`. **Fork & start** creates the task in Todo, at the top of its priority, and opens it.
+The button shows on a task that has a Claude session on a machine, is not closed and is not an agent's proposal or a task of the removed intake that names no agent. The dialog asks for the **Instructions** (required) and a **Title**, which starts as `Fork of <title>` (empty when the parent's title was written by the agent). Empty the **Title** and the agent names the fork. **Fork & start** creates the task in Todo, at the top of its priority, and opens it.
 
 - **The parent stays as it was.** Its session, thread, status and directory are not touched. The task page of the fork says `Forked from <parent>` and the parent lists the fork under Follow-ups.
 - **It runs where the parent ran.** The fork is pinned to the parent's machine and starts in the parent's directory. The copy has a session of its own, so replies and answers resume it like any task.

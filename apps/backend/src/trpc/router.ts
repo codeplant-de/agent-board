@@ -45,6 +45,7 @@ import {
   dismissQuestion,
   forkTask,
   editPrompt,
+  renameTask,
   getTask,
   listTasksWithLastNote,
   type LastNote,
@@ -214,6 +215,8 @@ const tasksRouter = router({
       z.object({
         id,
         title: sealed('title', 'title'),
+        /** False: the title is only the prompt's first line, and the agent names the task after its first turn. Absent is true. Not for a repeating schedule, which owns its title. */
+        titleSet: z.boolean().optional(),
         input: sealed('input', 'input'),
         priority: priority.default('normal'),
         /** The Claude model of its runs; absent is claude's default. */
@@ -258,6 +261,7 @@ const tasksRouter = router({
       const { row } = await addTask(ctx.db, {
         id: input.id,
         title,
+        ...(input.titleSet === undefined ? {} : { titleSet: input.titleSet }),
         input: input.input,
         priority: input.priority,
         ...(input.model === undefined ? {} : { model: input.model }),
@@ -285,6 +289,7 @@ const tasksRouter = router({
         id,
         parentId: id,
         title: sealed('title', 'title'),
+        titleSet: z.boolean().optional(),
         input: sealed('input', 'input'),
         workdir: sealed('workdir', 'directory'),
         agent: sealed('agent', 'agent').optional(),
@@ -297,6 +302,7 @@ const tasksRouter = router({
           id: input.id,
           parentId: input.parentId,
           title: input.title,
+          titleSet: input.titleSet,
           input: input.input,
           workdir: input.workdir,
           ...(input.agent === undefined ? {} : { agent: input.agent }),
@@ -394,15 +400,44 @@ const tasksRouter = router({
    * old text stays in a note of the user's (`previous`).
    */
   edit: procedure
-    .input(z.object({ id, title: sealed('title', 'title'), input: sealed('input', 'prompt'), previous: noteInput }))
+    .input(
+      z.object({
+        id,
+        title: sealed('title', 'title'),
+        /** Whether the title is the user's own; absent is true. */
+        titleSet: z.boolean().optional(),
+        input: sealed('input', 'prompt'),
+        previous: noteInput,
+      }),
+    )
     .mutation(async ({ ctx, input }) =>
       boardTask(
         ctx.db,
         await editPrompt(ctx.db, {
           taskId: input.id,
           title: input.title,
+          titleSet: input.titleSet,
           input: input.input,
           previous: input.previous,
+          by: ctx.username,
+        }),
+      ),
+    ),
+
+  /**
+   * A new title (sealed as the user's) for a task in any status; the old one stays in a note of the user's (`note`).
+   * `titleSet` false hands the naming back to the agent: the title is then the prompt's first line.
+   */
+  rename: procedure
+    .input(z.object({ id, title: sealed('title', 'title'), titleSet: z.boolean(), note: noteInput }))
+    .mutation(async ({ ctx, input }) =>
+      boardTask(
+        ctx.db,
+        await renameTask(ctx.db, {
+          taskId: input.id,
+          title: input.title,
+          titleSet: input.titleSet,
+          note: input.note,
           by: ctx.username,
         }),
       ),

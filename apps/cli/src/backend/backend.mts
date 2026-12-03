@@ -169,6 +169,8 @@ function dryTask(draft: TaskDraft): Task {
     requestedLane: lane ?? null,
     autoDone: autoDone ?? false,
     id: 'dry',
+    titleSet: draft.titleSet ?? true,
+    titleBy: draft.titleSet === false ? 'default' : 'user',
     closed: false,
     machine: machine ?? null,
     sessionId: null,
@@ -293,6 +295,16 @@ export function dryRunBackend(inner: Backend, print: (line: string) => void): Ba
     async editPrompt(id, edit) {
       print(`DRY edit-prompt ${id} ${oneLine(JSON.stringify(edit), 160)}`);
       return { ...(await inner.getTask(id)), ...edit };
+    },
+    async renameTask(id, rename) {
+      print(`DRY rename-task ${id} ${oneLine(JSON.stringify(rename), 160)}`);
+      const task = await inner.getTask(id);
+      return rename.title === null
+        ? { ...task, titleSet: false, titleBy: 'default' }
+        : { ...task, title: rename.title, titleSet: true, titleBy: 'user' };
+    },
+    async setAgentTitle(id, title) {
+      print(`DRY set-title ${id} ${oneLine(title, 160)}`);
     },
     async claimTask(id, machine) {
       print(`DRY claim-task ${id} --machine ${machine}`);

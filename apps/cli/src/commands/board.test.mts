@@ -302,6 +302,8 @@ test('a url the server sends is never used (server-chosen task.url)', () => {
     {
       ...wire,
       title: 'Fix the build',
+      titleSet: true,
+      titleBy: 'user',
       input: '/fix',
       labels: [],
       unreadable: [],

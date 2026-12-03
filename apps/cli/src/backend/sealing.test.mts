@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   blindIndex,
+  defaultTitle,
   deriveKeys,
   generateDataKey,
   machineCatalogJson,
@@ -14,7 +15,9 @@ import {
   parseWireSetAgents,
   parseWireNoteInput,
   parseWirePr,
+  parseWireAgentTitle,
   parseWirePromptEdit,
+  parseWireRename,
   parseWireScheduleDraft,
   parseWireScheduleEdit,
   parseWireTaskConfig,
@@ -27,6 +30,7 @@ import {
   seal,
   serializePolish,
   textBeforeEdit,
+  textBeforeRename,
   UNREADABLE_TITLE,
 } from '@agent-board/shared';
 import type {
@@ -148,6 +152,20 @@ function fakeWire(): FakeWire {
       Object.assign(found, { title: sent.title, input: sent.input });
       push(state, id, sent.previous, 'user', 'event');
       return found;
+    },
+    async renameTask(id, body) {
+      const sent = parseWireRename(JSON.parse(record(state, body)));
+      const found = state.tasks.find((t) => t.id === id)!;
+      Object.assign(found, { title: sent.title, titleSet: sent.titleSet, agentTitle: null });
+      push(state, id, sent.note, 'user', 'event');
+      return found;
+    },
+    async setAgentTitle(id, body) {
+      const sent = parseWireAgentTitle(JSON.parse(record(state, body)));
+      Object.assign(
+        state.tasks.find((t) => t.id === id)!,
+        { agentTitle: sent.title },
+      );
     },
     async claimTask(id) {
       return state.tasks.find((t) => t.id === id);
@@ -1330,6 +1348,63 @@ test('an edited prompt is sealed as the user’s under the task’s row, and the
     ['user', 'event', false, textBeforeEdit({ title: TITLE, input: INPUT })],
   );
   assert.ok(kept?.text.startsWith('Prompt before editing\n\nTitle: '));
+  noMarkers(wire);
+});
+
+test('a rename is sealed as the user’s under the task’s row, the old title is kept in a note, and null hands the naming to the agent', async () => {
+  const wire = fakeWire();
+  const board = sealingBackend(wire, KEYS);
+  wire.tasks.push(await wireTask({ id: 'r1', title: TITLE, input: INPUT }));
+  const renamed = await board.renameTask('r1', { title: ' Better title ' });
+  assert.deepEqual(
+    [renamed.title, renamed.titleSet, renamed.titleBy, renamed.input, renamed.unreadable],
+    ['Better title', true, 'user', INPUT, []],
+  );
+  const [kept] = await board.readNotes('r1');
+  assert.deepEqual(
+    [kept?.author, kept?.kind, kept?.unreadable, kept?.text],
+    ['user', 'event', false, textBeforeRename(TITLE)],
+  );
+  const handedBack = await board.renameTask('r1', { title: null });
+  assert.deepEqual(
+    [handedBack.title, handedBack.titleSet, handedBack.titleBy],
+    [defaultTitle(INPUT), false, 'default'],
+  );
+  assert.equal((await board.readNotes('r1')).length, 2);
+  noMarkers(wire);
+});
+
+test('a rename is refused before anything is sent when the old title, or the prompt a default is made from, cannot be read', async () => {
+  const wire = fakeWire();
+  const board = sealingBackend(wire, KEYS);
+  wire.tasks.push(
+    { ...(await wireTask({ id: 'bt1' })), title: 'not sealed' },
+    { ...(await wireTask({ id: 'bi1' })), input: 'not sealed' },
+    await wireTask({ id: 'oc1', scheduleId: 'sch1' }),
+  );
+  await assert.rejects(board.renameTask('bt1', { title: 'x' }), /could not be kept/);
+  await assert.rejects(board.renameTask('bi1', { title: null }), /first line could not be made/);
+  await assert.rejects(board.renameTask('oc1', { title: null }), /keeps the title you give it/);
+  await assert.rejects(board.renameTask('bi1', { title: '  ' }), /must not be empty/);
+  assert.equal((await board.renameTask('bi1', { title: 'fine' })).title, 'fine');
+});
+
+test('an agent title is sealed on the agent’s side, bound to the task, and opens only as the agent’s title', async () => {
+  const wire = fakeWire();
+  const board = sealingBackend(wire, KEYS);
+  wire.tasks.push(await wireTask({ id: 'g1', title: TITLE, input: INPUT, titleSet: false }));
+  assert.equal((await board.getTask('g1')).titleBy, 'default');
+  await board.setAgentTitle('g1', 'Why the export is slow');
+  const sent = wire.tasks[0] as WireTask & { agentTitle?: string };
+  assert.ok(sent.agentTitle?.startsWith('abe1.'));
+  const shown = await board.getTask('g1');
+  assert.deepEqual(
+    [shown.title, shown.titleSet, shown.titleBy, 'agentTitle' in shown],
+    ['Why the export is slow', false, 'agent', false],
+  );
+  await assert.rejects(board.setAgentTitle('g1', 'two\nlines'), /a title must be/);
+  // The stored title is sealed under the user's binding, which the agent's title does not open under.
+  assert.equal(wire.tasks[0]?.title.startsWith('abe1.'), true);
   noMarkers(wire);
 });
 

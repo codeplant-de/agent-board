@@ -52,6 +52,8 @@ import { plainLine } from '../output/terminal.mts';
 import { requireTaskId } from '../task-id.mts';
 import { errorText, fence, shellQuote } from '../output/text.mts';
 import { createTranscriptUploader } from './transcript-upload.mts';
+import { createTitleGenerator, DEFAULT_TITLE_PROMPT, settleWithin, spawnTitleCall, TITLE_SETTLE_MS } from './title.mts';
+import type { TitleSpawner } from './title.mts';
 import { keepAwake } from './awake.mts';
 import { runProcess } from './process.mts';
 import type { RunChannel, RunResult, Watch } from './process.mts';
@@ -125,14 +127,19 @@ export interface WorkerDeps extends Context {
   recordUsage?: (reading: RateLimitReading) => void;
   // Makes the backend's calls for the task name this run, so the board refuses them once a later run holds the task.
   bindRun?: (scope: RunScope) => void;
+  // Runs the call that writes a title for a task its user left unnamed; without it no title is written.
+  spawnTitle?: TitleSpawner;
 }
 
 export async function runWorker(deps: WorkerDeps, taskId: string): Promise<void> {
   const workerStartedAt = deps.now();
   deps.watches.markLive(taskId, process.pid);
+  // Work that goes on beside the run (a title being written) and that the worker gives a little time at the end.
+  const background: Promise<void>[] = [];
   try {
-    await runTask(deps, taskId, workerStartedAt);
+    await runTask(deps, taskId, workerStartedAt, background);
   } finally {
+    await settleWithin(background, TITLE_SETTLE_MS);
     deps.watches.clearLive(taskId);
   }
 }
@@ -147,7 +154,12 @@ async function forkParentOf(backend: Backend, id: string): Promise<ForkParent | 
   }
 }
 
-async function runTask(deps: WorkerDeps, taskId: string, workerStartedAt: Date): Promise<void> {
+async function runTask(
+  deps: WorkerDeps,
+  taskId: string,
+  workerStartedAt: Date,
+  background: Promise<void>[],
+): Promise<void> {
   const { backend, config, watches } = deps;
   deps.resetLog(taskId);
   const task = await backend.getTask(taskId);
@@ -388,7 +400,19 @@ async function runTask(deps: WorkerDeps, taskId: string, workerStartedAt: Date):
   // An agent's run lists the skills of the user's settings only (`--setting-sources user`), which the directory's catalogue is not.
   let skillsReported = restricted !== undefined;
   let lastUsage: RateLimitReading | undefined;
+  const titles =
+    deps.spawnTitle === undefined
+      ? undefined
+      : createTitleGenerator({
+          task,
+          instructions: config.titlePrompt ?? DEFAULT_TITLE_PROMPT,
+          spawn: deps.spawnTitle,
+          post: (title) => backend.setAgentTitle(task.id, title),
+          log: (line) => deps.appendLog(taskId, line),
+          track: (work) => background.push(work),
+        });
   const onLine = (line: string): string | undefined => {
+    titles?.onLine(line);
     const skills = skillsReported || deps.recordSkills === undefined ? undefined : initSkillsIn(line);
     if (skills !== undefined) {
       skillsReported = true;
@@ -769,6 +793,7 @@ export async function workerMain(taskId: string): Promise<void> {
   const deps: WorkerDeps = {
     ...context,
     run: runProcess,
+    spawnTitle: spawnTitleCall,
     logTail: readLogTail,
     resetLog,
     appendLog,

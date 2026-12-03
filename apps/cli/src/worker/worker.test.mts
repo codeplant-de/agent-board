@@ -2351,3 +2351,69 @@ test('events are not handed over once a pause was requested or the task left Run
     assert.equal(deps.watches.events('w1').length, 1);
   });
 });
+
+test('the first turn of a task its user left unnamed starts a title in the background, which the worker awaits before it ends', async () => {
+  const { deps, backend, calls } = setup({ exitCode: 0, signal: null });
+  Object.assign(backend.tasks[0]!, { titleSet: false, titleBy: 'default' });
+  const asked: string[] = [];
+  let release: () => void = () => undefined;
+  deps.spawnTitle = async (call) => {
+    asked.push(call.input);
+    await new Promise<void>((resolve) => (release = resolve));
+    return { exitCode: 0, stdout: 'Run the selftest\n', stderr: '', timedOut: false };
+  };
+  let handedBack = false;
+  deps.run = async (_invocation, _taskId, _env, _watch, onLine) => {
+    onLine(JSON.stringify({ type: 'result', result: 'Done with the first turn', is_error: false }));
+    onLine(JSON.stringify({ type: 'result', result: 'A second turn', is_error: false }));
+    backend.tasks[0]!.status = 'needs-me';
+    return { exitCode: 0, signal: null };
+  };
+  const finished = runWorker(deps, 'w1').then(() => {
+    handedBack = true;
+  });
+  await settle();
+  assert.equal(handedBack, false, 'the worker waits for the title');
+  assert.equal(asked.length, 1);
+  assert.ok(asked[0]?.includes('/selftest go') && asked[0].includes('Done with the first turn'));
+  release();
+  await finished;
+  assert.ok(backend.writes.includes('set-title w1: Run the selftest'));
+  assert.ok(calls.includes('append w1: the agent named the task: Run the selftest'));
+  assert.equal(backend.tasks[0]?.title, 'Run the selftest');
+});
+
+test('a title that cannot be written fails nothing: the run ends as it would, and the log says why', async () => {
+  const { deps, backend, calls } = setup({ exitCode: 0, signal: null });
+  Object.assign(backend.tasks[0]!, { titleSet: false, titleBy: 'default' });
+  deps.spawnTitle = async () => ({ exitCode: 1, stdout: '', stderr: 'not logged in', timedOut: false });
+  deps.run = async (_invocation, _taskId, _env, _watch, onLine) => {
+    onLine(JSON.stringify({ type: 'result', result: 'Done', is_error: false }));
+    backend.tasks[0]!.status = 'needs-me';
+    return { exitCode: 0, signal: null };
+  };
+  await runWorker(deps, 'w1');
+  assert.ok(calls.some((line) => line.startsWith('append w1: no title: claude exited with 1')));
+  assert.ok(!backend.writes.some((w) => w.startsWith('fail w1') || w.startsWith('set-title')));
+});
+
+test('a task the user named, and a worker without a title call, write no title', async () => {
+  for (const named of [true, false]) {
+    const { deps, backend } = setup({ exitCode: 0, signal: null });
+    if (!named) Object.assign(backend.tasks[0]!, { titleSet: false, titleBy: 'default' });
+    let called = false;
+    if (named)
+      deps.spawnTitle = async () => {
+        called = true;
+        return { exitCode: 0, stdout: 'x', stderr: '', timedOut: false };
+      };
+    deps.run = async (_invocation, _taskId, _env, _watch, onLine) => {
+      onLine(JSON.stringify({ type: 'result', result: 'Done', is_error: false }));
+      backend.tasks[0]!.status = 'needs-me';
+      return { exitCode: 0, signal: null };
+    };
+    await runWorker(deps, 'w1');
+    assert.equal(called, false);
+    assert.ok(!backend.writes.some((w) => w.startsWith('set-title')));
+  }
+});

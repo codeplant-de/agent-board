@@ -29,6 +29,7 @@ const blindIndex = (table: string, column: string): SealedColumn => ({
 
 export const SEALED_COLUMNS: readonly SealedColumn[] = [
   envelope('task', 'title'),
+  envelope('task', 'agent_title'),
   envelope('task', 'input'),
   envelope('task', 'workdir'),
   envelope('task', 'home_workdir'),
