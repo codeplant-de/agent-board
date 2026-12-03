@@ -35,6 +35,7 @@ import type {
   MachineUsage,
   SharedAgentsOnBoard,
   Note,
+  RunInbox,
   Schedule,
   Task,
   WireSchedule,
@@ -129,7 +130,7 @@ export interface FakeBackend extends Backend {
   schedules: Schedule[];
   notes: Map<string, Note[]>;
   // What the user sent each running task and no worker has acknowledged.
-  inboxes: Map<string, { stop: boolean; stopMessage?: string; messages: Note[] }>;
+  inboxes: Map<string, RunInbox>;
   writes: string[];
   // Claims of these ids are lost, as if another machine got there first.
   lostClaims: string[];
@@ -576,6 +577,8 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
       state.inboxes.set(id, {
         stop: ack.stop === true ? false : inbox.stop,
         ...(ack.stop === true || inbox.stopMessage === undefined ? {} : { stopMessage: inbox.stopMessage }),
+        // As on the server: the supersede mark stays until the run leaves Running.
+        ...(inbox.superseded === true ? { superseded: true } : {}),
         messages: inbox.messages.filter((message) => !ack.ids.includes(message.id)),
       });
     },
