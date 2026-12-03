@@ -216,6 +216,21 @@ The listener checks the API range each time it connects. When the server no long
 
 The CLI alone changes. `board config schema --write` saves `config.schema.json` beside `config.json` and adds a `"$schema"` key to it, and `board init` does the same for a new config (see [Config](#config)). A CLI from before this release does not know the key: `board doctor` warns about an unknown key `$schema`, and the dispatcher logs that warning every tick. Update every CLI that reads the file before you run `board config schema --write` or a new `board init`. No version number is raised.
 
+### Intake examples for your own PRs, and a stricter github-reviews
+
+Two new examples, `github-merge-ready.sh` and `github-feedback.sh`, turn your own PRs into intake lines (see [Merge-ready and feedback on your own PRs](usage.md#merge-ready-and-feedback-on-your-own-prs)). They need the `group` field of a script line (server feature `task.group`, see below) and are meant for `--close todo`, the default. `github-reviews.sh` now checks the review request live (it must still name you or a team of yours, and be at least 10 minutes old), and is meant for `--close open`, which needs the server feature `task.close` and a CLI that has `board intake add --close` (see [Closing modes of intake](#closing-modes-of-intake-cli-0370) below). Update the server first. No version number is raised by the examples themselves.
+
+**Moving from the timer scripts that scheduled themselves.** If you ran `github-merge-ready.sh` or `github-feedback.sh` from a timer of your own, do this on each machine:
+
+1. Disable the old timer: `systemctl --user disable --now <name>.timer`, then delete its unit files and run `systemctl --user daemon-reload`.
+2. Replace each script with the new one: `board example github-merge-ready.sh > ~/.local/bin/github-merge-ready.sh`, and the same for `github-feedback.sh`.
+3. Register them as in [Merge-ready and feedback on your own PRs](usage.md#merge-ready-and-feedback-on-your-own-prs), with the arguments the timers gave. The old scripts' own settings carry over as environment: set `FEEDBACK_COMMAND` and `MERGE_READY_COMMAND` to the skill invocations they had hard-wired (the feedback prompt then keeps the worktree and `board ask` sentences after the command) (give the timer's environment to `systemctl --user edit agent-board-intake-scripts`, or wrap the script in a small shell file that exports them).
+4. Delete the old state files in `~/.local/state/agent-board`: `github-merge-ready.tsv` and `github-feedback.tsv`.
+
+The keys keep their prefixes, `merge-ready:` and `pr-feedback:`, so the tasks that exist keep deduping. The intake unit starts with no remembered tasks, though: it learns a task's id only when it schedules the key again. A Todo task of a PR that stops needing work before the first intake run is not closed by it. Close such a task by hand (`board move <task> done`).
+
+To move an existing `github-reviews` registration to the stricter closing, run `board intake add github-reviews --replace --every 10m --close open -- <the same command>`. With the same command and directory the remembered keys stay.
+
 ### Closing modes of intake (CLI 0.37.0)
 
 A new server feature, `task.close`, a new `close` value for intake scripts and the flag `board intake add --close <todo|open>`. In `config.json`, `intakeScripts.<name>.close` takes `true` (the same as `"todo"`, today's behaviour), `false`, `"todo"` or `"open"`. A migration adds a column to `task`. Nothing changes for the scripts and tasks you have, and `MIN_CLIENT` stays where it is.

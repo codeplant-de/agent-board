@@ -30,7 +30,7 @@ test('board example lists the names, prints one file whole, and refuses an unkno
   assert.equal(out.join(''), readFileSync(new URL('github-reviews.sh', dir), 'utf8'));
   await assert.rejects(
     go(['example', 'nope']),
-    /no example "nope"; the examples are agents\/reviewer\.yaml, config\.reviews\.json, github-reviews\.sh/,
+    /no example "nope"; the examples are agents\/reviewer\.yaml, config\.reviews\.json, github-feedback\.sh, github-merge-ready\.sh, github-reviews\.sh/,
   );
   assert.equal(exampleText('constructor'), undefined);
   assert.equal(exampleText('__proto__'), undefined);
