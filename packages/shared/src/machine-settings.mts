@@ -13,6 +13,8 @@ export interface MachineSetting {
   /** The dotted path. `<name>` stands for a key the user chooses (a lane, an agent, a directory); the root is `''`. */
   path: string;
   type: SettingType;
+  /** Other types the key takes besides `type`. */
+  alsoTypes?: readonly SettingType[];
   description: string;
   /** The section of docs/ that explains it, when a narrower one than the Config section does. `href` is `<file>.md#<anchor>`. */
   docs?: { href: string; label: string };
@@ -54,12 +56,17 @@ export const MACHINE_DEFAULTS = {
   laneSlots: 1,
   usagePriority: 'urgent',
   intakeTimeout: '5m',
-  intakeClose: true,
+  intakeClose: 'todo',
   defaultLane: { name: 'general', slots: 3, default: true },
 } as const;
 
 // What a machine does when its CLI is behind the board: "incompatible" updates when the board refuses this CLI,
 // "always" also when a newer release exists and no worker runs, "never" leaves it to the user.
+// What closing a key does to its task: `todo` moves one that waits in Todo for a fresh start to Done, `open` closes whatever it
+// is doing (except Backlog), `false` closes nothing. The config also takes `true` for `todo`.
+export const INTAKE_CLOSE_MODES = ['todo', 'open'] as const;
+export type IntakeClose = false | (typeof INTAKE_CLOSE_MODES)[number];
+
 export const AUTO_UPDATES = ['incompatible', 'always', 'never'] as const;
 export type AutoUpdate = (typeof AUTO_UPDATES)[number];
 
@@ -267,9 +274,12 @@ const intakeSettings: readonly MachineSetting[] = [
   {
     path: 'intakeScripts.<name>.close',
     nullable: true,
-    type: 'boolean',
+    type: 'string',
+    alsoTypes: ['boolean'],
+    enum: ['todo', 'open', true, false],
     default: MACHINE_DEFAULTS.intakeClose,
-    description: '`false` leaves a task open when its item goes away.',
+    description:
+      'What happens to the task of an item that goes away. `"todo"` (or `true`) moves a task waiting in Todo for a fresh start to Done. `"open"` also stops and closes a task that runs, waits, or sits in Needs me. `false` leaves the task open.',
     docs: INTAKE,
   },
 ];

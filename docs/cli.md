@@ -1143,6 +1143,10 @@ Options:
   --timeout <duration>  add: kill a batch run that takes longer (default 5m)
   --dir <path>          add: where the script runs and its tasks are bound to
                         (default: the current directory)
+  --close <mode>        add: what happens to the task of an item that
+                        disappeared: todo moves one waiting in Todo to Done
+                        (default), open also stops and closes one that runs,
+                        waits or sits in Needs me
   --no-close            add: do not move the task of an item that disappeared to
                         Done
   --replace             add: replace a registered script of that name
@@ -1155,6 +1159,7 @@ Examples:
   board intake list --json
   board intake add github-reviews --every 10m -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app
   board intake add inbox --stream --dir ~/workspace/acme/app -- ~/bin/watch-inbox.sh
+  board intake add reviews --every 10m --close open -- ~/bin/reviews.sh
   board intake add nightly --every 1d --timeout 30m --no-close -- ~/bin/nightly.sh
   board intake run github-reviews
   board intake run --dry-run github-reviews

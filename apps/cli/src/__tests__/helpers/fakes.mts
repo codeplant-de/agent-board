@@ -310,6 +310,24 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
       }
       return { ...found };
     },
+    // The server's rules: Todo, Waiting and Needs me go to Done; a running task keeps running with its stop requested.
+    async closeTask(id, request) {
+      const found = state.tasks.find((t) => t.id === id);
+      if (!found) throw new BackendError(`close-task: no task ${id}`, 404, true);
+      if (found.status !== request.expect || found.status === 'backlog') {
+        state.writes.push(`close ${id} refused: ${found.status}, not ${request.expect}`);
+        throw new BackendError(`the task is ${found.status}, not ${request.expect}`, 409);
+      }
+      if (found.closed || found.status === 'done') return { ...found };
+      if (found.status === 'running') {
+        state.writes.push(`close ${id} (stopping)`);
+        Object.assign(found, { stopRequested: true });
+      } else {
+        state.writes.push(`close ${id}`);
+        Object.assign(found, { status: 'done' });
+      }
+      return { ...found };
+    },
     // The server's rules, for a token of the machine `CONFIG.machine`: a new place drops the session and pins to this machine.
     async configureTask(id, change) {
       const found = state.tasks.find((t) => t.id === id);

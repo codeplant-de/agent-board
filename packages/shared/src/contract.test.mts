@@ -35,6 +35,7 @@ import {
   parseWireRename,
   parseWireRunInbox,
   parseWireSchedules,
+  parseWireClose,
   parseWireSupersede,
   parseWireTask,
   parseWireTaskDraft,
@@ -294,6 +295,12 @@ test('a supersede takes a head index, the status the caller saw and an optional 
   assert.throws(() => parseWireSupersede({ head: 'abc1234', expect: 'todo' }), ContractError);
   assert.throws(() => parseWireSupersede({ head: index, expect: 'todo', notBefore: 'soon' }), /not a date/);
   assert.throws(() => parseWireSupersede({ head: index, expect: 'todo', next: 'fresh' }), /unknown key/);
+});
+
+test('close-task takes the status the caller saw and nothing else', () => {
+  assert.deepEqual(parseWireClose({ expect: 'running' }), { expect: 'running' });
+  assert.throws(() => parseWireClose({}), /close.expect must be one of/);
+  assert.throws(() => parseWireClose({ expect: 'todo', head: 'x' }), /unknown key/);
 });
 
 test('a patch takes the session and the next run', () => {

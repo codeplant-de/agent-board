@@ -337,6 +337,13 @@
       "when": 1796282681537,
       "tag": "0047_task-title",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796334830294,
+      "tag": "0048_close-on-stop",
+      "breakpoints": true
     }
   ]
 }

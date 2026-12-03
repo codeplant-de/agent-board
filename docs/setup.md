@@ -216,6 +216,12 @@ The listener checks the API range each time it connects. When the server no long
 
 The CLI alone changes. `board config schema --write` saves `config.schema.json` beside `config.json` and adds a `"$schema"` key to it, and `board init` does the same for a new config (see [Config](#config)). A CLI from before this release does not know the key: `board doctor` warns about an unknown key `$schema`, and the dispatcher logs that warning every tick. Update every CLI that reads the file before you run `board config schema --write` or a new `board init`. No version number is raised.
 
+### Closing modes of intake (CLI 0.36.0)
+
+A new server feature, `task.close`, a new `close` value for intake scripts and the flag `board intake add --close <todo|open>`. In `config.json`, `intakeScripts.<name>.close` takes `true` (the same as `"todo"`, today's behaviour), `false`, `"todo"` or `"open"`. A migration adds a column to `task`. Nothing changes for the scripts and tasks you have, and `MIN_CLIENT` stays where it is.
+
+Update the server first. A server without `task.close` makes mode `open` close only what mode `todo` closes, and the unit says so once per run. An older CLI refuses a config with `"close": "open"`, so set it only after every CLI that reads the file is updated. `board intake list` and `board intake list --json` show the mode (`"close": "todo"` where it said `true`).
+
 ### Titles you can rename, and agent-written titles (CLI 0.35.0)
 
 A new server feature, `task.title`. You can rename a task in any state from its page, or with `board task <task> set title` and `unset title`. A task you leave unnamed gets a title from the worker after its run's first turn (see [Titles](usage.md#titles)). A migration adds `title_set` and the sealed `agent_title` to `task`. Every task you have counts as named, so nothing gets renamed, and no version number is raised.
