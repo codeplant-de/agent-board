@@ -1,7 +1,5 @@
 # Contributor License Agreement
 
-> **Draft, not yet reviewed by a lawyer.** This text may change before the first outside contribution is merged.
-
 Version 1. Please read this agreement before you sign it. You sign it once, by posting the sign phrase as a comment on your pull request. It then covers every Contribution you make to the project.
 
 ## 1. Parties and definitions

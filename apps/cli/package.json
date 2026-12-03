@@ -2,6 +2,7 @@
   "name": "@agent-board/cli",
   "version": "0.34.0",
   "private": true,
+  "license": "AGPL-3.0-only",
   "description": "Dispatcher, worker and the board command: run headless Claude Code tasks from the board",
   "type": "module",
   "engines": {
