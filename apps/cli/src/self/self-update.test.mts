@@ -322,9 +322,12 @@ test('on macOS a restart that must not block returns at once and kicks the liste
       (await realListenerRestart({ block: false, platform: 'darwin', uid: 501 })()) ?? '',
       /^restarting de\.codeplant\.agent-board\.watch.*\nrestarting de\.codeplant\.agent-board\.listen/,
     );
-    for (let waited = 0; waited < 3000 && readFileSync(loaded.log, 'utf8').split('kickstart').length < 3; waited += 50)
+    // All three kicks (watch, listener, intake) run detached: wait for every one, or the last can write into the directory
+    // while it is being removed.
+    for (let waited = 0; waited < 3000 && readFileSync(loaded.log, 'utf8').split('kickstart').length < 4; waited += 50)
       await new Promise((resolve) => setTimeout(resolve, 50));
     assert.match(readFileSync(loaded.log, 'utf8'), /kickstart -k gui\/501\/de\.codeplant\.agent-board\.listen/);
+    assert.match(readFileSync(loaded.log, 'utf8'), /kickstart -k gui\/501\/de\.codeplant\.agent-board\.intake-scripts/);
   } finally {
     process.env['PATH'] = saved;
     rmSync(loaded.dir, { recursive: true });
