@@ -117,6 +117,20 @@ test('add keeps every other key of config.json, in place', async (context) => {
   for (const [key, value] of Object.entries(before)) assert.deepEqual(after[key], value, key);
 });
 
+test('add takes --close todo or open, and refuses another mode', async (context) => {
+  const fx = fixture(context);
+  await fx.go(['intake', 'add', 'reviews', '--every', '10m', '--close', 'open', '--', 'reviews.sh']);
+  await fx.go(['intake', 'add', 'plain', '--every', '10m', '--close', 'todo', '--', 'plain.sh']);
+  assert.equal(scripts(fx)['reviews']?.['close'], 'open');
+  assert.equal(scripts(fx)['plain']?.['close'], undefined);
+  await assert.rejects(
+    fx.go(['intake', 'add', 'bad', '--every', '10m', '--close', 'all', '--', 'bad.sh']),
+    /--close takes todo or open, not "all"/,
+  );
+  await fx.go(['intake', 'list']);
+  assert.match(fx.printed.join(''), /reviews .*close open/);
+});
+
 test('add takes --stream, --timeout, --dir with ~ and --no-close, and the command may hold flags after --', async (context) => {
   const fx = fixture(context);
   await fx.go([
@@ -287,7 +301,7 @@ test('list shows the script, its last run and the next, and --json prints the sa
     mode: string;
     every: string | null;
     timeout: string | null;
-    close: boolean;
+    close: boolean | string;
     command: string[];
     last: { exitCode: number } | null;
     next: string | null;
@@ -295,9 +309,9 @@ test('list shows the script, its last run and the next, and --json prints the sa
   assert.deepEqual(
     rows.map((row) => [row.name, row.mode, row.every, row.timeout, row.close, row.last?.exitCode ?? null, row.next]),
     [
-      ['gr', 'batch', '10m', '5m', true, 0, '2026-12-03T10:00:00.000Z'],
+      ['gr', 'batch', '10m', '5m', 'todo', 0, '2026-12-03T10:00:00.000Z'],
       ['inbox', 'stream', null, null, false, null, null],
-      ['fresh', 'batch', '1h', '2m', true, null, null],
+      ['fresh', 'batch', '1h', '2m', 'todo', null, null],
     ],
   );
   assert.deepEqual(rows[0]?.command, ['/opt/gr.sh', 'a b']);

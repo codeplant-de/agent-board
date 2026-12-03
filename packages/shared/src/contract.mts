@@ -293,6 +293,9 @@ export interface RunInbox {
   // The stop comes from a newer version of the keyed task (`board schedule --supersede`), not from the user. Absent from a
   // server without the `run-inbox.superseded` feature.
   superseded?: boolean;
+  // The stop comes from `close-task` (the task was closed while it ran), not from the user. Absent from a server without the
+  // `task.close` feature, and while a newer version superseded the run.
+  closing?: boolean;
   messages: Note[];
 }
 
@@ -380,6 +383,13 @@ export interface SupersedeRequest {
   expect: Status;
   // The start time of the task once it is back in Todo.
   notBefore?: Date;
+}
+
+// Closes a task whatever it is doing, except in Backlog: Todo, Waiting and Needs me go to Done at once, a running task is stopped
+// and then goes to Done however its run ends. The server answers 409 and writes nothing when the task is not in `expect` or is in
+// Backlog, and answers a Done or closed task unchanged.
+export interface CloseRequest {
+  expect: Status;
 }
 
 // A schedule that runs after another one: its occurrence is made when a card of `scheduleId` finishes, and starts `delayMs` later.
@@ -513,6 +523,8 @@ export interface Backend {
   // Replaces a keyed task's version with a newer one and starts its work over; see `SupersedeRequest`. Against a server without
   // `task.supersede` it throws an error that names the feature.
   supersedeTask(id: string, request: SupersedeRequest): Promise<Task>;
+  // Closes a task whatever it is doing; see `CloseRequest`. Against a server without `task.close` it throws an error that names the feature.
+  closeTask(id: string, request: CloseRequest): Promise<Task>;
   // The user's edit of a task's settings. A new directory is pinned to this machine and drops the session; the server
   // refuses with 409 while the task runs or waits.
   configureTask(id: string, change: TaskConfigChange): Promise<Task>;
@@ -699,6 +711,7 @@ export interface WireRunInbox {
   stop: boolean;
   stopMessage?: string;
   superseded?: boolean;
+  closing?: boolean;
   messages: WireNote[];
 }
 
@@ -708,6 +721,8 @@ export type WireTaskDraft = Omit<TaskDraft, 'id'> & { id: string };
 export type WireTaskPatch = Omit<TaskPatch, 'seal'>;
 // The body of supersede-task; head is a blind index.
 export type WireSupersede = SupersedeRequest;
+// The body of close-task.
+export type WireClose = CloseRequest;
 // A task's settings as the user edits them after creation. Each key is optional, at least one is present.
 export interface TaskConfigChange {
   priority?: Priority;
@@ -973,6 +988,7 @@ export interface WireBackend {
   addTask(draft: WireTaskDraft): Promise<WireAddTaskResult>;
   updateTask(id: string, patch: WireTaskPatch): Promise<WireTask>;
   supersedeTask(id: string, body: WireSupersede): Promise<WireTask>;
+  closeTask(id: string, body: WireClose): Promise<WireTask>;
   configureTask(id: string, body: WireTaskConfig): Promise<WireTask>;
   editPrompt(id: string, body: WirePromptEdit): Promise<WireTask>;
   renameTask(id: string, body: WireRename): Promise<WireTask>;
@@ -1652,10 +1668,14 @@ export function parseWireRunInbox(value: unknown): WireRunInbox {
   const superseded = obj['superseded'];
   if (superseded !== undefined && typeof superseded !== 'boolean')
     throw new ContractError('run-inbox result.superseded must be a boolean');
+  const closing = obj['closing'];
+  if (closing !== undefined && typeof closing !== 'boolean')
+    throw new ContractError('run-inbox result.closing must be a boolean');
   return {
     stop: boolean(obj, 'stop', 'run-inbox result'),
     ...(stopMessage === undefined ? {} : { stopMessage }),
     ...(superseded === true ? { superseded } : {}),
+    ...(closing === true ? { closing } : {}),
     messages: obj['messages'].map(parseWireNote),
   };
 }
@@ -2089,6 +2109,13 @@ export function parseWireSupersede(value: unknown): WireSupersede {
     expect: member(obj, 'expect', 'supersede', STATUSES),
     ...('notBefore' in obj ? { notBefore: date(obj, 'notBefore', 'supersede') } : {}),
   };
+}
+
+// Body of close-task.
+export function parseWireClose(value: unknown): WireClose {
+  const obj = record(value, 'close');
+  rejectUnknownKeys(obj, ['expect'], 'close');
+  return { expect: member(obj, 'expect', 'close', STATUSES) };
 }
 
 // Body of configure-task. At least one key. `place` carries the sealed directory only: the machine is the token's.

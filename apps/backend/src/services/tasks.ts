@@ -302,6 +302,19 @@ function isSupersededOnLeaving(task: TaskRow, change: Transition): boolean {
   );
 }
 
+/** A task is closed while it runs: it leaves Running for Done, wherever the run was heading. A supersede wins over it. */
+function isClosedOnLeaving(task: TaskRow, change: Transition): boolean {
+  const to = change.to ?? task.status;
+  return (
+    task.status === 'running' &&
+    task.closeOnStop &&
+    !task.requeueOnStop &&
+    to !== 'running' &&
+    to !== 'backlog' &&
+    change.set?.closed !== true
+  );
+}
+
 /** A pause survives the wait in Todo and the claim; the worker clears it, or the task leaving Running another way does. */
 function keepsPause(from: Status, to: Status): boolean {
   return (from === 'todo' && (to === 'todo' || to === 'running')) || (from === 'running' && to === 'running');
@@ -322,10 +335,11 @@ function requireNotIntoWaiting(task: TaskRow, to: Status): void {
 async function transition(tx: DbOrTx, task: TaskRow, change: Transition): Promise<TaskRow> {
   const leavingRunning = task.status === 'running' && (change.to ?? task.status) !== 'running';
   const superseded = leavingRunning && isSupersededOnLeaving(task, change);
+  const closing = leavingRunning && isClosedOnLeaving(task, change);
   const handedBack = leavingRunning
-    ? await handBackPendingMessages(tx, task, change.to, change.userStop === true || superseded)
+    ? await handBackPendingMessages(tx, task, change.to, change.userStop === true || superseded || closing)
     : undefined;
-  const to = superseded || handedBack ? 'todo' : (change.to ?? task.status);
+  const to = closing ? 'done' : superseded || handedBack ? 'todo' : (change.to ?? task.status);
   const moved = to !== task.status;
   if (change.by !== 'user' && moved && task.proposed)
     throw new AppError('FORBIDDEN', 'An agent proposed this task; only you start it.');
@@ -333,7 +347,7 @@ async function transition(tx: DbOrTx, task: TaskRow, change: Transition): Promis
     throw new AppError('FORBIDDEN', 'An agent proposed this task; start it first.');
   const now = new Date();
   const values: TaskValues = { status: to, updatedAt: now };
-  if (moved) values.movedBy = change.by;
+  if (moved) values.movedBy = closing ? 'machine' : change.by;
   if (to !== 'needs-me') values.openQuestionNoteId = null;
   if (!keepsPause(task.status, to)) values.pausedAt = null;
   // A wait that ends into Todo resumes the session (it is still under way) and tells the agent why; a wake survives the
@@ -373,13 +387,20 @@ async function transition(tx: DbOrTx, task: TaskRow, change: Transition): Promis
     values.inboxRead = false;
     values.requeueOnStop = false;
     values.requeueNotBefore = null;
+    values.closeOnStop = false;
   }
   const place = handedBack ? 'top' : (change.place ?? (moved ? 'bottom' : undefined));
   if (typeof place === 'number') values.position = place;
   else if (place !== undefined) values.position = await edgePosition(tx, to, place);
   const [row] = await tx
     .update(tasks)
-    .set({ ...values, ...change.set, ...handedBack, ...(superseded ? supersededValues(task) : {}) })
+    .set({
+      ...values,
+      ...change.set,
+      ...handedBack,
+      ...(superseded ? supersededValues(task) : {}),
+      ...(closing ? closedValues() : {}),
+    })
     .where(eq(tasks.id, task.id))
     .returning();
   // A schedule's pending occurrence that leaves Todo, or is closed there, makes room for the next one.
@@ -435,6 +456,11 @@ function supersededValues(task: TaskRow): TaskValues {
     watchStops: [],
     notBefore: task.requeueNotBefore,
   };
+}
+
+/** What a closed run's task gets over whatever the way out of Running asked for: Done, with no question, wait or watch left over. */
+function closedValues(): TaskValues {
+  return { pausedAt: null, wokenAt: null, openQuestionNoteId: null, wakeAt: null, waitCheck: false };
 }
 
 const NOT_AUTO_DONE = 'This task is not set to finish by itself: move it to needs-me, and the user marks it done.';
@@ -772,6 +798,39 @@ export async function supersedeTask(
         ...(request.notBefore === undefined ? {} : { notBefore: request.notBefore }),
       },
     });
+  });
+}
+
+/**
+ * Intake no longer lists a task (`board intake`, closing mode "open"): close it whatever it is doing, except in Backlog, the
+ * user's hold. A task in Todo, Waiting or Needs me goes to Done at once. A running task is asked to stop like the user's Stop
+ * does; however its run then ends, `transition` sends it to Done. Done and closed tasks are returned as they are, and a run
+ * that a newer version superseded keeps that fate. A 409 means the task is not in the status the caller saw, or is in Backlog.
+ */
+export async function closeTask(db: DbOrTx, id: string, request: { expect: Status }): Promise<TaskRow> {
+  return db.transaction(async (tx) => {
+    const task = await lockTask(tx, id);
+    if (task.status !== request.expect)
+      throw new AppError('CONFLICT', `the task is ${task.status}, not ${request.expect}`);
+    if (task.closed || task.status === 'done') return task;
+    if (task.status === 'backlog') throw new AppError('CONFLICT', 'the task is in Backlog, which is your hold');
+    if (task.status === 'running') {
+      if (task.requeueOnStop) return task;
+      const now = new Date();
+      const [row] = await tx
+        .update(tasks)
+        .set({
+          stopRequestedAt: task.stopRequestedAt ?? now,
+          // A plain stop: a Stop & send that is still waiting would carry the run on after the interruption.
+          stopMessageId: null,
+          closeOnStop: true,
+          updatedAt: now,
+        })
+        .where(eq(tasks.id, id))
+        .returning();
+      return row!;
+    }
+    return transition(tx, task, { to: 'done', by: 'machine' });
   });
 }
 
@@ -1542,7 +1601,7 @@ export async function runInbox(
   taskId: string,
   machine: string,
   run?: string,
-): Promise<{ stop: boolean; stopMessage?: string; superseded: boolean; messages: NoteRow[] }> {
+): Promise<{ stop: boolean; stopMessage?: string; superseded: boolean; closing: boolean; messages: NoteRow[] }> {
   // Under the task's lock, so a Stop & send is never seen half written; reading it also marks the run as one that hands messages over.
   return db.transaction(async (tx) => {
     const task = await lockTask(tx, taskId);
@@ -1558,6 +1617,8 @@ export async function runInbox(
       ...(task.stopRequestedAt !== null && task.stopMessageId !== null ? { stopMessage: task.stopMessageId } : {}),
       // A newer version asked for the stop; it stays set after the stop is acknowledged, until the run leaves Running.
       superseded: task.requeueOnStop,
+      // A supersede replaces a closing mark, so the two never show together.
+      closing: task.closeOnStop && !task.requeueOnStop,
       messages,
     };
   });

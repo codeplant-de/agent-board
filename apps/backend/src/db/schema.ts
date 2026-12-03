@@ -180,6 +180,8 @@ export const tasks = pgTable(
     requeueOnStop: boolean('requeue_on_stop').notNull().default(false),
     /** With `requeue_on_stop`: the start time the superseding call asked for, applied when the task is back in Todo. */
     requeueNotBefore: timestamp('requeue_not_before', { withTimezone: true }),
+    /** Running only: intake no longer lists this task (`close-task`). However the run ends, the task goes to Done. A supersede replaces it. Cleared when the task leaves Running. */
+    closeOnStop: boolean('close_on_stop').notNull().default(false),
     /** The blind index (abh1.…) of the PR head sha a review task was made for. */
     head: text('head'),
     /** The blind index (abh1.…) of the task's concurrency group: members never run at the same time. */

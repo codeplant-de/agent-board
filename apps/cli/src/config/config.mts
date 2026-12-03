@@ -28,7 +28,7 @@ import {
   parseDuration,
   ContractError,
 } from '@agent-board/shared';
-import type { AutoUpdate, Priority } from '@agent-board/shared';
+import type { AutoUpdate, IntakeClose, Priority } from '@agent-board/shared';
 
 import { MAX_IGNORE_CHARS, MAX_IGNORE_PATTERNS, parseIgnorePatterns } from '../watch/shapes.mts';
 import { ConfigError } from './config-error.mts';
@@ -119,8 +119,8 @@ export interface IntakeScript {
   timeoutMs?: number;
   // Where the script runs, and the directory its tasks are bound to unless a line names another. An absolute path.
   dir: string;
-  // Whether a task of a key the source no longer lists is moved to Done (see intake/pipeline.mts).
-  close: boolean;
+  // What happens to the task of a key the source no longer lists (see intake/pipeline.mts).
+  close: IntakeClose;
 }
 
 // Thresholds on the Claude subscription's usage. While a window is at or over its threshold, Todo tasks below `priority` are
@@ -323,6 +323,13 @@ function intakeCommand(value: unknown, where: string): string[] {
   return value;
 }
 
+function intakeClose(value: unknown, where: string): IntakeClose {
+  if (value === undefined || value === null || value === true) return MACHINE_DEFAULTS.intakeClose;
+  if (value === false) return false;
+  if (value === 'todo' || value === 'open') return value;
+  throw new ConfigError(`config: ${where}.close must be true, false, "todo" or "open"`);
+}
+
 function parseIntakeScript(name: string, entry: unknown): IntakeScript {
   const where = `intakeScripts.${name}`;
   if (!isRecord(entry)) throw new ConfigError(`config: ${where} must be an object`);
@@ -336,8 +343,7 @@ function parseIntakeScript(name: string, entry: unknown): IntakeScript {
   const command = intakeCommand(entry['command'], where);
   const dir = typeof entry['dir'] === 'string' ? dirKeyPath(entry['dir']) : undefined;
   if (dir === undefined) throw new ConfigError(`config: ${where}.dir must be an absolute path (or ~/...)`);
-  const close = entry['close'] ?? true;
-  if (typeof close !== 'boolean') throw new ConfigError(`config: ${where}.close must be true or false`);
+  const close = intakeClose(entry['close'], where);
   if (mode === 'stream') {
     for (const key of ['every', 'timeout'])
       if (key in entry)

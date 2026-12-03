@@ -24,14 +24,14 @@ const batch = (extra: Partial<IntakeScript> = {}): IntakeScript => ({
   everyMs: 10 * MIN,
   timeoutMs: 5 * MIN,
   dir: DIR,
-  close: true,
+  close: 'todo',
   ...extra,
 });
 const stream = (extra: Partial<IntakeScript> = {}): IntakeScript => ({
   command: ['/opt/watch.sh'],
   mode: 'stream',
   dir: DIR,
-  close: true,
+  close: 'todo',
   ...extra,
 });
 

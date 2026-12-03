@@ -1453,6 +1453,17 @@ test('a stop from a newer version of the task says so in its note, not that the 
   assert.ok(!backend.writes.includes('stopped w1: Stopped by you.'));
 });
 
+test('a stop from close-task says the task was closed, not that the user stopped it', async () => {
+  const { channel, backend } = await runWith(async ({ watch, backend }) => {
+    backend.inboxes.set('w1', { stop: true, closing: true, messages: [] });
+    await watch.tick();
+    await settle();
+  });
+  assert.deepEqual(channel.calls, ['interrupt', 'end']);
+  assert.ok(backend.writes.includes('stopped w1: Stopped: the task was closed (its intake item went away).'));
+  assert.ok(!backend.writes.includes('stopped w1: Stopped by you.'));
+});
+
 test('a plain stop ends the run and hands nothing over: earlier messages stay pending', async () => {
   const earlier = userMessage('an earlier thought');
   const { channel, backend } = await runWith(async ({ watch, backend }) => {

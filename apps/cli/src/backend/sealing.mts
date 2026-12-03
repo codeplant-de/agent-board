@@ -331,6 +331,9 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
       const head = await headIndex(await getKeys(), request.head);
       return opened(await inner.supersedeTask(id, { ...request, head }), openTask);
     },
+    async closeTask(id, request) {
+      return opened(await inner.closeTask(id, request), openTask);
+    },
     async configureTask(id, change) {
       const { place, seal: writer, ...rest } = change;
       if (place === undefined || place === null)
@@ -488,12 +491,13 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
       return { applied, task: await opened(task, openTask) };
     },
     async runInbox(id) {
-      const { stop, stopMessage, superseded, messages } = await inner.runInbox(id);
+      const { stop, stopMessage, superseded, closing, messages } = await inner.runInbox(id);
       const resolvedKeys = await getKeys();
       return {
         stop,
         ...(stopMessage === undefined ? {} : { stopMessage }),
         ...(superseded === true ? { superseded } : {}),
+        ...(closing === true ? { closing } : {}),
         messages: await Promise.all(messages.map((note) => openThreadNote(resolvedKeys, id, note))),
       };
     },

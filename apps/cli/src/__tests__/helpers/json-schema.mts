@@ -6,7 +6,10 @@ export function schemaProblems(schema: unknown, value: unknown, at = ''): string
   const where = at === '' ? 'the config' : at;
   const types = [schema['type']].flat();
   if (value === null && types.includes('null')) return [];
-  const type = types.find((candidate) => candidate !== 'null');
+  const accepted = types.filter((candidate) => candidate !== 'null');
+  const type = accepted.length === 1 ? accepted[0] : undefined;
+  if (accepted.length > 1 && !accepted.some((candidate) => typeof value === candidate))
+    return [`${where} must be one of ${accepted.join(', ')}`];
   if (type === 'integer' && !Number.isInteger(value)) return [`${where} must be an integer`];
   if (type === 'string' && typeof value !== 'string') return [`${where} must be a string`];
   if (type === 'boolean' && typeof value !== 'boolean') return [`${where} must be a boolean`];
