@@ -129,7 +129,19 @@ export function TaskBadges({
           Held until {clock(hold.until, now)}
         </Badge>
       )}
-      {task.status === 'todo' && task.held === true && (
+      {task.status === 'todo' && task.held === true && task.heldBy !== undefined && (
+        <Badge
+          size="sm"
+          color="yellow"
+          variant="light"
+          tt="none"
+          leftSection={<IconUsers size={12} />}
+          title="Another task of its group is Running, Waiting or asking a question; tasks of a group never run at the same time. This one starts when that task finishes or stops asking"
+        >
+          Waits for its group
+        </Badge>
+      )}
+      {task.status === 'todo' && task.held === true && task.heldBy === undefined && (
         <Badge
           size="sm"
           color="yellow"

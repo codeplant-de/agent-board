@@ -33,6 +33,7 @@ export const LINE_FIELDS: Record<string, Field> = {
   in: { kind: 'string', line: 'schedule' },
   at: { kind: 'string', line: 'schedule' },
   dir: { kind: 'string', line: 'schedule' },
+  group: { kind: 'string', line: 'schedule' },
   autoDone: { kind: 'boolean', line: 'schedule' },
   supersede: { kind: 'boolean', line: 'schedule' },
   keep: { kind: 'string', line: 'keep' },
@@ -104,7 +105,18 @@ export function parseLine(source: string, now: Date = new Date()): ParsedLine {
     return typeof field === 'string' ? field : undefined;
   };
   const flags: ScheduleFlags = { key };
-  for (const name of ['version', 'title', 'agent', 'model', 'effort', 'lane', 'priority', 'in', 'at'] as const) {
+  for (const name of [
+    'version',
+    'title',
+    'agent',
+    'model',
+    'effort',
+    'lane',
+    'priority',
+    'in',
+    'at',
+    'group',
+  ] as const) {
     const field = text(name);
     if (field !== undefined) flags[name] = field;
   }

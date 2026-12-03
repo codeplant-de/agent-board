@@ -91,8 +91,11 @@ export function formatSettings(deps: TaskSettingsDeps, task: Task): string[] {
       'schedule',
       task.scheduleId === null
         ? 'none'
-        : `${plainLine(task.scheduleId)}${task.held ? ' (at its limit: waits for a free slot)' : ''}`,
+        : `${plainLine(task.scheduleId)}${task.held && task.heldBy === undefined ? ' (at its limit: waits for a free slot)' : ''}`,
     ],
+    ...(task.group === undefined
+      ? []
+      : [['group', task.heldBy === undefined ? 'yes' : `waits for ${task.heldBy}`] satisfies [string, string]]),
     ...(task.forkOf === undefined ? [] : [['fork of', plainLine(task.forkOf)] satisfies [string, string]]),
     ['session', sessionLine(task)],
     ['pr', task.prs.length === 0 ? 'none' : task.prs.map((pr) => plainLine(pr.url)).join(', ')],

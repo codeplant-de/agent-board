@@ -59,6 +59,21 @@ function HeldNotice({ scheduleId }: { scheduleId: string }) {
   );
 }
 
+/** Why a card in Todo is not started although it is due: another task of its concurrency group is Running, Waiting or asking. */
+function GroupHeldNotice({ holderId }: { holderId: string }) {
+  const trpc = useTRPC();
+  const holder = useQuery({ ...trpc.tasks.get.queryOptions({ id: holderId }), refetchInterval: POLL_MS });
+  return (
+    <Text size="sm" c="dimmed">
+      Waits for{' '}
+      <Anchor component={Link} to={`/t/${holderId}`} size="sm">
+        {holder.data?.task.title ?? holderId}
+      </Anchor>{' '}
+      in the same group: tasks of a group never run at the same time. It starts when that task finishes or stops asking.
+    </Text>
+  );
+}
+
 export function TaskPage() {
   const { id = '' } = useParams();
   // The route element stays mounted from one /t/:id to the next. Keyed by the id, nothing of task A (the reply
@@ -231,7 +246,10 @@ function TaskView({ id }: { id: string }) {
           )}
         </Stack>
 
-        {task.status === 'todo' && task.held === true && task.scheduleId !== null && (
+        {task.status === 'todo' && task.held === true && task.heldBy !== undefined && (
+          <GroupHeldNotice holderId={task.heldBy} />
+        )}
+        {task.status === 'todo' && task.held === true && task.heldBy === undefined && task.scheduleId !== null && (
           <HeldNotice scheduleId={task.scheduleId} />
         )}
 

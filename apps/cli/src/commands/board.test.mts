@@ -75,7 +75,10 @@ test('board add needs a title and a file, and checks the parent and the priority
     parent: 'abc',
     priority: undefined,
     lane: undefined,
+    group: undefined,
   });
+  assert.equal(parseAddFlags({ title: 't', file: '/tmp/x', group: 'pr:1' }).group, 'pr:1');
+  assert.throws(() => parseAddFlags({ title: 't', file: '/tmp/x', group: 'a\tb' }), /--group takes 1 to 200/);
   assert.equal(parseAddFlags({ title: 't', file: '/tmp/x', priority: 'high' }).priority, 'high');
   assert.equal(parseAddFlags({ title: 't', file: '/tmp/x', lane: 'reviews' }).lane, 'reviews');
   assert.throws(() => parseAddFlags({ title: 't', file: '/tmp/x', lane: 'not a lane' }), /not a lane name/);

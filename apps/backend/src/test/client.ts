@@ -129,6 +129,7 @@ async function sealDraft(body: Json, sealing: Sealing, row: (id: string) => RowR
   }
   if (typeof rest['dedupeKey'] === 'string') out['dedupeKey'] = await sealing.blind(rest['dedupeKey']);
   if (typeof rest['head'] === 'string') out['head'] = await sealing.headIndex(rest['head']);
+  if (typeof rest['group'] === 'string') out['group'] = await sealing.groupIndex(rest['group']);
   return out;
 }
 
@@ -164,6 +165,7 @@ async function sealRequest(command: string, request: Json, sealing: Sealing, raw
           patch['workdir'] = await sealWorkdir(sealing.seal, row, patch['workdir']);
       }
       if (typeof patch['head'] === 'string') patch['head'] = await sealing.headIndex(patch['head']);
+      if (typeof patch['group'] === 'string') patch['group'] = await sealing.groupIndex(patch['group']);
       return { ...request, body: patch };
     }
     case 'supersede-task':

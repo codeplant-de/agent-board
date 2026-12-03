@@ -57,6 +57,7 @@ test("the board's flags come first; the rest is the prompt, its own flags includ
     key: undefined,
     version: undefined,
     supersede: false,
+    group: undefined,
   });
   assert.deepEqual(parseScheduleArgs(['--hold', '--new', '--title', 'Export', 'Find', 'out', 'why']), {
     prompt: 'Find out why',
@@ -83,6 +84,7 @@ test("the board's flags come first; the rest is the prompt, its own flags includ
     key: undefined,
     version: undefined,
     supersede: false,
+    group: undefined,
   });
   assert.equal(parseScheduleArgs(['--', '--weird', 'prompt']).prompt, '--weird prompt');
   assert.throws(() => parseScheduleArgs(['--priority', 'asap', 'x']), /unknown priority/);
@@ -1021,4 +1023,51 @@ test('the key reaches the board as the blind index of the PR URL', async () => {
   assert.deepEqual(sent, [PR], 'the sealing backend turns the key into the index the board holds for it');
   assert.equal(await dedupeKeyIndex(KEYS, sent[0] ?? ''), await dedupeKeyIndex(KEYS, PR));
   assert.match(await headIndex(KEYS, 'sha2'), /^abh1\./);
+});
+
+test('--group is checked, goes with one task and refuses a repeat', () => {
+  assert.equal(parseScheduleArgs(['--group', 'pr:1', 'x']).group, 'pr:1');
+  assert.equal(parseScheduleArgs(['x']).group, undefined);
+  assert.throws(() => parseScheduleArgs(['--group', '', 'x']), /--group takes 1 to 200/);
+  assert.throws(() => parseScheduleArgs(['--group', 'a\u0000b', 'x']), /--group takes 1 to 200/);
+  assert.throws(() => parseScheduleArgs(['--group', 'g'.repeat(201), 'x']), /--group takes 1 to 200/);
+  assert.equal(parseScheduleArgs(['--group', 'g'.repeat(200), 'x']).group, 'g'.repeat(200));
+  for (const flags of [
+    ['--every', '1h'],
+    ['--cron', '0 9 * * *'],
+  ])
+    assert.throws(
+      () => parseScheduleArgs(['--group', 'g', ...flags, 'x']),
+      /cannot be combined with --every, --cron or --after/,
+    );
+});
+
+test('--group is sent for a plain task and a keyed one, and only when given', async () => {
+  const plain = setup(undefined);
+  await schedule(plain.deps, parseScheduleArgs(['--group', 'pr:1', '--new', '/sweep']));
+  assert.ok(plain.backend.writes.some((write) => write.includes('group pr:1')));
+  const without = setup(undefined);
+  await schedule(without.deps, parseScheduleArgs(['--new', '/sweep']));
+  assert.ok(without.backend.writes.every((write) => !write.includes('group')));
+  const keyed = keyedSetup();
+  const outcome = await schedule(keyed.deps, parseScheduleArgs(['--group', 'pr:1', '--key', 'other', '/review']));
+  assert.deepEqual(outcome?.keyed, { result: 'created' });
+  assert.equal(outcome?.task.group, 'pr:1');
+});
+
+test('--key moves a task it finds to the group of the call, and leaves it alone without one', async () => {
+  const moved = keyedSetup({ head: 'sha2', group: 'pr:old' });
+  const outcome = await schedule(moved.deps, parseScheduleArgs(['--group', 'pr:new', ...KEYED]));
+  assert.deepEqual(outcome?.keyed, { result: 'exists', reason: 'same-version' });
+  assert.equal(moved.backend.tasks[0]?.group, 'pr:new');
+  const same = keyedSetup({ head: 'sha2', group: 'pr:new' });
+  await schedule(same.deps, parseScheduleArgs(['--group', 'pr:new', ...KEYED]));
+  assert.ok(same.backend.writes.every((write) => !write.startsWith('group ')));
+  const without = keyedSetup({ head: 'sha2', group: 'pr:old' });
+  await schedule(without.deps, parseScheduleArgs([...KEYED]));
+  assert.equal(without.backend.tasks[0]?.group, 'pr:old');
+  const requeued = keyedSetup({ status: 'done', group: 'pr:old' });
+  const result = await schedule(requeued.deps, parseScheduleArgs(['--group', 'pr:new', ...KEYED]));
+  assert.deepEqual(result?.keyed, { result: 'requeued' });
+  assert.equal(requeued.backend.tasks[0]?.group, 'pr:new');
 });
