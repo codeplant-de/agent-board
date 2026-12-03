@@ -132,6 +132,12 @@ export function createPipeline(deps: PipelineDeps): IntakePipeline {
       return true;
     }
     if (entry?.closing !== true) await note(id, key);
+    if (answer.status === 'running' && script.mode === 'stream') {
+      // A stream never closes by snapshot, so nothing would ever see the task is Done: the board finishes the close alone.
+      forget(key);
+      log(`closing ${id} ${keyText(key)} (stopping the run)`);
+      return true;
+    }
     if (answer.status === 'running') {
       keys.set(key, { id, lastSeen: entry?.lastSeen ?? now().toISOString(), closing: true });
       dirty = true;

@@ -60,13 +60,13 @@ export const MACHINE_DEFAULTS = {
   defaultLane: { name: 'general', slots: 3, default: true },
 } as const;
 
-// What a machine does when its CLI is behind the board: "incompatible" updates when the board refuses this CLI,
-// "always" also when a newer release exists and no worker runs, "never" leaves it to the user.
 // What closing a key does to its task: `todo` moves one that waits in Todo for a fresh start to Done, `open` closes whatever it
 // is doing (except Backlog), `false` closes nothing. The config also takes `true` for `todo`.
 export const INTAKE_CLOSE_MODES = ['todo', 'open'] as const;
 export type IntakeClose = false | (typeof INTAKE_CLOSE_MODES)[number];
 
+// What a machine does when its CLI is behind the board: "incompatible" updates when the board refuses this CLI,
+// "always" also when a newer release exists and no worker runs, "never" leaves it to the user.
 export const AUTO_UPDATES = ['incompatible', 'always', 'never'] as const;
 export type AutoUpdate = (typeof AUTO_UPDATES)[number];
 

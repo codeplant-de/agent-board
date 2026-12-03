@@ -448,6 +448,21 @@ test('with close open an explicit close line closes a task in Needs me, and a ru
   assert.deepEqual(keysOf(h), [URL2]);
 });
 
+test('with close open a stream forgets the key of a running task at once: nothing would ever forget it later', async () => {
+  const h = harness({
+    script: { close: 'open', mode: 'stream' },
+    known: { [URL1]: 't1' },
+    tasks: [task({ id: 't1', status: 'running' })],
+  });
+  await h.feed(JSON.stringify({ close: URL1 }));
+  assert.deepEqual(
+    h.backend.writes.filter((w) => w.startsWith('close')),
+    ['close t1 (stopping)'],
+  );
+  assert.deepEqual(keysOf(h), []);
+  assert.match(h.logs.at(-1) ?? '', /^closing t1 .*\(stopping the run\)$/);
+});
+
 test('with close open a task that changed since the listing (409) keeps its key for the next run', async () => {
   const h = harness({ script: OPEN, known: { a: 't1' }, tasks: [todo('t1')] });
   h.backend.closeTask = async () => {
