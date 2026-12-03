@@ -240,11 +240,18 @@
           },
           "close": {
             "type": [
+              "string",
               "boolean",
               "null"
             ],
-            "description": "`false` leaves a task open when its item goes away.",
-            "default": true
+            "description": "What happens to the task of an item that goes away. `\"todo\"` (or `true`) moves a task waiting in Todo for a fresh start to Done. `\"open\"` also stops and closes a task that runs, waits, or sits in Needs me. `false` leaves the task open.",
+            "default": "todo",
+            "enum": [
+              "todo",
+              "open",
+              true,
+              false
+            ]
           }
         },
         "required": [

@@ -1,5 +1,5 @@
 {
-  "id": "c49625f7-6220-4dbd-aaf5-a8fc79b29d3a",
+  "id": "3cbf037a-bd74-4639-8e8b-7eaf143a90ac",
   "prevId": "e24694fd-0557-4fe6-b1e5-fda81eae6c1f",
   "version": "7",
   "dialect": "postgresql",
@@ -219,108 +219,6 @@
         "link_rules_version_positive": {
           "name": "link_rules_version_positive",
           "value": "\"link_rules\".\"version\" >= 1"
-        }
-      },
-      "isRLSEnabled": true
-    },
-    "public.machine_settings": {
-      "name": "machine_settings",
-      "schema": "",
-      "columns": {
-        "owner": {
-          "name": "owner",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "current_setting('app.owner', true)"
-        },
-        "machine": {
-          "name": "machine",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "version": {
-          "name": "version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "document": {
-          "name": "document",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "machine_settings_owner_app_user_username_fk": {
-          "name": "machine_settings_owner_app_user_username_fk",
-          "tableFrom": "machine_settings",
-          "tableTo": "app_user",
-          "columnsFrom": [
-            "owner"
-          ],
-          "columnsTo": [
-            "username"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "machine_settings_machine_fk": {
-          "name": "machine_settings_machine_fk",
-          "tableFrom": "machine_settings",
-          "tableTo": "machine",
-          "columnsFrom": [
-            "owner",
-            "machine"
-          ],
-          "columnsTo": [
-            "owner",
-            "name"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "machine_settings_owner_machine_pk": {
-          "name": "machine_settings_owner_machine_pk",
-          "columns": [
-            "owner",
-            "machine"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {
-        "tenant": {
-          "name": "tenant",
-          "as": "PERMISSIVE",
-          "for": "ALL",
-          "to": [
-            "board_app"
-          ],
-          "using": "owner = (select current_setting('app.owner', true))",
-          "withCheck": "owner = (select current_setting('app.owner', true))"
-        }
-      },
-      "checkConstraints": {
-        "machine_settings_document_sealed": {
-          "name": "machine_settings_document_sealed",
-          "value": "\"machine_settings\".\"document\" ~ '^abe1[.][A-Za-z0-9_-]{38,}$'"
-        },
-        "machine_settings_version_positive": {
-          "name": "machine_settings_version_positive",
-          "value": "\"machine_settings\".\"version\" >= 1"
         }
       },
       "isRLSEnabled": true
@@ -1652,6 +1550,13 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "close_on_stop": {
+          "name": "close_on_stop",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "head": {
           "name": "head",

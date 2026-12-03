@@ -94,6 +94,7 @@ const COMMAND_FEATURES: Partial<Record<string, ServerFeature>> = {
   'rename-task': 'task.title',
   'set-title': 'task.title',
   'supersede-task': 'task.supersede',
+  'close-task': 'task.close',
   'edit-schedule': 'prompt.edit',
   'set-catalog': 'machine.catalog',
   'set-usage': 'machine.usage',
@@ -278,6 +279,7 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
       return call('update-task', { id: checkedId, body: patch }, parseWireTask);
     },
     supersedeTask: async (id, body) => call('supersede-task', { id: taskId(id), body }, parseWireTask),
+    closeTask: async (id, body) => call('close-task', { id: taskId(id), body }, parseWireTask),
     configureTask: async (id, body) => {
       const checkedId = taskId(id);
       await requireAutoDoneSupport(body);

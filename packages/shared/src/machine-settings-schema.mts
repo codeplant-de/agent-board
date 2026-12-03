@@ -16,6 +16,11 @@ function stringConstraints(setting: MachineSetting): JsonSchema {
   };
 }
 
+function typeOf(setting: MachineSetting): JsonValue {
+  const types = [setting.type, ...(setting.alsoTypes ?? []), ...(setting.nullable === true ? ['null'] : [])];
+  return types.length === 1 ? setting.type : types;
+}
+
 function nodeOf(setting: MachineSetting): JsonSchema {
   // The tuning keys live on the board: the file is not offered them, and an editor flags a label in a `dirs` entry.
   const children = childSettings(setting.path).filter((child) => child.scope === 'local');
@@ -23,7 +28,7 @@ function nodeOf(setting: MachineSetting): JsonSchema {
   const fixed = children.filter((child) => !isNamedEntry(child.path));
   const required = fixed.filter((child) => child.required === true).map((child) => lastSegment(child.path));
   return {
-    type: setting.nullable === true ? [setting.type, 'null'] : setting.type,
+    type: typeOf(setting),
     description: setting.description,
     ...(setting.default === undefined ? {} : { default: setting.default }),
     ...(setting.enum === undefined ? {} : { enum: [...setting.enum] }),

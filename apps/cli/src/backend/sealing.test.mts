@@ -21,6 +21,7 @@ import {
   parseWireRename,
   parseWireScheduleDraft,
   parseWireScheduleEdit,
+  parseWireClose,
   parseWireSupersede,
   parseWireTaskConfig,
   parseWireTaskDraft,
@@ -152,6 +153,10 @@ function fakeWire(): FakeWire {
       const found = state.tasks.find((t) => t.id === id)!;
       found.head = sent.head;
       return found;
+    },
+    async closeTask(id, body) {
+      parseWireClose(JSON.parse(record(state, body)));
+      return state.tasks.find((t) => t.id === id)!;
     },
     async configureTask(id, body) {
       const sent = parseWireTaskConfig(JSON.parse(record(state, body)));

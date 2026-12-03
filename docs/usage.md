@@ -529,7 +529,7 @@ That writes this under `intakeScripts`:
 | `every`   | Batch only, required: how often it runs, counted from the start of the previous run (`10m`, `1h30m`; 1 minute at the least).                              |
 | `timeout` | Batch only: a run that takes longer is killed. Default `5m`.                                                                                              |
 | `dir`     | An absolute path: where the script runs, and the directory its tasks are bound to unless a line names another. It must be a directory `board dirs` lists. |
-| `close`   | Default `true`. `false` leaves a task open when its item goes away (see [Closing](#closing)).                                                             |
+| `close`   | Default `"todo"`. What happens to the task of an item that goes away: `"todo"` (or `true`), `"open"` or `false` (see [Closing](#closing)).                |
 
 The name is lowercase letters, digits and hyphens, at most 40 characters. A bad entry makes the whole `config.json` fail to load, with a message that names the setting.
 
@@ -574,9 +574,18 @@ The log of a script (`board logs intake:<name>`) has one line per result: `creat
 
 The unit remembers the task of every key a script scheduled, in `<state dir>/intake/<name>.keys.json`. The board's keys cannot be read back, so that file is how it finds tasks to close. The file also holds the script's `command` and `dir`. When you replace a script with another command or directory (`board intake add --replace`), the old keys are not used: the new script starts with none, and its tasks are the only ones it closes.
 
-Closing a key moves its task to Done, with `board move <id> done --expect todo`, and only when the task waits in Todo for a fresh start. Otherwise the key is forgotten, and the log says why:
+How far closing goes is a setting of the registration, `close`, because "the item went away" means different things. For a source such as review requests it means the work is not wanted any more: the PR was merged, or the request went to a teammate. For a source such as merge-ready PRs or review feedback it means the task's own work removed the item, and the task has to finish what it is doing. So there are two modes, set with `board intake add --close <mode>` (`--no-close` turns closing off):
 
-- A task that is running, waiting, in Needs me, Done or Backlog is left alone.
+- **`todo`** (the default; `true` in `config.json` means the same). Closing a key moves its task to Done, with `board move <id> done --expect todo`, and only when the task waits in Todo for a fresh start. Otherwise the key is forgotten, and the log says why (below).
+- **`open`**. Closing a key closes its task whatever it is doing, except in Backlog and Done:
+  - A task in Todo (fresh or resuming), Waiting or Needs me goes to Done at once. A wait is cancelled, and the thread gets the note "Closed: no longer listed by intake <name>.". The log says `closed <id> <key>`.
+  - A running task is stopped like the Stop button does, and goes to Done however its run ends (the worker's stop, the agent's own ask, wait, pause, failure or move, Take back), never to Needs me or Todo. The log says `closing <id> <key> (stopping the run)`. In a batch script the key stays remembered until the task is Done; a stream script has no later run to see that, so its key is forgotten at once and the board finishes the close alone. Then the log says `closed <id> <key> (the run ended)` and the key is forgotten. A newer version of the same key (`"supersede": true`) replaces the closing: the run starts again with the new version.
+  - A task in Backlog is your hold, and a Done task is finished: the key is forgotten, as in mode `todo`.
+  - A server without the `task.close` feature cannot do this. The unit then closes the way mode `todo` does and says so once per run.
+
+In mode `todo` the key is forgotten, and the log says why, for:
+
+- A task that is running, waiting, in Needs me, Done or Backlog is left alone (mode `open` closes the first three).
 - A task in Todo as a resume (answered, paused or woken) is left alone.
 - A task that left Todo between the unit reading it and moving it is left alone (the move refuses).
 - A board that cannot be reached keeps the key and marks the run failed. The next run tries again.
@@ -585,18 +594,18 @@ A **batch** run closes by snapshot: when it exited with code 0, did not time out
 
 A **stream** run never closes by snapshot. Its script has to print a close line.
 
-A close line closes at once in either mode. A key that no task of the script has is logged and ignored. `"close": false` in the registration turns all of this off: nothing is remembered and close lines are ignored.
+A close line closes at once in either mode. A key that no task of the script has is logged and ignored. `"close": false` in the registration (`--no-close`) turns all of this off: nothing is remembered and close lines are ignored.
 
 A script that prints nothing and exits 0 closes everything it knew. That is right for a source that has no items. A script that fails to read its source must exit non-zero.
 
 #### `board intake`
 
-| Command                                                                                                             | What it does                                                                                                                                                                                                                     |
-| ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `board intake` or `board intake list [--json]`                                                                      | Name, `every` or `stream`, directory, last run (time, exit, what it did), next run, and the command.                                                                                                                             |
-| `board intake add <name> (--every <dur> \| --stream) [--timeout <dur>] [--dir <path>] [--no-close] -- <command...>` | Registers a script. `--dir` defaults to the current directory. A name that exists is refused unless `--replace`.                                                                                                                 |
-| `board intake rm <name>`                                                                                            | Unregisters it and deletes the keys it remembered: its tasks are no longer closed.                                                                                                                                               |
-| `board intake run <name>`                                                                                           | Runs it once in the foreground and prints each result. It takes the script's lock, so it refuses while the unit runs that script. `--dry-run` checks every line and prints what it would schedule or close, and changes nothing. |
+| Command                                                                                                                                   | What it does                                                                                                                                                                                                                     |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `board intake` or `board intake list [--json]`                                                                                            | Name, `every` or `stream`, directory, last run (time, exit, what it did), next run, and the command.                                                                                                                             |
+| `board intake add <name> (--every <dur> \| --stream) [--timeout <dur>] [--dir <path>] [--close todo\|open \| --no-close] -- <command...>` | Registers a script. `--dir` defaults to the current directory. A name that exists is refused unless `--replace`.                                                                                                                 |
+| `board intake rm <name>`                                                                                                                  | Unregisters it and deletes the keys it remembered: its tasks are no longer closed.                                                                                                                                               |
+| `board intake run <name>`                                                                                                                 | Runs it once in the foreground and prints each result. It takes the script's lock, so it refuses while the unit runs that script. `--dry-run` checks every line and prints what it would schedule or close, and changes nothing. |
 
 `add`, `rm` and `run` are not available inside a board run. `board doctor` checks each registered script (the program, the directory, how the last run ended) and whether the intake unit runs.
 
@@ -665,15 +674,23 @@ The results are the same for the lines of an intake script, which go through thi
 
 ```sh
 board example github-reviews.sh > ~/.local/bin/github-reviews.sh && chmod +x ~/.local/bin/github-reviews.sh
-board intake add github-reviews --every 10m -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app acme/other=~/workspace/acme/other
+board intake add github-reviews --every 10m --close open -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app acme/other=~/workspace/acme/other
 board setup --enable    # once, for the intake unit
 ```
 
+`--close open` is for this script because a PR that goes away means the review is not wanted any more: it was merged, the request moved to a teammate, or you submitted your review. The task's own work never makes the request disappear, so closing a review that is running, waiting or in Needs me is right (see [Closing](#closing)). A pending draft review that the agent staged does not remove the request.
+
 The arguments are the repositories with their checkouts on this machine, as `owner/name=dir`. The script expands `~`. The directory is required and must be one that `board dirs` lists. The task of a PR is bound to the checkout of its own repository, and the worker runs the review there.
 
-**What it prints.** One `gh api graphql` query, over all pages, finds the open, non-draft PRs in those repositories that request your review. For each one whose head commit is at least 10 minutes old it prints a schedule line, with the PR URL (and `KEY_PREFIX`) as the key, the head sha as the version, `/review-pr <url> --auto` as the prompt, the title `#<n> <title> (<author>)`, the agent, the lane and the checkout as `dir`. A PR that is listed but skipped, because its head is too new or gh gave no readable head, prints a keep line. The script builds the JSON with gh's `--jq`, so the shell never writes it. Control characters leave the title as spaces.
+**What it prints.** One `gh api graphql` query, over all pages, finds the open, non-draft PRs in those repositories that request your review (`review-requested:@me`). The search also matches requests to your teams, and GitHub's index can lag, so the script checks the request live in the same query:
 
-A new PR gets one task. A new head sends its task from Needs me or Done back to Todo for a fresh review. The lines carry `"supersede": true`, so a new head also cancels a stale review that is still scheduled, waiting or running, and the review starts again on the new head (a running one is stopped first). That needs a server with `task.supersede`. A PR that no longer asks for your review (merged, closed, turned into a draft, or the request withdrawn) is left out of the output, and the intake unit moves its task to Done if that still waits in Todo. A PR that comes back with the same head after its task was moved to Done is not reviewed again until its head moves (`exists (same-version)`).
+- The PR's current review requests must name you, or a team you are a member of. A PR without such a request prints nothing, so its task is closed. The script reads your teams once per organization that owns a repository (`organization(login).teams(userLogins: [you])`). When that cannot be read (no `read:org` scope, a user account, more than 100 teams), any team request on a PR of that organization counts as yours.
+- The newest review-request change on the PR (a request made or withdrawn) must be at least 10 minutes old, so a team request that a rotation replaces within minutes never makes a task. Until then the PR prints a keep line.
+- The head commit must be at least 10 minutes old.
+
+A PR that passes prints a schedule line, with the PR URL (and `KEY_PREFIX`) as the key, the head sha as the version, `/review-pr <url> --auto` as the prompt, the title `#<n> <title> (<author>)`, the agent, the lane and the checkout as `dir`. A PR that is listed but skipped, because its head or its request is too new or gh gave no readable head or time, prints a keep line. The script builds the JSON with gh's `--jq`, so the shell never writes it. Control characters leave the title as spaces.
+
+A new PR gets one task. A new head sends its task from Needs me or Done back to Todo for a fresh review. The lines carry `"supersede": true`, so a new head also cancels a stale review that is still scheduled, waiting or running, and the review starts again on the new head (a running one is stopped first). That needs a server with `task.supersede`. A PR that no longer asks for your review (merged, closed, turned into a draft, or the request withdrawn or moved to a teammate) is left out of the output, and the intake unit moves its task to Done if that still waits in Todo. Register it with `--close open` (as above) to close the review whatever it is doing: a running review is stopped and a review waiting or in Needs me is closed too. A PR that comes back with the same head after its task was moved to Done is not reviewed again until its head moves (`exists (same-version)`).
 
 - `BOARD_AGENT` is the agent of this machine the review runs as (default `reviewer`). A machine that defines the agent runs the task (see [Agents](workers.md#agents)).
 - `BOARD_LANE` is the lane the reviews ask for (default `reviews`). A machine without that lane runs them in its default lane.
@@ -682,6 +699,31 @@ A new PR gets one task. A new head sends its task from Needs me or Done back to 
 The environment of the intake unit is the one setup gave it, so `gh` needs a token it can read there. `gh auth login` stores one in `~/.config/gh`. You can also give the unit `GH_TOKEN` in an override (`systemctl --user edit agent-board-intake-scripts`).
 
 **Exit codes.** The script exits 1 when the search failed, and the unit closes nothing after a run that failed. It exits 2 for a usage error. Run it by hand to see the lines.
+
+### Merge-ready and feedback on your own PRs
+
+Two more examples turn your own open PRs into tasks. They need `gh`, logged in, and take the same `owner/name=dir` arguments as the reviews script. Both keep no state and make no board calls.
+
+```sh
+board example github-merge-ready.sh > ~/.local/bin/github-merge-ready.sh && chmod +x ~/.local/bin/github-merge-ready.sh
+board example github-feedback.sh > ~/.local/bin/github-feedback.sh && chmod +x ~/.local/bin/github-feedback.sh
+board intake add github-merge-ready --every 10m -- ~/.local/bin/github-merge-ready.sh acme/app=~/workspace/acme/app
+board intake add github-feedback --every 10m -- ~/.local/bin/github-feedback.sh acme/app=~/workspace/acme/app
+```
+
+Register both with the default closing mode, `todo`. The task's own work makes the item go away (the fix makes the PR merge-ready, your push or reply answers the feedback), and the unit must not stop that task halfway. It only moves a task that still waits in Todo to Done (see [Closing](#closing)).
+
+**`github-merge-ready.sh`** looks at your open, non-draft PRs that wait for no review (approved, or on a base that requires none, or with no review requested) and have no changes requested. A PR with conflicts gets a task with the reason `conflict`. A PR with a failed check gets `ci`: the required checks count, or all of them when the base requires none, as for a stacked PR. A PR whose checks still run, or whose merge state GitHub has not computed, prints a keep line. A merge-ready PR prints nothing. A cancelled, timed out or action-required check counts as failed, a stale one as still running. Only the first 100 checks of a PR can be read: with more, the PR is kept and the script says so on stderr.
+
+The line has the key `merge-ready:<url>`, the version `<head sha>:<reason>`, `"supersede": true`, `"autoDone": true`, the group `pr:<url>` and the title `Merge-ready #<n> <title> (<reason>)`. Set `MERGE_READY_COMMAND` (for example `/my-plugin:make-merge-ready`) and the prompt is `<command> <url> --trigger <head sha>:<reason>`. Without it the prompt asks in plain words to make the PR merge-ready: rebase onto the base for conflicts, fix or rerun the failing check, never merge, work in a worktree, and end in Done without asking when a newer head already fixed it.
+
+**`github-feedback.sh`** finds the newest feedback on your open PRs: a review that is not a bare approval, a conversation comment by anyone but you (bots included, minus `IGNORE_AUTHORS`), or a note in your own unsubmitted draft review. When a commit, review, reply or comment of yours is newer, you are on it and the PR prints nothing. Otherwise the task waits in Todo until the feedback is `FEEDBACK_DELAY_MINUTES` old (default 30), so a session you have open can take it first. Feedback older than `FEEDBACK_MAX_AGE_DAYS` (default 7) makes no task. Newer feedback is a new version, and moves the start to its own time plus the delay.
+
+The line has the key `pr-feedback:<url>`, the version `<feedback id>-<its time>`, `at`, the group `pr:<url>` and `"priority": "high"`. Set `FEEDBACK_COMMAND` (for example a skill invocation) and the prompt is `<command> <url>`, followed by two sentences that stay: work in a worktree, and ask with `board ask` before you apply, commit, push or reply to anything. Without it the prompt asks the agent to go through the unresolved feedback in a worktree and to ask with `board ask` before it applies, pushes or replies to anything.
+
+**Group and priority.** Both scripts give a PR's tasks the same group, `pr:<url>`, so a feedback task and a merge-ready task of one PR never run at the same time (see [Groups](#groups)): they would work on the same branch. Feedback has `high` priority and merge-ready the default `normal`, so when both wait for the group, feedback goes first: it usually changes the head, and the merge-ready check then runs on the result. A merge-ready task that is already running keeps the group until it ends.
+
+Both scripts use `KEY_PREFIX` like the reviews script. The environment of the intake unit is the one setup gave it, so `gh` needs a token it can read there. Both exit 1 when the search failed (the unit closes nothing after a failed run) and 2 for a usage error. A lookup of the checks of one PR that fails only logs to stderr and keeps that PR.
 
 ## Choosing an agent
 

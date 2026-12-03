@@ -50,7 +50,7 @@ A lane has no directory of its own. The directory is the `lane` setting of a dir
 board dirs set lane reviews ~/workspace/acme/app
 ```
 
-With that, a task from the New task form with the lane `reviews` runs in the checkout and gets its settings. One directory serves one lane. A lane the board's settings lack is a warning, and its tasks are not routed there. Before CLI 0.37.0 a lane could name a `cwd`; the import of `config.json` turns it into this setting where the directory is listed, or below a listed one (see [Machine settings on the board](setup.md#machine-settings-on-the-board)).
+With that, a task from the New task form with the lane `reviews` runs in the checkout and gets its settings. One directory serves one lane. A lane the board's settings lack is a warning, and its tasks are not routed there. Before CLI 0.38.0 a lane could name a `cwd`; the import of `config.json` turns it into this setting where the directory is listed, or below a listed one (see [Machine settings on the board](setup.md#machine-settings-on-the-board)).
 
 ## Usage limits
 

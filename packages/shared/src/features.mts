@@ -40,6 +40,7 @@ export const ADDED_SERVER_FEATURES = [
   'task.supersede',
   'run-inbox.superseded',
   'task.group',
+  'task.close',
   'machine.settings',
 ] as const;
 
@@ -82,6 +83,7 @@ export const SERVER_FEATURE_LABELS: Record<ServerFeature, string> = {
   'task.supersede': 'superseding',
   'run-inbox.superseded': 'telling a stop by a newer version from a stop by you',
   'task.group': 'concurrency groups',
+  'task.close': 'closing a task whatever it is doing',
   'machine.settings': 'machine settings held on the board',
   wait: 'waiting',
 };

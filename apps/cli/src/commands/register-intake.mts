@@ -39,6 +39,10 @@ export function registerIntakeCommand(shared: ProgramShared): void {
           '--dir <path>',
           'add: where the script runs and its tasks are bound to (default: the current directory)',
         )
+        .option(
+          '--close <mode>',
+          'add: what happens to the task of an item that disappeared: todo moves one waiting in Todo to Done (default), open also stops and closes one that runs, waits or sits in Needs me',
+        )
         .option('--no-close', 'add: do not move the task of an item that disappeared to Done')
         .option('--replace', 'add: replace a registered script of that name')
         .addHelpText(
@@ -48,6 +52,7 @@ export function registerIntakeCommand(shared: ProgramShared): void {
             'board intake list --json',
             'board intake add github-reviews --every 10m -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app',
             'board intake add inbox --stream --dir ~/workspace/acme/app -- ~/bin/watch-inbox.sh',
+            'board intake add reviews --every 10m --close open -- ~/bin/reviews.sh',
             'board intake add nightly --every 1d --timeout 30m --no-close -- ~/bin/nightly.sh',
             'board intake run github-reviews',
             'board intake run --dry-run github-reviews',
@@ -65,10 +70,10 @@ export function registerIntakeCommand(shared: ProgramShared): void {
         flags.stream ||
         flags.timeout !== undefined ||
         flags.dir !== undefined ||
-        flags.close === false ||
+        flags.close !== undefined ||
         flags.replace)
     )
-      throw new UsageError('--every, --stream, --timeout, --dir, --no-close and --replace belong to add');
+      throw new UsageError('--every, --stream, --timeout, --dir, --close, --no-close and --replace belong to add');
     if (action === 'list' && name !== undefined) throw new UsageError('board intake list takes no name');
     if ((action === 'rm' || action === 'run') && rest.length > 0)
       throw new UsageError(`board intake ${action} takes one name`);

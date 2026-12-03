@@ -1215,3 +1215,25 @@ test('a draft that leaves the title to the agent goes to an older server as an o
   await current.backend.addTask({ ...draft, titleSet: true });
   assert.deepEqual(current.seen[2]?.body, { body: { ...draft, titleSet: true } });
 });
+
+test('close-task is sent only to a server that names task.close', async () => {
+  const make = (features: string[]) => {
+    const seen: string[] = [];
+    const fetcher: Fetch = async (url) => {
+      const command = url.slice(`${config.url}/api/machine/`.length);
+      seen.push(command);
+      const result = command === 'version' ? { ...VERSION_ANSWER, features } : await taskJson('abc');
+      return new Response(JSON.stringify({ result }));
+    };
+    return { seen, backend: createWebBackend({ loadConfig: () => config, fetch: fetcher }) };
+  };
+  const lacking = make(['events']);
+  await assert.rejects(
+    lacking.backend.closeTask('abc', { expect: 'todo' }),
+    /does not support closing a task whatever it is doing yet/,
+  );
+  assert.deepEqual(lacking.seen, ['version']);
+  const having = make(['task.close']);
+  await having.backend.closeTask('abc', { expect: 'todo' });
+  assert.deepEqual(having.seen, ['version', 'close-task']);
+});

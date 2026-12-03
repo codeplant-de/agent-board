@@ -23,34 +23,73 @@ interface FakePr {
   minutesAgo?: number | null;
   title?: string;
   author?: string | null;
+  // Who the review is requested from; default: you.
+  requests?: FakeRequest[];
+  // How long ago the newest review-request change was; null: the PR has no such event.
+  changedMinutesAgo?: number | null;
+  state?: string;
+  isDraft?: boolean;
 }
+
+type FakeRequest = { user: string } | { team: string; org?: string } | { bot: string };
+
+const ME = 'me';
 
 // A page of the search answer, as `gh api graphql` prints it.
 function searchAnswer(prs: FakePr[]): string {
-  const nodes = prs.map(({ n, repo = REPO, sha = SHA(n), minutesAgo = 30, title = `PR ${n}`, author = 'alice' }) => ({
-    url: url(n, repo),
-    number: n,
-    headRefOid: sha,
-    title,
-    author: author === null ? null : { login: author },
-    commits: {
-      nodes:
-        minutesAgo === null
-          ? []
-          : [
-              {
-                commit: {
-                  committedDate: new Date(Date.now() - minutesAgo * 60_000).toISOString().replace(/\.\d+Z$/, 'Z'),
+  const ago = (minutes: number): string =>
+    new Date(Date.now() - minutes * 60_000).toISOString().replace(/\.\d+Z$/, 'Z');
+  const reviewer = (request: FakeRequest, repo: string): unknown => {
+    if ('user' in request) return { __typename: 'User', login: request.user };
+    if ('team' in request) {
+      return { __typename: 'Team', slug: request.team, organization: { login: request.org ?? repo.split('/')[0] } };
+    }
+    return { __typename: 'Bot' };
+  };
+  const nodes = prs.map(
+    ({
+      n,
+      repo = REPO,
+      sha = SHA(n),
+      minutesAgo = 30,
+      title = `PR ${n}`,
+      author = 'alice',
+      requests = [{ user: ME }],
+      changedMinutesAgo = 60,
+      state = 'OPEN',
+      isDraft = false,
+    }) => ({
+      url: url(n, repo),
+      state,
+      isDraft,
+      reviewRequests: { nodes: requests.map((request) => ({ requestedReviewer: reviewer(request, repo) })) },
+      timelineItems: { nodes: changedMinutesAgo === null ? [] : [{ createdAt: ago(changedMinutesAgo) }] },
+      number: n,
+      headRefOid: sha,
+      title,
+      author: author === null ? null : { login: author },
+      commits: {
+        nodes:
+          minutesAgo === null
+            ? []
+            : [
+                {
+                  commit: {
+                    committedDate: new Date(Date.now() - minutesAgo * 60_000).toISOString().replace(/\.\d+Z$/, 'Z'),
+                  },
                 },
-              },
-            ],
-    },
-  }));
-  return JSON.stringify({ data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } });
+              ],
+      },
+    }),
+  );
+  return JSON.stringify({
+    data: { viewer: { login: ME }, search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } },
+  });
 }
 
-// A `gh` that answers the search from a file, running the script's own --jq with the real jq, and records its arguments.
-function fixture(context: TestContext, prs: FakePr[]) {
+// A `gh` that answers the search (and the team lookup of an org, from teams-<org>.json) from files, running the script's own --jq
+// with the real jq, and records its arguments.
+function fixture(context: TestContext, prs: FakePr[], teams: Record<string, string[]> = { acme: [] }) {
   const root = mkdtempSync(join(tmpdir(), 'board-reviews-test-'));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = join(root, 'bin');
@@ -58,13 +97,30 @@ function fixture(context: TestContext, prs: FakePr[]) {
   const stateHome = join(root, 'state-home');
   mkdirSync(stateHome);
   writeFileSync(join(root, 'answer.json'), searchAnswer(prs));
+  for (const [org, slugs] of Object.entries(teams)) {
+    const nodes = slugs.map((slug) => ({ slug }));
+    const answer = { data: { organization: { teams: { pageInfo: { hasNextPage: false }, nodes } } } };
+    writeFileSync(join(root, `teams-${org}.json`), JSON.stringify(answer));
+  }
   writeFileSync(
     join(bin, 'gh'),
     `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE/gh.log"
+if [ "$1 $2" = "api user" ]; then
+  if [ -e "$FAKE/user-fails" ]; then echo "HTTP 401" >&2; exit 1; fi
+  echo ${ME}; exit 0
+fi
+jq= org=
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --jq ]; then jq=$2; fi
+  case $1 in org=*) org=\${1#org=} ;; esac
+  shift
+done
+if [ -n "$org" ]; then
+  if [ -e "$FAKE/teams-fail" ] || [ ! -e "$FAKE/teams-$org.json" ]; then echo "Could not resolve to an Organization" >&2; exit 1; fi
+  exec jq -r "$jq" "$FAKE/teams-$org.json"
+fi
 if [ -e "$FAKE/gh-fails" ]; then echo "HTTP 502: bad gateway" >&2; exit 1; fi
-jq=
-while [ "$#" -gt 0 ]; do if [ "$1" = --jq ]; then jq=$2; fi; shift; done
 exec jq -r "$jq" "$FAKE/answer.json"
 `,
     { mode: 0o755 },
@@ -224,7 +280,11 @@ test('the search names every repository, and a bad argument is refused before gh
     assert.equal(result.code, 2, `${args.join(' ')}: ${result.err}`);
     assert.match(result.err, message);
   }
-  assert.equal(readFileSync(join(fx.root, 'gh.log'), 'utf8').match(/^api graphql/gm)?.length, 1, 'gh ran once');
+  assert.equal(
+    readFileSync(join(fx.root, 'gh.log'), 'utf8').match(/^api graphql --paginate/gm)?.length,
+    1,
+    'the search ran once',
+  );
 });
 
 test('without gh on PATH the script says so and exits 2', { skip }, (context) => {
@@ -248,3 +308,93 @@ test('a repository is found whatever case the user typed and GitHub prints', { s
   const reverse = fixture(context, [{ n: 1 }]).run([`Acme/App=${fx.checkout}`]);
   assert.equal(reverse.lines.length, 1);
 });
+
+const summary = (lines: Record<string, unknown>[]): string[] =>
+  lines.map((line) => ('keep' in line ? `keep ${String(line['keep'])}` : `schedule ${String(line['key'])}`));
+
+test(
+  'a PR whose request no longer names you or a team of yours prints nothing, so its task is closed',
+  { skip },
+  (context) => {
+    const fx = fixture(
+      context,
+      [
+        { n: 1, requests: [{ user: 'bob' }] },
+        { n: 2, requests: [{ team: 'rotation' }] },
+        { n: 3, requests: [] },
+        { n: 4, requests: [{ bot: 'copilot' }] },
+        { n: 5, requests: [{ team: 'core' }] },
+        { n: 6, requests: [{ user: 'bob' }, { user: 'ME' }] },
+        { n: 7, requests: [{ team: 'Core', org: 'ACME' }] },
+      ],
+      { acme: ['core'] },
+    );
+    const result = fx.run();
+    assert.equal(result.code, 0, result.err);
+    assert.deepEqual(summary(result.lines), [`schedule ${url(5)}`, `schedule ${url(6)}`, `schedule ${url(7)}`]);
+  },
+);
+
+test('a team of another organization is not yours', { skip }, (context) => {
+  const fx = fixture(context, [{ n: 1, requests: [{ team: 'core', org: 'elsewhere' }] }], { acme: ['core'] });
+  assert.deepEqual(fx.run().lines, []);
+});
+
+test(
+  'a review request that changed less than 10 minutes ago is kept, not scheduled; none on record is settled',
+  { skip },
+  (context) => {
+    const fx = fixture(context, [
+      { n: 1, changedMinutesAgo: 3 },
+      { n: 2, changedMinutesAgo: 11 },
+      { n: 3, changedMinutesAgo: null },
+      { n: 4, changedMinutesAgo: 3, requests: [{ user: 'bob' }] },
+    ]);
+    const result = fx.run();
+    assert.equal(result.code, 0, result.err);
+    assert.deepEqual(summary(result.lines), [`keep ${url(1)}`, `schedule ${url(2)}`, `schedule ${url(3)}`]);
+  },
+);
+
+test('when your team membership cannot be read, any team request counts as yours', { skip }, (context) => {
+  const prs: FakePr[] = [
+    { n: 1, requests: [{ team: 'rotation' }] },
+    { n: 2, requests: [{ user: 'bob' }] },
+  ];
+  const fx = fixture(context, prs, { acme: ['core'] });
+  fx.flag('teams-fail');
+  const result = fx.run();
+  assert.equal(result.code, 0, result.err);
+  assert.deepEqual(summary(result.lines), [`schedule ${url(1)}`]);
+  assert.match(result.err, /cannot read your teams in acme/);
+
+  const noLogin = fixture(context, prs, { acme: ['core'] });
+  noLogin.flag('user-fails');
+  const second = noLogin.run();
+  assert.deepEqual(summary(second.lines), [`schedule ${url(1)}`]);
+  assert.match(second.err, /cannot read your GitHub login/);
+});
+
+test('every owner is asked for your teams once', { skip }, (context) => {
+  const fx = fixture(context, [], { acme: [], other: [] });
+  assert.equal(fx.run([`${REPO}=${fx.checkout}`, `acme/two=${fx.checkout}`, `Other/app=${fx.checkout}`]).code, 0);
+  const asked = readFileSync(join(fx.root, 'gh.log'), 'utf8');
+  assert.equal(asked.match(/org=acme/g)?.length, 1);
+  assert.equal(asked.match(/org=other/g)?.length, 1);
+});
+
+test(
+  'a PR that is merged, closed or a draft by now prints nothing, whatever the search index says',
+  { skip },
+  (context) => {
+    const fx = fixture(context, [
+      { n: 1, state: 'MERGED' },
+      { n: 2, state: 'CLOSED' },
+      { n: 3, isDraft: true },
+      { n: 4 },
+    ]);
+    const result = fx.run();
+    assert.equal(result.code, 0, result.err);
+    assert.deepEqual(summary(result.lines), [`schedule ${url(4)}`]);
+  },
+);

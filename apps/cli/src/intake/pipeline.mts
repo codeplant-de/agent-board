@@ -1,7 +1,7 @@
 // What becomes of the lines of one run of an intake script: each schedule line goes through the code path of
 // `board schedule --key`, `keep` and `close` lines manage the keys, and a finished batch run closes the tasks of the keys it no
 // longer listed. The unit and `board intake run` both feed one pipeline per run.
-import type { Backend, Task } from '@agent-board/shared';
+import type { Backend, Status, Task } from '@agent-board/shared';
 import { BackendError } from '../backend/backend.mts';
 import { requireLocalAgent } from '../commands/board.mts';
 import { schedule } from '../commands/schedule.mts';
@@ -56,6 +56,9 @@ export interface IntakePipeline {
   abandon: () => void;
 }
 
+// The statuses closing mode "open" closes: everything but Backlog (the user's hold) and Done.
+const CLOSEABLE: readonly Status[] = ['todo', 'running', 'waiting', 'needs-me'];
+
 // The key as it is shown in a log: one line, cut.
 const keyText = (key: string): string => JSON.stringify(plainLine(key).slice(0, 200));
 
@@ -73,6 +76,8 @@ export function createPipeline(deps: PipelineDeps): IntakePipeline {
   let lineNo = 0;
   let abandoned = false;
   let dirty = false;
+  // The server lacks `task.close`: closing falls back to the tasks waiting in Todo for the rest of the run.
+  let closeUnsupported = false;
 
   const persist = (): void => {
     if (!dirty || abandoned || deps.dryRun === true) return;
@@ -96,8 +101,67 @@ export function createPipeline(deps: PipelineDeps): IntakePipeline {
     dirty = true;
   };
 
-  // Moves the task of `key` to Done when it waits in Todo for a fresh run; otherwise the key is forgotten.
+  const note = async (id: string, key: string): Promise<void> => {
+    try {
+      await backend.addNote(id, `Closed: no longer listed by intake ${name}.`, { author: 'system' });
+    } catch (error) {
+      counts.failed += 1;
+      log(`failed to note the closing of ${id} ${keyText(key)}: ${plainLine(errorText(error)).slice(0, 300)}`);
+    }
+  };
+
+  // Closing mode "open": the board closes the task whatever it is doing. Returns false when the server cannot, and the
+  // caller closes the way mode "todo" does. A running task is stopped; its key stays until it is Done.
+  const closeAnything = async (key: string, id: string, task: Task): Promise<boolean> => {
+    const entry = keys.get(key);
+    let answer: Task;
+    try {
+      answer = await backend.closeTask(id, { expect: task.status });
+    } catch (error) {
+      if (error instanceof BackendError && error.missingFeature === 'task.close') {
+        closeUnsupported = true;
+        log('the board server cannot close a task whatever it is doing yet: only tasks waiting in Todo are closed');
+        return false;
+      }
+      if (error instanceof BackendError && error.status === 409) {
+        log(`not closed ${id} ${keyText(key)}: it changed since the listing; the key stays for the next run`);
+        return true;
+      }
+      counts.failed += 1;
+      log(`failed to close ${id} ${keyText(key)}: ${plainLine(errorText(error)).slice(0, 300)}`);
+      return true;
+    }
+    if (entry?.closing !== true) await note(id, key);
+    if (answer.status === 'running' && script.mode === 'stream') {
+      // A stream never closes by snapshot, so nothing would ever see the task is Done: the board finishes the close alone.
+      forget(key);
+      log(`closing ${id} ${keyText(key)} (stopping the run)`);
+      return true;
+    }
+    if (answer.status === 'running') {
+      keys.set(key, { id, lastSeen: entry?.lastSeen ?? now().toISOString(), closing: true });
+      dirty = true;
+      log(`closing ${id} ${keyText(key)} (stopping the run)`);
+      return true;
+    }
+    counts.closed += 1;
+    forget(key);
+    log(`closed ${id} ${keyText(key)}`);
+    return true;
+  };
+
+  // Moves the task of `key` to Done when it waits in Todo for a fresh run (mode "open": whatever it is doing, except in Backlog);
+  // otherwise the key is forgotten.
   const closeTask = async (key: string, id: string, task: Task | undefined): Promise<void> => {
+    if (script.close === 'open' && !closeUnsupported && task !== undefined && !task.closed) {
+      if (task.status === 'done' && keys.get(key)?.closing === true) {
+        counts.closed += 1;
+        forget(key);
+        log(`closed ${id} ${keyText(key)} (the run ended)`);
+        return;
+      }
+      if (CLOSEABLE.includes(task.status) && (await closeAnything(key, id, task))) return;
+    }
     if (task === undefined || task.closed || task.status !== 'todo' || task.next === 'resume') {
       const what =
         task === undefined

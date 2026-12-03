@@ -283,6 +283,11 @@ export function dryRunBackend(inner: Backend, print: (line: string) => void): Ba
       const task = await inner.getTask(id);
       return task.status === 'running' ? task : { ...task, status: 'todo', next: 'fresh' };
     },
+    async closeTask(id, request) {
+      print(`DRY close-task ${id} ${oneLine(JSON.stringify(request), 160)}`);
+      const task = await inner.getTask(id);
+      return task.status === 'running' || task.status === 'backlog' ? task : { ...task, status: 'done' };
+    },
     async configureTask(id, change) {
       const { seal: _seal, ...fields } = change;
       print(`DRY configure-task ${id} ${oneLine(JSON.stringify(fields), 160)}`);
