@@ -233,6 +233,18 @@ Update the server first; against an older one `push` and `rm --board` refuse wit
 - The first apply on a machine moves its own definition of each board name (an `agents/` file or a `config.json` entry) to `agents.replaced/`. Push one agent at a time and check `board agents` on the other machines.
 - Read the accepted limit under [Agents on the board](workers.md#agents-on-the-board) before you push: a run that reads the data key can push a definition every machine applies.
 
+### Titles you can rename, and agent-written titles (CLI 0.33.0)
+
+A new server feature, `task.title`. You can rename a task in any state from its page, or with `board task <task> set title` and `unset title`. A task you leave unnamed gets a title from the worker after its run's first turn (see [Titles](usage.md#titles)). A migration adds `title_set` and the sealed `agent_title` to `task`. Every task you have counts as named, so nothing gets renamed, and no version number is raised.
+
+Update the server first. A server without `task.title` makes `set title` and `unset title` refuse with "the board server does not support renaming a task and agent-written titles yet; update the board server". A machine on an older CLI never writes a title, so its unnamed tasks keep the prompt's first line until a newer machine runs them. The new `titlePrompt` key is refused by an older CLI, so set it only after every CLI on the machine is updated.
+
+### A new version supersedes a keyed task (CLI 0.33.0)
+
+A new server feature, `task.supersede`, and the flag `board schedule --supersede` (with `--key` and `--version`). A differing version then also replaces the work of a task in Todo, Waiting or Running, where it used to be `exists (busy)`. A migration adds two columns to `task`. Nothing changes for the tasks you have, and no version number is raised (see [Scripts](usage.md#scripts)).
+
+Update the server first. A server without `task.supersede` makes the flag refuse with "the board server does not support superseding yet; update the board server", and nothing else changes. The example `github-reviews.sh` passes the flag, so update the server before you update that script.
+
 ### Changing every setting of a schedule (CLI 0.30.0)
 
 A new server feature, `schedule.update`. `board schedules edit` takes the settings of the Edit schedule dialog as flags: `--priority`, `--model`, `--lane`, `--auto-done`, `--agent`, `--dir`, the repeat (`--every`, `--cron`, `--after` with `--delay`), the first run (`--in`, `--at`), the end (`--times`, `--until`, `--forever`) and `--max-concurrent` (see [Managing schedules](usage.md#repeating-schedules)). The text became optional. Nothing changes in the database, and no version number is raised.
