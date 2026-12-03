@@ -392,6 +392,30 @@ export const machines = pgTable(
   ],
 ).enableRLS();
 
+/**
+ * The tuning of one machine (`machine.settings`): one sealed document per machine, bound to the machine's name and its version
+ * (context `machine:<name>:settings:v<version>`). The version is clear so that a save is compare-and-set and so that a machine's
+ * tick can tell from the `version` answer whether it has to fetch the document; it only goes up, one per save. The settings go
+ * with the machine row.
+ */
+export const machineSettings = pgTable(
+  'machine_settings',
+  {
+    owner: owner(),
+    machine: text('machine').notNull(),
+    version: integer('version').notNull(),
+    document: text('document').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.owner, t.machine] }),
+    check('machine_settings_document_sealed', isEnvelope(t.document)),
+    check('machine_settings_version_positive', sql`${t.version} >= 1`),
+    ownerFk('machine_settings_machine_fk', [t.owner, t.machine], [machines.owner, machines.name], 'cascade'),
+    tenant(),
+  ],
+).enableRLS();
+
 /** A signed-in browser. The session token goes to the browser as a cookie; only its sha256 (hex) is stored. */
 export const sessions = pgTable(
   'session',

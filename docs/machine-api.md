@@ -58,16 +58,17 @@ The CLI sends `version` once per process, before its first other call. The answe
 
 ```json
 {
-  "contract": 9,
+  "contract": 10,
   "owner": "<username>",
   "keyId": "<16 hex>",
-  "api": { "version": 9, "minClient": 9 },
+  "api": { "version": 10, "minClient": 10 },
   "features": ["<name>"],
   "cli": "<x.y.z>",
   "dirsIndex": "abh1.…",
   "catalogIndex": "abh1.…",
   "usageIndex": "abh1.…",
-  "agentsVersion": 4
+  "agentsVersion": 4,
+  "settingsVersion": 3
 }
 ```
 
@@ -82,14 +83,15 @@ The CLI sends `version` once per process, before its first other call. The answe
 | `cli`                                     | The newest CLI release the server knows of (`CLI_VERSION`). Left out when it knows none.                                                  |
 | `dirsIndex`, `catalogIndex`, `usageIndex` | The blind index of the document the calling machine last sent with `set-dirs`, `set-catalog` or `set-usage`, or `null` when it sent none. |
 | `agentsVersion`                           | The version of the user's [shared agents](#shared-agents), or `null` when they pushed none.                                               |
+| `settingsVersion`                         | The version of the calling machine's own [settings](#machine-settings), or `null` when the board holds none for it.                       |
 
-A server without `machine.dirs`, `machine.catalog`, `machine.usage` or `agents.shared` leaves the matching key out. A client reads the four leniently: anything that is not a blind index, or a whole number from 1 for `agentsVersion`, counts as `null`, never as an error.
+A server without `machine.dirs`, `machine.catalog`, `machine.usage`, `agents.shared` or `machine.settings` leaves the matching key out. A client reads them leniently: anything that is not a blind index, or a whole number from 1 for `agentsVersion` and `settingsVersion`, counts as `null`, never as an error.
 
-**The numbers.** `API_VERSION`, `MIN_CLIENT` and `MIN_SERVER` are in `packages/shared/src/contract.mts`. `MIN_SERVER` is the oldest server break level a CLI works with. None of them counts changes. They rise only with a breaking change, never with an additive one (see [Wire rules](#wire-rules)). They start at 9, the contract number that servers and CLIs already had when the range was introduced.
+**The numbers.** `API_VERSION`, `MIN_CLIENT` and `MIN_SERVER` are in `packages/shared/src/contract.mts`. `MIN_SERVER` is the oldest server break level a CLI works with. None of them counts changes. They rise only with a breaking change, never with an additive one (see [Wire rules](#wire-rules)). They started at 9, the contract number that servers and CLIs already had when the range was introduced, and are 10 since machine settings (CLI 0.36.0), a break: an older CLI would read the tuning keys from its file and ignore the board.
 
 **Reading the answer.** A client reads `api` when it is there. Otherwise it takes `contract` as both `version` and `minClient`. It refuses an `api` whose numbers are not whole numbers or whose `minClient` is above `version`.
 
-**The legacy number.** CLIs up to 0.7.0 compare `contract` exactly. `LEGACY_CONTRACT` stays 9, so `contract` stays 9 until a breaking change raises `minClient` above it. From then on those CLIs stop too, with their own "this CLI is older" message.
+**The legacy number.** CLIs up to 0.7.0 compare `contract` exactly. `LEGACY_CONTRACT` stays 9, so `contract` stayed 9 until a breaking change raised `minClient` above it. Since machine settings it is 10, and those CLIs stop too, with their own "this CLI is older" message.
 
 **Who stops.**
 
@@ -100,7 +102,7 @@ A server without `machine.dirs`, `machine.catalog`, `machine.usage` or `agents.s
 
 **After the handshake** the CLI derives its keys for `owner`. It stops when the board has no data key yet (`keyId: null`: set up encryption in the browser first) or when its key's id differs from `keyId`.
 
-`board --version` prints `(api 9)`. `board doctor` shows the CLI's break level, the server's range and the features the server lacks.
+`board --version` prints `(api 10)`. `board doctor` shows the CLI's break level, the server's range and the features the server lacks.
 
 ### Features
 
@@ -142,6 +144,7 @@ Capabilities and vocabulary have names. An additive change then needs no version
 | `task.lane`               | The `lane` key of `add-task`, `add-schedule` and `configure-task`, and the `requestedLane` field of a task and a schedule, see [Lane](#lane).   |          |
 | `schedule.update`         | The `settings` key of `edit-schedule`, see [`edit-schedule`](#edit-schedule).                                                                   |          |
 | `agents.shared`           | The `get-agents` and `set-agents` commands and `agentsVersion` in the `version` answer, see [Shared agents](#shared-agents).                    |          |
+| `machine.settings`        | The `get-settings` and `set-settings` commands and `settingsVersion` in the `version` answer, see [Machine settings](#machine-settings).        |          |
 | `task.effort`             | The `effort` key of `add-task`, `add-schedule`, `configure-task` and the `settings` of `edit-schedule`, and the field of a task and a schedule. |          |
 | `task.title`              | The `rename-task` and `set-title` commands, the `titleSet` key of `add-task` and `edit-prompt`, and `titleSet` and `agentTitle` on a task.      |          |
 | `task.supersede`          | The `supersede-task` command, see [`supersede-task`](#supersede-task).                                                                          |          |
@@ -226,7 +229,7 @@ The stream says "look at the board again" and carries no data. The CLI then read
 **What sends an event.** `event: tasks` with an empty `data:` follows a committed change to a task or a schedule:
 
 - these commands: `add-task`, `update-task`, `configure-task`, `claim-task`, `add-note`, `add-pr`, `remove-pr`, `set-pr`, `ask`, `pause`, `stopped`, `fail`, `wait`, `wake`, `edit-prompt`, `rename-task`, `set-title`, `add-schedule`, `update-schedule`, `edit-schedule` and `remove-schedule`;
-- `set-agents`, so that every machine's listener ticks and applies the new version at once;
+- `set-agents` and `set-settings`, so that every machine's listener ticks and applies the new version at once (and the browser's save of a machine's settings, which sends the same event);
 - any change to a task or schedule from the UI.
 
 A failed or rolled back call sends nothing.
@@ -674,6 +677,8 @@ A resume prompt is built from the `user` notes after the last `agent` note. Two 
 | `set-usage`       | `body`: `{"usage", "index"}`                                                                                                                                                                                                                  | `null`                                                                                                  |
 | `get-agents`      | -                                                                                                                                                                                                                                             | `{"version", "document"}`, or `null`                                                                    |
 | `set-agents`      | `body`: `{"document", "version", "expectedVersion"}`                                                                                                                                                                                          | `null`, or 409                                                                                          |
+| `get-settings`    | -                                                                                                                                                                                                                                             | `{"version", "document"}`, or `null`; the token's own machine                                           |
+| `set-settings`    | `body`: `{"document", "version", "expectedVersion"}`                                                                                                                                                                                          | `null`, or 409                                                                                          |
 | `heartbeat`       | `id`, `body`: `{"lane": string, "borrowed": bool}`                                                                                                                                                                                            | `null`                                                                                                  |
 | `pause`           | `id`, `body`: `{"body", "preview"?}`                                                                                                                                                                                                          | the updated `Task`                                                                                      |
 | `fail`            | `id`, `body`: `{"body", "preview"?}`                                                                                                                                                                                                          | `{"applied": bool, "task": Task}`                                                                       |
@@ -1019,10 +1024,10 @@ The user's Stop adds an id to `watchStops` through the browser (`tasks.stopWatch
 The directory list, as advice for the New task form's Working directory field. The machine's own `config.json` is what workers enforce.
 
 ```json
-{ "dirs": [{ "path": "/abs/path", "label": "Board" }] }
+{ "dirs": [{ "path": "/abs/path", "label": "Board", "default": true, "lane": "reviews" }] }
 ```
 
-`label` is there only when the directory has one.
+`label` is there only when the machine's [settings](#machine-settings) give the directory one, `default` (always `true`) only on the default directory, and `lane` only on a directory whose lane the settings have. `repo` and `ciIgnore` are never sent. A reader keeps a `label` or `lane` that is a safe one and drops it otherwise, and ignores keys it does not know, so an older browser reads the new fields as nothing.
 
 A CLI sends the list when `config.json` has a `dirs` key: at the start of a dispatch tick, and after a `board dirs` change.
 
@@ -1036,7 +1041,14 @@ The machine's skills and models, as advice for completing `/skill` in a prompt o
   "models": [{ "value": "…", "label": "…", "description": "…" }],
   "skills": [{ "name": "…", "description": "…", "argumentHint": "…" }],
   "dirs": { "/abs/path": [{ "name": "…" }] },
-  "agents": { "version": 4, "hashes": { "reviewer": "<64 hex>" }, "replaced": ["reviewer"] }
+  "agents": {
+    "version": 4,
+    "hashes": { "reviewer": "<64 hex>" },
+    "replaced": ["reviewer"],
+    "errors": { "broken": "…" }
+  },
+  "settings": { "applied": 3, "error": "…" },
+  "autoUpdate": "incompatible"
 }
 ```
 
@@ -1045,7 +1057,8 @@ The machine's skills and models, as advice for completing `/skill` in a prompt o
 - The caps are 50 models, 500 skills, 200 directories and 200 skills in one directory.
 - A skill name is letters, digits and `_ . : -`, starts with a letter or digit, and has at most 100 characters.
 - A description is one line of at most 200 characters, and an argument hint of at most 100.
-- `agents` is what the machine has of the agents: the version of the [shared agents](#shared-agents) it applied (`null` for none), the hash of every agent it has, wherever defined, and the names whose local definition an apply moved aside. At most 500 agents. A CLI from before shared agents leaves the key out; one of the wrong shape loses only that key.
+- `agents` is what the machine has of the agents: the version of the [shared agents](#shared-agents) it applied (`null` for none), the hash of every agent it has, wherever defined, and the names whose local definition an apply moved aside. `errors` names the agents the machine defines and cannot use, each with the same generic reason and nothing of the definition or of the local error message, and is left out when there are none. At most 500 agents. A CLI from before shared agents leaves the key out; one of the wrong shape loses only that key.
+- `settings` is what the machine did with its [settings](#machine-settings): the version it applies (`null` for none, so it runs on the defaults) and, in `error`, why it did not apply a newer one (one clean line of at most 300 characters). `autoUpdate` is the machine's local update policy (`incompatible`, `always` or `never`). Both are for the browser's read-only view of a machine, and a CLI before machine settings leaves them out. Neither the definition of an agent, nor `repo`, nor `ciIgnore` is ever in the catalogue.
 
 A reader opens it with `parseMachineCatalog` in `packages/shared/src/catalog.mts`. It drops an entry of the wrong shape and keeps the rest. A list over its cap makes the whole document unreadable. It ignores other keys, so a later CLI can add some.
 
@@ -1107,6 +1120,45 @@ Compare-and-set. The server stores the document only while its stored version is
 - It sends the `tasks` event.
 
 Only the CLI writes the document (`board agents push`, `board agents rm --board`); the browser never writes it. The browser reads it with `agents.shared`, a call of its own outside the machine API: `{"version", "document", "pushedAt"}` of the user's row, or `null`. It opens the document under `agents:v<version>` as a machine does and computes each agent's hash to compare with the hashes in the machines' catalogues (`machines.catalogs`). There is no browser call that writes it. Export and import of the account carry the row as the table `shared_agents`; an import into a board that has its own keeps the board's.
+
+### Machine settings
+
+The tuning of one machine: its lanes and their slots, the three time limits, its usage limits and the label of each of its directories (see [Machine settings on the board](setup.md#machine-settings-on-the-board)). One sealed document per machine, bound to the machine and its version. They are the one document of this section that a machine reads back, and that decides what it does.
+
+```json
+{
+  "version": 3,
+  "lanes": { "general": { "slots": 3, "default": true }, "reviews": { "slots": 2 } },
+  "pauseAfterMinutes": 5,
+  "inactivityMinutes": 15,
+  "maxRunHours": 6,
+  "usageLimits": { "fiveHour": 80, "sevenDay": 90, "priority": "urgent" },
+  "labels": { "/abs/path": "Board" }
+}
+```
+
+- The document is sealed as `machine.settings` with the context `machine:<name>:settings:v<version>` (see [Encryption](encryption.md#the-machine-settings)), and the same `version` is inside it. The server keeps `version` in the clear beside it, so a tick compares versions without opening anything, and it can neither hand an old document out as a newer one nor move one to another machine.
+- A key left out takes its default; a key that is not listed (a `cwd` in a lane included) is refused when a CLI writes it and ignored with a warning when a machine opens it, so a newer CLI can add keys. Lanes are 1 to 20 with at most one `default`, `slots` and the time limits whole numbers from 1, `usageLimits` percents from 1 to 100 with a `priority` of `urgent`, `high` or `normal`, and a label 1 to 64 characters keyed by an absolute path (at most 200). The checks are `parseMachineSettings` in `packages/shared/src/machine-settings-document.mts`, which the browser runs as well. A document that fails them is unreadable, and the machine keeps its last version.
+- At most 512 KiB. The server checks only that the document is a sealed value of that size.
+- The version is a counter from 1 that only goes up, one per save.
+
+#### `get-settings`
+
+No body. The answer is `{"version": 3, "document": "abe1.…"}`, or `null` when the board holds none for the machine. **The token's own machine only:** the machine is the token's and no key names another, so a token cannot read another machine's document.
+
+#### `set-settings`
+
+```json
+{ "document": "abe1.…", "version": 4, "expectedVersion": 3 }
+```
+
+Compare-and-set, as `set-agents` is: the server stores the document only while its stored version is still `expectedVersion` (`0` when it holds none), and the new version is `expectedVersion + 1`. It writes the token's own machine only.
+
+- 400 for a `version` that is not `expectedVersion + 1` (a first save, `expectedVersion` 0, may carry any version from 1, so a machine whose board lost the document can save its copy above the version it applied), an `expectedVersion` below 0, a document that is not a sealed value or is too long, and any other key.
+- 409 when the stored version moved on, because another save came first (another command, or the browser's `machines.settings.set`). `board config set` then says to run it again.
+- It sends the `tasks` event, so the machine's tick applies the settings at once.
+
+The CLI writes it for `board config set`, `unset` and `edit --board` and `board dirs set label`, which are refused inside a run, and for the one-time import of `config.json` (`expectedVersion` 0; on a 409 the CLI takes the board's document). The tick fetches the document when `settingsVersion` is above the version it applied, opens it under its own name and that version, checks it, writes `settings.board.json` and applies it; a document that does not open, fails the checks or is not newer is not applied. The browser reads and writes the documents of any of the user's machines with `machines.settings.get` and `machines.settings.set` (`{machine}`, and for `set` also `document`, `version` and `expectedVersion`), calls of their own outside the machine API; `get` answers `{"version", "document", "updatedAt"}` or `null`, `set` is compare-and-set with a `CONFLICT` for a lost race and `NOT_FOUND` for a machine the user does not have. The settings go with the machine row, survive a new token for the same name, and are carried by export and import of the account as the table `machine_settings`; an import keeps the board's own document for a machine.
 
 ### Run control
 

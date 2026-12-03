@@ -19,3 +19,4 @@ export * from './linkRules.mts';
 export * from './agentGrants.mts';
 export * from './machine-settings.mts';
 export * from './machine-settings-schema.mts';
+export * from './machine-settings-document.mts';

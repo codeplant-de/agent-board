@@ -36,6 +36,7 @@ import {
   parseWireRename,
   parseWireScheduleDraft,
   parseWireSetAgents,
+  parseWireSetMachineSettings,
   parseWireScheduleEdit,
   parseWireTaskConfig,
   parseWireTaskDraft,
@@ -78,6 +79,7 @@ import {
   updateSchedule,
 } from './services/schedules';
 import type { ScheduleUpdate } from './services/schedules';
+import { getMachineSettings, machineSettingsVersion, setMachineSettings } from './services/machineSettings';
 import { getSharedAgents, setSharedAgents, sharedAgentsVersion } from './services/sharedAgents';
 import { appendTranscript } from './services/transcripts';
 import {
@@ -224,6 +226,7 @@ async function handleMachineCall(
         catalogIndex: await machineCatalogIndex(db, machine),
         usageIndex: await machineUsageIndex(db, machine),
         agentsVersion: await sharedAgentsVersion(db),
+        settingsVersion: await machineSettingsVersion(db, machine),
         ...(config.cliVersion === null ? {} : { cli: config.cliVersion }),
       };
     case 'list-tasks': {
@@ -378,6 +381,18 @@ async function handleMachineCall(
         parsed(() => parseWireSetAgents(body['body'])),
       );
       return null;
+    // Only the calling machine's own document: the machine is the token's, never a name in the request.
+    case 'get-settings':
+      return getMachineSettings(db, machine).then((stored) =>
+        stored === null ? null : { version: stored.version, document: stored.document },
+      );
+    case 'set-settings':
+      await setMachineSettings(
+        db,
+        machine,
+        parsed(() => parseWireSetMachineSettings(body['body'])),
+      );
+      return null;
     case 'ask': {
       const asked = parsed(() => parseWireAsk(body['body']));
       await ask(db, idOf(body, 'task'), asked, machine, runOf(body));
@@ -504,6 +519,8 @@ const DISPATCH_WRITES = new Set([
   'remove-schedule',
   // Every machine applies a pushed document on its next tick; this makes that tick now.
   'set-agents',
+  // The slots and time limits of a machine apply from its next tick.
+  'set-settings',
 ]);
 
 export interface MachineApiOptions {

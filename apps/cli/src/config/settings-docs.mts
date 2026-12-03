@@ -3,6 +3,8 @@ import type { MachineSetting } from '@agent-board/shared';
 
 export const KEYS_START = '<!-- config-keys:start -->';
 export const KEYS_END = '<!-- config-keys:end -->';
+export const BOARD_START = '<!-- board-keys:start -->';
+export const BOARD_END = '<!-- board-keys:end -->';
 export const DIRS_START = '<!-- dirs-settings:start -->';
 export const DIRS_END = '<!-- dirs-settings:end -->';
 
@@ -36,19 +38,38 @@ function defaultCell(setting: MachineSetting): string {
 
 const nameOf = (setting: MachineSetting): string => `\`${setting.path.split('.').at(-1) ?? ''}\``;
 
-/** The table of the keys of config.json, for the Config section of docs/setup.md. */
+/** The table of the keys of config.json, for the Config section of docs/setup.md. The tuning keys are on the board. */
 export function renderKeysTable(): string {
   return table(
     ['Key', 'Meaning', 'Default'],
-    childSettings('').map((setting) => [nameOf(setting), meaning(setting), defaultCell(setting)]),
+    childSettings('')
+      .filter((setting) => setting.scope === 'local')
+      .map((setting) => [nameOf(setting), meaning(setting), defaultCell(setting)]),
   );
 }
 
-/** The table of the settings of a `dirs` entry. */
+/** The table of the tuning settings the board holds for a machine, the label of a directory last. */
+export function renderBoardKeysTable(): string {
+  const label = childSettings('dirs.<path>').find((setting) => setting.scope === 'board');
+  return table(
+    ['Setting', 'Meaning', 'Default'],
+    [...childSettings('').filter((setting) => setting.scope === 'board'), ...(label === undefined ? [] : [label])].map(
+      (setting) => [
+        setting.path.startsWith('dirs.') ? '`labels`' : nameOf(setting),
+        meaning(setting),
+        defaultCell(setting),
+      ],
+    ),
+  );
+}
+
+/** The table of the settings of a `dirs` entry that live in config.json. */
 export function renderDirsTable(): string {
   return table(
     ['Setting', 'Meaning'],
-    childSettings('dirs.<path>').map((setting) => [nameOf(setting), meaning(setting, `${SETUP_PAGE}#dirs`)]),
+    childSettings('dirs.<path>')
+      .filter((setting) => setting.scope === 'local')
+      .map((setting) => [nameOf(setting), meaning(setting, `${SETUP_PAGE}#dirs`)]),
   );
 }
 
@@ -62,7 +83,12 @@ function replaceBlock(doc: string, start: string, end: string, body: string): st
 /** docs/setup.md with its generated tables replaced. */
 export function withSettingsDocs(doc: string): string {
   return replaceBlock(
-    replaceBlock(doc, KEYS_START, KEYS_END, renderKeysTable()),
+    replaceBlock(
+      replaceBlock(doc, KEYS_START, KEYS_END, renderKeysTable()),
+      BOARD_START,
+      BOARD_END,
+      renderBoardKeysTable(),
+    ),
     DIRS_START,
     DIRS_END,
     renderDirsTable(),

@@ -212,7 +212,18 @@ Stopping the listener waits for a dispatch tick that is running. The unit's `Tim
 
 The listener checks the API range each time it connects. When the server no longer serves this CLI, the listener logs that and exits, and systemd restarts it every 10 seconds until the CLI matches. When the server is older than the CLI, the listener logs that once and keeps reconnecting with its usual backoff.
 
-### A JSON Schema for config.json
+### Machine settings on the board (CLI 0.36.0)
+
+**This raises `MIN_CLIENT`**, from 9 to 10 (`API_VERSION` is 10 too, and a CLI at 0.36.0 needs a server at 10: `MIN_SERVER` is 10). The server and every machine's CLI update together, in the order under [A raised MIN_CLIENT](#a-raised-min_client). `LEGACY_CONTRACT` stays 9. A new server feature, `machine.settings`: the tuning of each machine (`lanes`, `pauseAfterMinutes`, `inactivityMinutes`, `maxRunHours`, `usageLimits` and the labels of its directories) lives on the board, in a sealed document per machine, and `config.json` keeps the rest (see [Machine settings on the board](#machine-settings-on-the-board)). A migration adds the table `machine_settings`, and a CLI before this release would read its tuning keys from the file and silently ignore the board, which is why older CLIs are refused.
+
+- **The gap.** Machines are refused between the server deploy and the CLI release. CI publishes the release before it builds the images, so keep the window short: update the server, check `board self-update --check` on a machine, then update. A machine on `autoUpdate: incompatible` (the default) or `always` fetches the new CLI itself on its next tick once it is refused; a machine on `never` needs `board self-update`. Restart the listener afterwards (see [Restarting the listener](#restarting-the-listener)).
+- **The first tick imports the machine's tuning keys.** It saves them as settings v1 on the board and takes them out of `config.json`, which it keeps as `config.json.pre-settings`. A lane's `cwd` becomes the `lane` setting of a listed directory (an entry is added for a path below a listed directory), or is dropped with a warning from `board doctor` when no listed directory covers it. Check `board config` and `board dirs` on each machine afterwards. If settings for the machine were saved first, the board's document wins and the file's keys are left alone.
+- **After the update the board is the one place for them.** A tuning key left in `config.json`, or a `label` in a `dirs` entry, is ignored with a warning on every tick, and `board doctor` fails on it. Change them with `board config set` and `board dirs set <path> label`, which save to the board. The browser's editor for them comes in a later release.
+- **A lane's `cwd` is gone.** Use the `lane` setting of a directory: `board dirs set lane reviews ~/workspace/acme/app`.
+- **The machine reports more to the board.** Its catalogue gains the settings version it applied (and why a newer one was refused), `autoUpdate` and why an agent cannot be used, and its directory list gains each entry's `default` and `lane`. Neither carries `repo`, `ciIgnore` or an agent's definition. An older browser ignores the new fields.
+- Export and import of your data carry the new table.
+
+### A JSON Schema for config.json (CLI 0.36.0)
 
 The CLI alone changes. `board config schema --write` saves `config.schema.json` beside `config.json` and adds a `"$schema"` key to it, and `board init` does the same for a new config (see [Config](#config)). A CLI from before this release does not know the key: `board doctor` warns about an unknown key `$schema`, and the dispatcher logs that warning every tick. Update every CLI that reads the file before you run `board config schema --write` or a new `board init`. No version number is raised.
 
@@ -540,35 +551,58 @@ The listener of a machine whose CLI is too old exits on the mismatch and starts 
 
 ## Config
 
-Machine settings are in `~/.config/agent-board/config.json`. `AGENT_BOARD_CONFIG_DIR` changes the directory.
+A machine's settings live in two places.
 
-`board config` shows the file. `board config set maxRunHours 4` changes one key and `board config edit` the whole file, both with a check before anything is written (see [Using the board](usage.md)). A text editor works as well.
+- **`~/.config/agent-board/config.json`** holds what decides where work runs and what it may use: the machine's name, the `dirs` list, `agents`, `repos`, `defaultCwd`, `autoUpdate`, `titlePrompt` and `intakeScripts`. `AGENT_BOARD_CONFIG_DIR` changes the directory. Nothing in it is sent to the board except the directory list, as advice for the New task form.
+- **The board** holds the tuning of each machine: its lanes and their slots, the three time limits, the usage limits and the label of each listed directory (see [Machine settings on the board](#machine-settings-on-the-board)). The CLI keeps the version it applied in `settings.board.json` beside `config.json`.
 
-`board config describe <key>` prints what one key means: `board config describe lanes.reviews.slots`. A name you choose can stand as `<name>`, quoted so the shell leaves the brackets alone: `board config describe 'lanes.<name>.slots'`. For completion and checking in an editor, `board config schema --write` saves a JSON Schema as `config.schema.json` beside `config.json` and adds `"$schema": "./config.schema.json"` to it; editors that read JSON Schema (VS Code, JetBrains) then complete the keys and show these descriptions. `board init` does this for a new config, and `board doctor` warns when the file is older than the schema of the installed CLI. The schema is never stricter than the CLI. It flags an unknown key inside an `agents`, `dirs` or `intakeScripts` entry, which the CLI refuses, but not one at the top level, in a lane or in `usageLimits`, which the CLI only warns about. The table below is generated from the same descriptions as the schema.
+`board config` shows every setting with where it comes from (`local`, `board v3` or `default`). `board config set maxRunHours 4` changes one setting, in the file or on the board according to where it lives, and `board config edit` the whole file (`board config edit --board` the settings on the board), both with a check before anything is written (see [Using the board](usage.md)). A text editor works for the file as well.
+
+`board config describe <key>` prints what one key means and where it lives: `board config describe lanes.reviews.slots`. A name you choose can stand as `<name>`, quoted so the shell leaves the brackets alone: `board config describe 'lanes.<name>.slots'`. For completion and checking in an editor, `board config schema --write` saves a JSON Schema as `config.schema.json` beside `config.json` and adds `"$schema": "./config.schema.json"` to it; editors that read JSON Schema (VS Code, JetBrains) then complete the keys and show these descriptions. `board init` does this for a new config, and `board doctor` warns when the file is older than the schema of the installed CLI. The schema covers only what lives in the file, so it does not offer the tuning keys. It is never stricter than the CLI. It flags an unknown key inside an `agents`, `dirs` or `intakeScripts` entry, which the CLI refuses, but not one at the top level, which the CLI only warns about. The tables below are generated from the same descriptions as the schema.
+
+The keys of `config.json`:
 
 <!-- config-keys:start -->
 
-| Key                 | Meaning                                                                                                                                                                                          | Default                                                                |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| `machine`           | This machine's name on the board. It must match the name of its token. See [Machine names](#machine-names).                                                                                      | The host name up to the first dot.                                     |
-| `lanes`             | Lane name to `{ "slots": n, "cwd": "<path>", "default": true }`. `cwd` is optional, and at most one lane is marked `default` (without a mark, the first lane is). See [Lanes](workers.md#lanes). | `general`, 3 slots, the default.                                       |
-| `defaultCwd`        | Where a task without a directory of its own runs. An absolute path (or `~/...`).                                                                                                                 | `~`                                                                    |
-| `pauseAfterMinutes` | A borrowed run is paused for its lane's own work only after this long.                                                                                                                           | 5                                                                      |
-| `inactivityMinutes` | A run with no tool call for this long is stopped.                                                                                                                                                | 15                                                                     |
-| `maxRunHours`       | A run is stopped after this long, however busy.                                                                                                                                                  | 6                                                                      |
-| `autoUpdate`        | What the dispatcher does when this CLI is behind the board. See [`autoUpdate`](#autoupdate).                                                                                                     | `incompatible`                                                         |
-| `agents`            | Named agents a task can run as. See [agents](#agents).                                                                                                                                           | Absent.                                                                |
-| `repos`             | `owner/name` to local checkout. A task whose prompt names a PR of that repository runs there.                                                                                                    | None.                                                                  |
-| `dirs`              | The directories workers may run in, keyed by path (`~/` works), each with its settings or `{}`. With the key, workers run only in a listed directory or below one. See [dirs](#dirs).            | Absent.                                                                |
-| `usageLimits`       | Holds Todo tasks back while Claude usage is high. See [usageLimits](#usagelimits).                                                                                                               | Absent.                                                                |
-| `titlePrompt`       | The instructions for the title the agent writes after the first turn of a task you left unnamed. Text of 1 to 2000 characters. See [Titles](workers.md#titles-the-agent-writes).                 | Name the subject and the goal, at most 8 words, no quotes (see below). |
-| `intakeScripts`     | Scripts that print lines to schedule, run by the intake unit. See [intakeScripts](#intakescripts).                                                                                               | Absent.                                                                |
+| Key             | Meaning                                                                                                                                                                               | Default                                                                |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `machine`       | This machine's name on the board. It must match the name of its token. See [Machine names](#machine-names).                                                                           | The host name up to the first dot.                                     |
+| `defaultCwd`    | Where a task without a directory of its own runs. An absolute path (or `~/...`).                                                                                                      | `~`                                                                    |
+| `autoUpdate`    | What the dispatcher does when this CLI is behind the board. See [`autoUpdate`](#autoupdate).                                                                                          | `incompatible`                                                         |
+| `agents`        | Named agents a task can run as. See [agents](#agents).                                                                                                                                | Absent.                                                                |
+| `repos`         | `owner/name` to local checkout. A task whose prompt names a PR of that repository runs there.                                                                                         | None.                                                                  |
+| `dirs`          | The directories workers may run in, keyed by path (`~/` works), each with its settings or `{}`. With the key, workers run only in a listed directory or below one. See [dirs](#dirs). | Absent.                                                                |
+| `titlePrompt`   | The instructions for the title the agent writes after the first turn of a task you left unnamed. Text of 1 to 2000 characters. See [Titles](workers.md#titles-the-agent-writes).      | Name the subject and the goal, at most 8 words, no quotes (see below). |
+| `intakeScripts` | Scripts that print lines to schedule, run by the intake unit. See [intakeScripts](#intakescripts).                                                                                    | Absent.                                                                |
 
 <!-- config-keys:end -->
 
 The built-in `titlePrompt` is: "Write a title for this task as it would appear on a kanban card: at most 8 words, plain words, no quotes, no trailing period. Name the subject and the goal of the work, not the command, skill name or URL used to start it. Reply with the title only." The worker adds the task's prompt and the first turn's answer after it. `board config set titlePrompt "…"` replaces it, and `board config unset titlePrompt` brings it back; a change applies to the next run that starts.
 
-An `intake` key is ignored with a warning, and `board doctor` fails on it. See [The built-in intake is removed](#the-built-in-intake-is-removed-cli-0130).
+An `intake` key is ignored with a warning, and `board doctor` fails on it. So is a tuning key. See [The built-in intake is removed](#the-built-in-intake-is-removed-cli-0130).
+
+### Machine settings on the board
+
+These are the settings the board holds for each machine, sealed with your data key like everything else (see [Machine settings](encryption.md#the-machine-settings)). They are not keys of `config.json`: a tuning key left in the file is ignored with a warning on every dispatch tick, and `board doctor` fails on it.
+
+<!-- board-keys:start -->
+
+| Setting             | Meaning                                                                                                                                                                                                              | Default                          |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| `lanes`             | Lane name to `{ "slots": n, "default": true }`. At most one lane is marked `default` (without a mark, the first lane is). A lane's directory is the `lane` setting of a `dirs` entry. See [Lanes](workers.md#lanes). | `general`, 3 slots, the default. |
+| `pauseAfterMinutes` | A borrowed run is paused for its lane's own work only after this long.                                                                                                                                               | 5                                |
+| `inactivityMinutes` | A run with no tool call for this long is stopped.                                                                                                                                                                    | 15                               |
+| `maxRunHours`       | A run is stopped after this long, however busy.                                                                                                                                                                      | 6                                |
+| `usageLimits`       | Holds Todo tasks back while Claude usage is high. See [usageLimits](#usagelimits).                                                                                                                                   | Absent.                          |
+| `labels`            | A short name the New task form shows with the path. 1 to 64 characters, no control characters, no space around it. It lives in the settings the board holds for the machine, not in config.json. See [dirs](#dirs).  | Absent.                          |
+
+<!-- board-keys:end -->
+
+Change them with `board config set` and `board config unset` (`lanes.reviews.slots`, `maxRunHours`, `usageLimits.fiveHour`), `board config edit --board` for the whole document, or `board dirs set <path> label <text>` for a label. Each save is the next version of that machine's settings, compare-and-set: if another save came first (a second command, or the browser once its editor ships), nothing is written and you run the command again. These commands are not available inside a run. The dispatcher fetches a newer version when the board's `version` answer names one and applies it from the next tick: a lower limit reaches runs that are already going, and lanes and slots count from the next claim. A lane the settings no longer have does not stop the tasks running in it. A document that does not open or has a value out of its limits changes nothing (a key this CLI does not know is ignored with a warning, so a newer CLI can add settings; `board config set` refuses to save over such a document, and so over a refused one, and says to update the CLI): the machine keeps the last version, logs a warning, and and `board doctor` says why. A machine the board cannot be reached from runs on the last version it applied, and on the defaults when it applied none.
+
+**The first tick of CLI 0.36.0 imports `config.json`.** When the board holds no settings for the machine, the CLI builds a document from the tuning keys in the file and the labels of its directories, saves it as version 1 and takes those keys out of `config.json`, keeping the old file as `config.json.pre-settings`. A lane's `cwd` has no place on the board; it becomes the `lane` setting of a directory. If the directory is listed in `dirs`, that entry takes the lane. If a listed directory covers it, the import adds an entry for that exact path with the lane and the parent's `ciIgnore`, which allows nothing the parent did not. If no listed directory covers it, or the file has no `dirs` key (the import never adds one, since that would start to enforce the list), the `cwd` is dropped, the dispatch log says so and `board doctor` warns about it until you delete `settings.import-notes.json`. If another save came first (the browser, once its editor ships), the CLI takes the board's document and does not import the file's values, but the keys still leave the file the same way. The same move runs on any tick that finds a tuning key or a label in `config.json` while the board has a document (a lost response, a crash before the file was rewritten), re-reading the file just before it rewrites it and never overwriting an existing `config.json.pre-settings`. A machine that applied a version and finds the board without a document does not save anything by itself: it keeps its copy, `board doctor` says so, and `board config set` or `board config edit --board` saves the copy again above the version it applied. A tuning key that is out of its limits stops the import, and the machine runs on the defaults until you fix it.
+
+A directory's `lane` must name a lane the settings have. One they lack is a warning, not an error: the lane's tasks are not routed to that directory, and `board doctor` and the dispatch log say so.
 
 ### Machine names
 
@@ -577,6 +611,8 @@ A name is 1 to 64 characters of letters, digits, `.`, `-` and `_`, starting with
 An older token may carry a name outside that shape. It keeps working for what the machine API allows. Settings › Machines shows its name as `(invalid)` and still offers **Revoke**. To use the machine again, issue it a token under a valid name and set `machine` to it.
 
 ### usageLimits
+
+A setting on the board (see [Machine settings on the board](#machine-settings-on-the-board)): `board config set usageLimits '{"fiveHour":80,"sevenDay":90}'`, or one window with `board config set usageLimits.fiveHour 80`.
 
 ```json
 "usageLimits": { "fiveHour": 80, "sevenDay": 90, "priority": "urgent" }
@@ -598,38 +634,37 @@ An agent can also be a file in the `agents` directory beside `config.json`, whic
 An object keyed by path, where `~/` works. Each value holds the directory's settings, or `{}` for none:
 
 ```json
-"dirs": { "~/workspace/acme/app": { "label": "App", "repo": "acme/app" } }
+"dirs": { "~/workspace/acme/app": { "repo": "acme/app", "lane": "reviews" } }
 ```
 
-Manage it with `board dirs add`, `rm`, `set`, `unset` and `list`, which rewrite only this key.
+Manage it with `board dirs add`, `rm`, `set`, `unset` and `list`, which rewrite only this key. The one setting they do not write to the file is `label`: it lives in the settings the board holds for the machine, keyed by the directory's path, and `board dirs set <path> label <text>` saves it there. A `label` left in `config.json` is ignored with a warning.
 
 `board dirs add` sets `repo` itself when the directory is the top level of a git checkout (not a subdirectory, not a linked worktree) whose remote is a GitHub repository. The remote is the one of the current branch's upstream, else `origin`; only `git@github.com:`, `https://github.com/` and `ssh://git@github.com/` URLs count. It sets nothing, and says why, when another entry has that repo or `repos` maps it to a different path. `--no-repo` skips it. Adding a listed directory again sets or corrects its `repo` the same way and keeps its other settings; when git gives no repo, an existing `repo` stays and `add` says it could not confirm it. The remote is read on the machine and `repo` is never sent to the board.
 
 <!-- dirs-settings:start -->
 
-| Setting    | Meaning                                                                                                                                                             |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `label`    | A short name the New task form shows with the path. 1 to 64 characters, no control characters, no space around it. The only setting the board is sent.              |
-| `repo`     | `owner/name`. The directory is that repository's checkout, like a `repos` entry.                                                                                    |
-| `default`  | Only `true`. Tasks without a directory run here, like `defaultCwd`. At most one entry.                                                                              |
-| `lane`     | A lane of this config. That lane's tasks without a directory run here, like the lane's `cwd`. At most one entry per lane.                                           |
-| `ciIgnore` | Check names that `board watch --ci` leaves out when started in this directory or below. Stays on this machine: the board is not sent it. See [ciIgnore](#ciignore). |
+| Setting    | Meaning                                                                                                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `repo`     | `owner/name`. The directory is that repository's checkout, like a `repos` entry. Never sent to the board.                                                                            |
+| `default`  | Only `true`. Tasks without a directory run here, like `defaultCwd`. At most one entry.                                                                                               |
+| `lane`     | A lane of the machine's settings on the board. That lane's tasks without a directory run here. At most one entry per lane. A lane the board does not have is ignored with a warning. |
+| `ciIgnore` | Check names that `board watch --ci` leaves out when started in this directory or below. Stays on this machine: the board is never sent it. See [ciIgnore](#ciignore).                |
 
 <!-- dirs-settings:end -->
 
-A setting wins over the key it stands for (`repos`, `defaultCwd`, a lane's `cwd`). Those keys keep working, and `board doctor` and the dispatch log warn when a setting overrides a different path.
+A setting wins over the key it stands for (`repos`, `defaultCwd`). Those keys keep working, and `board doctor` and the dispatch log warn when a setting overrides a different path. A lane's directory is only ever the `lane` setting of a directory.
 
-The CLI refuses a config with an unknown setting, a bad value, two entries with the same `repo`, `default` or `lane`, or a `lane` that is not one of `lanes`. The list holds at most 200 entries.
+The CLI refuses a config with an unknown setting, a bad value or two entries with the same `repo`, `default` or `lane`. A `lane` the board's settings do not have is a warning. The list holds at most 200 entries.
 
 **The list is enforced from this file.** Without the key, workers run anywhere. With it, even as `{}`, a run starts only in a listed directory or below one. [Where a task runs](workers.md#where-a-task-runs) has the rules.
 
-`board doctor` warns about a listed directory that is gone. It fails for a `defaultCwd`, lane `cwd` or `repos` checkout that the list does not cover.
+`board doctor` warns about a listed directory that is gone. It fails for a `defaultCwd`, lane directory or `repos` checkout that the list does not cover.
 
-The CLI also sends the listed directories that exist to the board as a sealed copy, for the New task form's Working directory field. No worker reads that copy back.
+The CLI also sends the listed directories that exist to the board as a sealed copy, for the New task form's Working directory field: each with its label, whether it is the default and its lane. `repo` and `ciIgnore` are never sent. No worker reads that copy back.
 
 #### ciIgnore
 
-A list of 1 to 20 check names that `board watch --ci` leaves out, started in this directory or one below it (see [CI](usage.md#sources)). Each name is up to 100 characters without control characters, and `*` stands for any characters. It stays on this machine: the board is not sent it. `board dirs set ciIgnore 'policy-bot*,hold *'` takes a comma-separated list and replaces the whole list, so a name cannot hold a comma there; edit config.json for one that does.
+A list of 1 to 20 check names that `board watch --ci` leaves out, started in this directory or one below it (see [CI](usage.md#sources)). Each name is up to 100 characters without control characters, and `*` stands for any characters. It stays on this machine: the board is never sent it. `board dirs set ciIgnore 'policy-bot*,hold *'` takes a comma-separated list and replaces the whole list, so a name cannot hold a comma there; edit config.json for one that does.
 
 It is for checks that wait for a person and never finish alone, such as an approval gate like policy-bot or a CI hold job. A `--ci` watch looks up the entry with the longest path that covers its working directory, so a worktree below a listed checkout takes the checkout's list, and merges it with its own `--ignore` flags. It reads the list once, when the watch starts: a later change of the config does not touch a watch that is open.
 
@@ -641,15 +676,18 @@ An object keyed by script name. Each value holds `command` (the argv, a list), `
 
 The config directory is `~/.config/agent-board` (`AGENT_BOARD_CONFIG_DIR`):
 
-| Path                 | Purpose                                                                                                                              |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `config.json`        | The machine settings above.                                                                                                          |
-| `config.schema.json` | The JSON Schema of `config.json`, written by `board config schema --write`. Only an editor reads it.                                 |
-| `web.json`           | The board's `url`. Plain `http` is refused except for localhost.                                                                     |
-| `env`                | The token and the data key.                                                                                                          |
-| `agents/`            | Agent definitions as files, one per agent.                                                                                           |
-| `agents.board/`      | The board's agent definitions as this machine applied them, and `state.json` with the version and hashes. Written by the apply only. |
-| `agents.replaced/`   | Local definitions an apply moved aside for the board's. Nothing reads them.                                                          |
+| Path                         | Purpose                                                                                                                              |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `config.json`                | The machine's local settings above.                                                                                                  |
+| `config.schema.json`         | The JSON Schema of `config.json`, written by `board config schema --write`. Only an editor reads it.                                 |
+| `settings.board.json`        | The board's settings of this machine as the CLI applied them, with their version. Written by the apply and by `board config set`.    |
+| `config.json.pre-settings`   | `config.json` as it was before the import moved its tuning keys to the board. Nothing reads it.                                      |
+| `settings.import-notes.json` | The lane directories the import had to drop, for `board doctor`. Delete it once you have dealt with them.                            |
+| `web.json`                   | The board's `url`. Plain `http` is refused except for localhost.                                                                     |
+| `env`                        | The token and the data key.                                                                                                          |
+| `agents/`                    | Agent definitions as files, one per agent.                                                                                           |
+| `agents.board/`              | The board's agent definitions as this machine applied them, and `state.json` with the version and hashes. Written by the apply only. |
+| `agents.replaced/`           | Local definitions an apply moved aside for the board's. Nothing reads them.                                                          |
 
 The CLI builds every task link it prints as `<url>/t/<id>` from `web.json`. The board's own answers carry no link. The CLI reads `web.json` and `env` on its first call to the board, so a command that fails on a usage error needs neither.
 

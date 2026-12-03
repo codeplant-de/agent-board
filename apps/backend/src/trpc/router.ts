@@ -24,6 +24,7 @@ import { tasks, type NoteRow, type TaskRow } from '../db/schema';
 import { ACCOUNT_TABLES, deleteAccount, exportPage, importRows, summarize } from '../services/account';
 import { getKeys, replaceSlots, setupKeys } from '../services/keys';
 import { getLinkRules, setLinkRules } from '../services/linkRules';
+import { getMachineSettings, setMachineSettings } from '../services/machineSettings';
 import { issueToken, listMachineCatalogs, listMachines, revokeMachine } from '../services/machines';
 import { sharedAgentsForBrowser } from '../services/sharedAgents';
 import {
@@ -617,7 +618,33 @@ const schedulesRouter = router({
   remove: procedure.input(z.object({ id })).mutation(({ ctx, input }) => removeSchedule(ctx.db, input.id)),
 });
 
+const settingsRouter = router({
+  /** The sealed tuning settings of one of the user's machines with their version and when they were saved, or null before the first save. */
+  get: procedure
+    .input(z.object({ machine: machineName }))
+    .query(({ ctx, input }) => getMachineSettings(ctx.db, input.machine)),
+  /** Stores the next version while the board's is still `expectedVersion` (0: none); CONFLICT when another save came first. */
+  set: procedure
+    .input(
+      z
+        .object({
+          machine: machineName,
+          document: sealed('machine.settings', 'settings'),
+          version: z.number().int().min(1).max(MAX_INT32),
+          expectedVersion: z.number().int().min(0).lt(MAX_INT32),
+        })
+        .refine(({ version, expectedVersion }) => expectedVersion === 0 || version === expectedVersion + 1, {
+          message: 'version must be expectedVersion + 1 unless it is a first save',
+        }),
+    )
+    .mutation(({ ctx, input }) => {
+      const { machine, ...save } = input;
+      return setMachineSettings(ctx.db, machine, save);
+    }),
+});
+
 const machinesRouter = router({
+  settings: settingsRouter,
   list: procedure.query(({ ctx }) => listMachines(ctx.db, ctx.config.cliVersion)),
   /** The sealed skills and models each machine sent, for the forms that complete `/skill` and offer models; not polled. */
   catalogs: procedure.query(({ ctx }) => listMachineCatalogs(ctx.db)),

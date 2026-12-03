@@ -9,7 +9,8 @@ import {
   ConfigError,
   configWarnings,
   getPaths,
-  isIgnoredSkillsWarning,
+  isIgnoredBoardKeyWarning,
+  isMissingLaneWarning,
   isOverrideWarning,
   isSafeMode,
   parseConfig,
@@ -20,6 +21,9 @@ import {
   REMOVED_INTAKE,
 } from '../config/config.mts';
 import { catalogAgents, replacedFiles } from '../config/board-agents.mts';
+import { SETTINGS_CACHE_FILE, catalogSettingsOf, parseBoardSettingsState } from '../config/board-settings.mts';
+import type { BoardSettingsState } from '../config/board-settings.mts';
+import { IMPORT_NOTES_FILE, readImportNotes } from '../config/settings-import.mts';
 import { DEFAULT_INTAKE_TIMEOUT_MS } from '../config/config.mts';
 import type { Config, IntakeScript } from '../config/config.mts';
 import { SCHEMA_FILE, SCHEMA_REF, isCurrentSchemaText } from '../config/schema.mts';
@@ -352,11 +356,14 @@ const missingFeatureChecks = (features: ReadonlySet<string>): CheckResult[] => {
       ];
 };
 
+const boardSettingsOf = ({ configDir, readText }: Pick<DoctorDeps, 'configDir' | 'readText'>): BoardSettingsState =>
+  parseBoardSettingsState(readText(join(configDir, SETTINGS_CACHE_FILE)));
+
 // The config of this machine, or undefined when it is missing or does not parse (the config.json check says why).
 function readParsedConfig(deps: DoctorDeps): Config | undefined {
   const text = deps.readText(join(deps.configDir, 'config.json'));
   try {
-    return parseConfig(text === undefined ? undefined : JSON.parse(text));
+    return parseConfig(text === undefined ? undefined : JSON.parse(text), boardSettingsOf(deps));
   } catch {
     return undefined;
   }
@@ -367,7 +374,15 @@ async function dirsOnBoardChecks(deps: DoctorDeps, identity: ServerIdentity, key
   if (!identity.features.has('machine.dirs')) return [];
   const config = readParsedConfig(deps);
   if (config?.dirs === undefined) return [];
-  const index = await machineDirsIndex(keys, config.machine, dirsToSend(config.dirs, deps.isDirectory));
+  const index = await machineDirsIndex(
+    keys,
+    config.machine,
+    dirsToSend(
+      config.dirs,
+      deps.isDirectory,
+      config.lanes.map(({ name }) => name),
+    ),
+  );
   return [
     index === identity.dirsIndex
       ? ok('dirs on board', 'the board has the current list')
@@ -392,17 +407,17 @@ async function catalogOnBoardChecks(deps: DoctorDeps, identity: ServerIdentity, 
   });
   let trimmed = false;
   const composed = composeCatalog(entries, deps.catalogStore.initSkills(), () => (trimmed = true));
-  // The dispatcher sends the agents part with it, so the index is of both.
+  // The dispatcher sends the agents, the settings status and the update policy with it, so the index is of all of them.
   const configFile = join(deps.configDir, 'config.json');
+  const withAgents = withBoardAgents(withAgentsDir(config, join(deps.configDir, 'agents')), configFile);
   const catalog =
     composed === undefined
       ? undefined
       : {
           ...composed,
-          agents: catalogAgents(
-            configFile,
-            withBoardAgents(withAgentsDir(config, join(deps.configDir, 'agents')), configFile).agents,
-          ),
+          agents: catalogAgents(configFile, withAgents.agents, withAgents.agentErrors),
+          settings: catalogSettingsOf(boardSettingsOf(deps)),
+          autoUpdate: config.autoUpdate,
         };
   if (catalog === undefined)
     return [ok('catalog on board', 'nothing probed yet: the next dispatch tick asks claude for its skills and models')];
@@ -453,6 +468,7 @@ const checkServer: Check = async (deps) => {
         ...(await dirsOnBoardChecks(deps, identity, checked.keys)),
         ...(await catalogOnBoardChecks(deps, identity, checked.keys)),
         ...boardAgentsVersionChecks(deps, identity),
+        ...boardSettingsVersionChecks(deps, identity),
       ];
     return [
       ...results,
@@ -585,6 +601,36 @@ function boardAgentsVersionChecks(deps: DoctorDeps, identity: ServerIdentity): C
   ];
 }
 
+// Whether this machine applied the version of its settings the board holds; a refused document is the failure to tell.
+function boardSettingsVersionChecks(deps: DoctorDeps, identity: ServerIdentity): CheckResult[] {
+  if (!identity.features.has('machine.settings')) return [];
+  const state = boardSettingsOf(deps);
+  if (identity.settingsVersion === undefined)
+    return [
+      problem(
+        "board's settings",
+        'warn',
+        'the board holds no settings for this machine yet',
+        state.version === null
+          ? 'the next dispatch tick imports the tuning keys of config.json; until then the defaults apply'
+          : '"board config edit --board" saves the copy this machine applied',
+      ),
+    ];
+  if (state.version !== null && state.version >= identity.settingsVersion)
+    return [ok("board's settings", `this machine applied v${state.version}, the version the board holds`)];
+  return [
+    problem(
+      "board's settings",
+      state.problem === undefined ? 'warn' : 'fail',
+      state.problem ??
+        `the board holds settings v${identity.settingsVersion}, this machine applied ${state.version === null ? 'none' : `v${state.version}`}`,
+      state.problem === undefined
+        ? 'the next dispatch tick applies them; if it does not, the dispatcher log says why'
+        : `keeping ${state.version === null ? 'the defaults' : `v${state.version}`}; update the CLI with "board self-update"`,
+    ),
+  ];
+}
+
 // What would make an agent's run fail or its rules dead letters: an agent that cannot be read, a plugin it names that does not
 // resolve, an allow rule for a tool its `tools` leave out.
 function checkAgents(config: Config, deps: DoctorDeps): CheckResult[] {
@@ -642,6 +688,55 @@ function checkSchemaFile(raw: unknown, { configDir, readText }: DoctorDeps): Che
   ];
 }
 
+// A warning about config.json as a check. A tuning key left in the file fails once the board holds this machine's settings: the
+// file's copy then changes nothing. Before the first import it only warns, since the next dispatch tick moves the key.
+function configWarningCheck(warning: string, board: BoardSettingsState): CheckResult {
+  if (warning === REMOVED_INTAKE)
+    return problem('config.json', 'fail', warning, 'delete the intake key from config.json');
+  if (isIgnoredBoardKeyWarning(warning))
+    return board.version === null
+      ? problem(
+          'config.json',
+          'warn',
+          warning,
+          'the next dispatch tick imports it into the settings on the board and takes it out of config.json',
+        )
+      : problem(
+          'config.json',
+          'fail',
+          warning,
+          'delete the key from config.json, and set it with "board config set <key> <value>" if you want it changed',
+        );
+  if (isMissingLaneWarning(warning))
+    return problem(
+      'config.json',
+      'warn',
+      warning,
+      'add the lane with "board config set lanes.<name> \'{"slots":1}\'", or point the directory at a lane the board has with "board dirs set <path> lane <name>"',
+    );
+  return problem(
+    'config.json',
+    'warn',
+    warning,
+    isOverrideWarning(warning)
+      ? 'the directory setting is the one that counts: remove the old key, or make both name the same directory'
+      : 'fix or remove the key: the CLI does not read it, so its setting keeps the default',
+  );
+}
+
+// The lane directories the import of config.json could not keep: shown until the user deletes the notes file.
+function importNoteChecks({ configDir, readText }: Pick<DoctorDeps, 'configDir' | 'readText'>): CheckResult[] {
+  const dropped = readImportNotes(readText(join(configDir, IMPORT_NOTES_FILE)));
+  return dropped.map(({ lane, cwd, reason }) =>
+    problem(
+      'config.json',
+      'warn',
+      `the cwd of lane ${plainLine(lane.slice(0, 40))}, ${plainLine(cwd.slice(0, 200))}, was dropped when the settings moved to the board: ${plainLine(reason.slice(0, 120))}`,
+      `list the directory with "board dirs add" and run "board dirs set <path> lane ${plainLine(lane.slice(0, 40))}" so the lane's tasks without a directory run there; delete ${join(configDir, IMPORT_NOTES_FILE)} once you have`,
+    ),
+  );
+}
+
 const checkConfig: Check = (deps) => {
   const { configDir, readText } = deps;
   const path = join(configDir, 'config.json');
@@ -657,25 +752,14 @@ const checkConfig: Check = (deps) => {
     ];
   try {
     const raw: unknown = JSON.parse(text);
-    const config = withBoardAgents(withAgentsDir(parseConfig(raw), join(configDir, 'agents')), path);
+    const board = boardSettingsOf(deps);
+    const config = withBoardAgents(withAgentsDir(parseConfig(raw, board), join(configDir, 'agents')), path);
     return [
       ok('config.json', `machine ${config.machine}`),
       ...checkAgents(config, deps),
       ...checkBoardAgents(path),
-      ...configWarnings(raw).map((warning) =>
-        warning === REMOVED_INTAKE
-          ? problem('config.json', 'fail', warning, 'delete the intake key from config.json')
-          : problem(
-              'config.json',
-              'warn',
-              warning,
-              isOverrideWarning(warning)
-                ? 'the directory setting is the one that counts: remove the old key, or make both name the same directory'
-                : isIgnoredSkillsWarning(warning)
-                  ? 'set "default": true on the lane every other task should use, then remove the skills lists; pass --lane <name> where a script relied on the skill prefix'
-                  : 'fix or remove the key: the CLI does not read it, so its setting keeps the default',
-            ),
-      ),
+      ...configWarnings(raw, board.settings).map((warning) => configWarningCheck(warning, board)),
+      ...importNoteChecks(deps),
       ...checkSchemaFile(raw, deps),
     ];
   } catch (error) {
@@ -696,7 +780,7 @@ const checkDirs: Check = (deps) => {
   const text = deps.readText(join(deps.configDir, 'config.json'));
   let config: Config;
   try {
-    config = parseConfig(text === undefined ? undefined : JSON.parse(text));
+    config = parseConfig(text === undefined ? undefined : JSON.parse(text), boardSettingsOf(deps));
   } catch {
     return [];
   }
@@ -808,7 +892,7 @@ function checkProtectedFolders(deps: DoctorDeps): CheckResult[] {
   const text = deps.readText(join(deps.configDir, 'config.json'));
   let config: Config;
   try {
-    config = parseConfig(text === undefined ? undefined : JSON.parse(text));
+    config = parseConfig(text === undefined ? undefined : JSON.parse(text), boardSettingsOf(deps));
   } catch {
     return [];
   }

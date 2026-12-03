@@ -33,6 +33,7 @@ import type {
   MachineCatalog,
   MachineDir,
   MachineUsage,
+  MachineSettingsOnBoard,
   SharedAgentsOnBoard,
   Note,
   RunInbox,
@@ -152,6 +153,16 @@ export interface FakeBackend extends Backend {
     // Pushes that fail with 409 before the next one goes through, as if another CLI pushed in between.
     conflicts: number;
   };
+  // This machine's tuning settings on the board: the document, or a version that does not open; `reported` is the version the
+  // `version` answer names. `conflicts` saves fail with 409 before the next one goes through, as if the browser saved in between;
+  // `failure` is thrown by every call, as if the board were unreachable.
+  boardSettings: {
+    supported: boolean;
+    held: MachineSettingsOnBoard;
+    reported?: number | null;
+    conflicts: number;
+    failure: Error | undefined;
+  };
 }
 
 function parseFirstLine(input: string): string {
@@ -185,6 +196,32 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
     boardCatalog: { supported: true, held: undefined, failure: undefined },
     boardUsage: { supported: true, held: undefined, failure: undefined },
     boardAgents: { supported: true, held: null, conflicts: 0 },
+    boardSettings: { supported: true, held: null, conflicts: 0, failure: undefined },
+    async machineSettingsVersion() {
+      const { supported, held, reported, failure } = state.boardSettings;
+      if (failure !== undefined) throw failure;
+      if (!supported) return 'unsupported';
+      return reported !== undefined ? reported : (held?.version ?? null);
+    },
+    async getMachineSettings() {
+      const { supported, held, failure } = state.boardSettings;
+      if (failure !== undefined) throw failure;
+      if (!supported) throw new BackendError('get-settings: not supported', 404, true);
+      return structuredClone(held);
+    },
+    async setMachineSettings(machine, document, expectedVersion) {
+      const settings = state.boardSettings;
+      if (settings.failure !== undefined) throw settings.failure;
+      if (!settings.supported) throw new BackendError('set-settings: not supported', 404, true);
+      const current = settings.held?.version ?? 0;
+      if (settings.conflicts > 0 || current !== expectedVersion) {
+        settings.conflicts = Math.max(0, settings.conflicts - 1);
+        throw new BackendError(`set-settings: the board holds version ${current}`, 409, true);
+      }
+      state.writes.push(`settings ${machine} v${document.version}`);
+      settings.held = { version: document.version, document: structuredClone(document) };
+      delete settings.reported;
+    },
     async sharedAgentsVersion() {
       if (!state.boardAgents.supported) return 'unsupported';
       const { held, reported } = state.boardAgents;

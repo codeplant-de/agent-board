@@ -5,6 +5,7 @@ import type { Field } from './crypto.mts';
 import { isRecord } from './guards.mts';
 import type { SharedAgentsDocument } from './sharedAgents.mts';
 import type { MachineUsage } from './machineUsage.mts';
+import type { MachineSettingsDocument } from './machine-settings-document.mts';
 import { isKeyId } from './keys.mts';
 import type { Answer, Question } from './questions.mts';
 import type { TranscriptBatch, WireTranscriptBatch } from './transcript.mts';
@@ -18,11 +19,11 @@ export const LEGACY_CONTRACT = 9;
 // The break level of the wire, not a count of changes: it rises only with a change an older client cannot survive. An
 // additive change adds a feature name (features.mts) and touches none of the three numbers. They start at 9, the
 // contract number of the servers and CLIs out there, so a server that answers no `api` (its contract is taken as both ends) fits.
-export const API_VERSION = 9;
+export const API_VERSION = 10;
 // The oldest client break level the server serves. One line, read by scripts/check-cli-release.sh.
-export const MIN_CLIENT = 9;
+export const MIN_CLIENT = 10;
 // The oldest server break level this CLI works with.
-export const MIN_SERVER = 9;
+export const MIN_SERVER = 10;
 
 export const STATUSES = ['backlog', 'todo', 'running', 'waiting', 'needs-me', 'done'] as const;
 export type Status = (typeof STATUSES)[number];
@@ -92,6 +93,10 @@ export const MAX_WAIT_MS = 7 * 24 * 60 * 60_000;
 
 // The largest count the database holds in an `integer` column (a schedule's runs left, a transcript event's seq).
 export const MAX_INT32 = 2_147_483_647;
+
+/** A version of a machine's settings document: a counter from 1 that only goes up. */
+export const isMachineSettingsVersion = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_INT32;
 
 /** A version of the shared agent definitions: a counter from 1 that only goes up. */
 export const isSharedAgentsVersion = (value: unknown): value is number =>
@@ -587,16 +592,36 @@ export interface Backend {
   // Stores `document` (whose version must be `expectedVersion + 1`) while the board's version is still `expectedVersion`, 0 for
   // none; the server answers 409 when another push came first.
   setSharedAgents(document: SharedAgentsDocument, expectedVersion: number): Promise<void>;
+  // The version of this machine's tuning settings the board holds (`machine.settings`), as the `version` answer said: null when
+  // it holds none, 'unsupported' for a server without the feature. Costs no call of its own.
+  machineSettingsVersion(): Promise<number | null | 'unsupported'>;
+  // This machine's settings document, opened under `machine` and the version the board names for it; null when it holds none.
+  getMachineSettings(machine: string): Promise<MachineSettingsOnBoard>;
+  // Stores `document` (whose version must be `expectedVersion + 1`, or any version from 1 when `expectedVersion` is 0) for
+  // `machine` while the board's version is still `expectedVersion`, 0 for none; the server answers 409 when another save came first.
+  setMachineSettings(machine: string, document: MachineSettingsDocument, expectedVersion: number): Promise<void>;
 }
+
+/** The board's settings of a machine: the opened document, or its version and why it does not open. */
+export type MachineSettingsOnBoard =
+  | null
+  | { version: number; document: MachineSettingsDocument; ignored?: string[] }
+  | { version: number; unreadable: true; problem: string };
 
 /** The board's agent definitions: the opened document, or its version alone when it does not open under that version. */
 export type SharedAgentsOnBoard =
   null | { version: number; document: SharedAgentsDocument } | { version: number; unreadable: true };
 
-/** A directory the machine lists in its config, with the label it gave it (`isSafeDirLabel`). */
+/**
+ * A directory the machine lists in its config, with the label the board's settings give it (`isSafeDirLabel`), whether it is the
+ * default directory and the lane whose tasks without a directory run there. Advice for the browser; `repo` and `ciIgnore` are
+ * never sent.
+ */
 export interface MachineDir {
   path: string;
   label?: string;
+  default?: true;
+  lane?: string;
 }
 
 export type DirsOnBoard = 'unsupported' | 'current' | 'stale';
@@ -912,6 +937,26 @@ export interface WireAgentsState {
   version: number | null;
 }
 
+// Answer of get-settings: the sealed settings of the calling machine ("machine.settings") and the version they are sealed as.
+export interface WireMachineSettings {
+  version: number;
+  document: string;
+}
+
+// Body of set-settings: the next version of the calling machine's settings, stored only while the board's is still `expectedVersion` (0: none).
+export interface WireSetMachineSettings {
+  document: string;
+  version: number;
+  expectedVersion: number;
+}
+
+// What the `version` answer says of the calling machine's settings.
+export interface WireSettingsState {
+  supported: boolean;
+  // The version the board holds for this machine; null when it holds none.
+  version: number | null;
+}
+
 export interface WireAsk {
   // Sealed empty text: a question note carries its content in `questions`.
   body: string;
@@ -994,6 +1039,9 @@ export interface WireBackend {
   getAgents(): Promise<WireSharedAgents | null>;
   setAgents(body: WireSetAgents): Promise<void>;
   agentsState(): Promise<WireAgentsState>;
+  getSettings(): Promise<WireMachineSettings | null>;
+  setSettings(body: WireSetMachineSettings): Promise<void>;
+  settingsState(): Promise<WireSettingsState>;
 }
 
 // The characters of a suggested reply the board takes.
@@ -1011,6 +1059,7 @@ export const SEALED_LIMITS: Record<Field, number> = {
   'machine.dirs': 256 * 1024,
   'machine.catalog': 256 * 1024,
   'machine.usage': 64 * 1024,
+  'machine.settings': 512 * 1024,
   'agents.shared': 256 * 1024,
   links: 512 * 1024,
   'note.body': 4 * 100_000,
@@ -1745,6 +1794,12 @@ export function parseVersionAgentsVersion(value: unknown): number | null {
   return isSharedAgentsVersion(version) ? version : null;
 }
 
+/** The version of the calling machine's settings in a `version` answer. Lenient like `parseVersionDirsIndex`. */
+export function parseVersionSettingsVersion(value: unknown): number | null {
+  const version = isRecord(value) ? value['settingsVersion'] : undefined;
+  return isMachineSettingsVersion(version) ? version : null;
+}
+
 /** The blind index of the calling machine's usage status in a `version` answer. Lenient like `parseVersionDirsIndex`. */
 export function parseVersionUsageIndex(value: unknown): string | null {
   const usageIndex = isRecord(value) ? value['usageIndex'] : undefined;
@@ -1875,6 +1930,34 @@ export function parseWireSetAgents(value: unknown): WireSetAgents {
     throw new ContractError('agents.expectedVersion must be a whole number of 0 or more');
   if (version !== expectedVersion + 1) throw new ContractError('agents.version must be agents.expectedVersion + 1');
   return { document: sealedField(obj, 'document', 'agents', 'agents.shared'), version, expectedVersion };
+}
+
+// Answer of get-settings: the sealed document and its version, or null when the board holds none for the machine.
+export function parseWireMachineSettings(value: unknown): WireMachineSettings | null {
+  if (value === null) return null;
+  const obj = record(value, 'settings');
+  const version = obj['version'];
+  if (!isMachineSettingsVersion(version)) throw new ContractError('settings.version must be a positive integer');
+  return { version, document: sealedField(obj, 'document', 'settings', 'machine.settings') };
+}
+
+// Body of set-settings: a sealed document, its version, and the version it replaces, which must be one lower.
+export function parseWireSetMachineSettings(value: unknown): WireSetMachineSettings {
+  const obj = record(value, 'settings');
+  rejectUnknownKeys(obj, ['document', 'version', 'expectedVersion'], 'settings');
+  const { version, expectedVersion } = obj;
+  if (
+    typeof expectedVersion !== 'number' ||
+    !Number.isInteger(expectedVersion) ||
+    expectedVersion < 0 ||
+    expectedVersion >= MAX_INT32
+  )
+    throw new ContractError('settings.expectedVersion must be a whole number of 0 or more');
+  if (!isMachineSettingsVersion(version) || (expectedVersion !== 0 && version !== expectedVersion + 1))
+    throw new ContractError(
+      'settings.version must be settings.expectedVersion + 1 (any version from 1 for a first save)',
+    );
+  return { document: sealedField(obj, 'document', 'settings', 'machine.settings'), version, expectedVersion };
 }
 
 // Body of add-task. `id`, `title` and `input` are required.

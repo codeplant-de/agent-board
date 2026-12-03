@@ -360,6 +360,11 @@ export function dryRunBackend(inner: Backend, print: (line: string) => void): Ba
         `DRY set-agents v${document.version} (replacing v${expectedVersion}): ${Object.keys(document.agents).sort().join(', ') || 'no agents'}`,
       );
     },
+    async setMachineSettings(machine, document, expectedVersion) {
+      print(
+        `DRY set-settings ${machine} v${document.version} (replacing v${expectedVersion}): ${Object.keys(document.lanes).join(', ')}; pause ${document.pauseAfterMinutes} min, inactivity ${document.inactivityMinutes} min, max ${document.maxRunHours} h${document.usageLimits === undefined ? '' : `, usage ${JSON.stringify(document.usageLimits)}`}; ${Object.keys(document.labels).length} label(s)`,
+      );
+    },
     async heartbeat(id, beat) {
       print(`DRY heartbeat ${id} ${JSON.stringify(beat)}`);
     },

@@ -7,10 +7,12 @@ import {
   isAgentName,
   isModelName,
   isSafeLane,
+  isMachineSettingsVersion,
   isSafeWorkdir,
   isSharedAgentsVersion,
 } from './contract.mts';
 import { isRecord } from './guards.mts';
+import { AUTO_UPDATES } from './machine-settings.mts';
 
 export interface CatalogModel {
   value: string;
@@ -32,6 +34,16 @@ export interface CatalogAgents {
   hashes: Record<string, string>;
   // The agents whose definition on the machine an apply moved aside for the board's, while the moved file is kept.
   replaced: string[];
+  // Why an agent the machine defines cannot be used, by name (one line each); absent from a CLI before machine settings.
+  errors?: Record<string, string>;
+}
+
+/** What the machine did with the settings the board holds for it: the version it applies, and why it refused a newer one. */
+export interface CatalogSettings {
+  // The version of the board's settings the machine applies; null when it applies none (it runs on defaults).
+  applied: number | null;
+  // Why the machine did not apply the version the board holds, as one clean line.
+  error?: string;
 }
 
 /**
@@ -47,6 +59,10 @@ export interface MachineCatalog {
   lanes?: string[];
   // Absent from a CLI before shared agents.
   agents?: CatalogAgents;
+  // Absent from a CLI before machine settings.
+  settings?: CatalogSettings;
+  // The machine's `autoUpdate` policy: a local setting the browser shows read-only. Absent from a CLI before machine settings.
+  autoUpdate?: string;
 }
 
 export const MAX_CATALOG_MODELS = 50;
@@ -59,6 +75,7 @@ export const MAX_CATALOG_LABEL_CHARS = 64;
 export const MAX_CATALOG_DESCRIPTION_CHARS = 200;
 export const MAX_CATALOG_HINT_CHARS = 100;
 export const MAX_CATALOG_AGENTS = 500;
+export const MAX_CATALOG_ERROR_CHARS = 300;
 
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/;
 
@@ -135,13 +152,35 @@ function parseAgents(value: unknown): CatalogAgents | undefined {
   if (!isRecord(hashes) || Object.keys(hashes).length > MAX_CATALOG_AGENTS) return undefined;
   if (!Array.isArray(replaced) || replaced.length > MAX_CATALOG_AGENTS) return undefined;
   const names: unknown[] = replaced;
+  const errors = parseAgentErrors(value['errors']);
   return {
     version,
     hashes: Object.fromEntries(
       Object.entries(hashes).flatMap(([name, hash]) => (isAgentName(name) && isHash(hash) ? [[name, hash]] : [])),
     ),
     replaced: names.filter((name): name is string => typeof name === 'string' && isAgentName(name)),
+    ...(errors === undefined ? {} : { errors }),
   };
+}
+
+// Why each agent cannot be used, by name; entries that are not a name and a clean line are dropped, and an absent list is none.
+function parseAgentErrors(value: unknown): Record<string, string> | undefined {
+  if (!isRecord(value)) return undefined;
+  const entries = Object.entries(value)
+    .slice(0, MAX_CATALOG_AGENTS)
+    .flatMap(([name, reason]) => {
+      const text = optionalText(reason, MAX_CATALOG_ERROR_CHARS);
+      return isAgentName(name) && text !== undefined ? [[name, text] as const] : [];
+    });
+  return entries.length === 0 ? undefined : Object.fromEntries(entries);
+}
+
+function parseSettings(value: unknown): CatalogSettings | undefined {
+  if (!isRecord(value)) return undefined;
+  const { applied } = value;
+  if (applied !== null && !isMachineSettingsVersion(applied)) return undefined;
+  const error = optionalText(value['error'], MAX_CATALOG_ERROR_CHARS);
+  return { applied, ...(error === undefined ? {} : { error }) };
 }
 
 /**
@@ -169,6 +208,8 @@ export function parseMachineCatalog(json: unknown): MachineCatalog | undefined {
   if (lanes === undefined) return undefined;
   const claude = optionalText(json['claude'], MAX_CATALOG_VERSION_CHARS);
   const agents = parseAgents(json['agents']);
+  const settings = parseSettings(json['settings']);
+  const autoUpdate = json['autoUpdate'];
   return {
     ...(claude === undefined ? {} : { claude }),
     models,
@@ -176,6 +217,10 @@ export function parseMachineCatalog(json: unknown): MachineCatalog | undefined {
     dirs,
     ...(lanes.length === 0 ? {} : { lanes }),
     ...(agents === undefined ? {} : { agents }),
+    ...(settings === undefined ? {} : { settings }),
+    ...(typeof autoUpdate === 'string' && (AUTO_UPDATES as readonly string[]).includes(autoUpdate)
+      ? { autoUpdate }
+      : {}),
   };
 }
 
@@ -207,8 +252,26 @@ export function machineCatalogJson(catalog: MachineCatalog): string {
                 .map((name) => [name, catalog.agents?.hashes[name]]),
             ),
             replaced: [...catalog.agents.replaced].sort(),
+            ...(catalog.agents.errors === undefined || Object.keys(catalog.agents.errors).length === 0
+              ? {}
+              : {
+                  errors: Object.fromEntries(
+                    Object.keys(catalog.agents.errors)
+                      .sort()
+                      .map((name) => [name, catalog.agents?.errors?.[name]]),
+                  ),
+                }),
           },
         }),
+    ...(catalog.settings === undefined
+      ? {}
+      : {
+          settings: {
+            applied: catalog.settings.applied,
+            ...(catalog.settings.error === undefined ? {} : { error: catalog.settings.error }),
+          },
+        }),
+    ...(catalog.autoUpdate === undefined ? {} : { autoUpdate: catalog.autoUpdate }),
   });
 }
 

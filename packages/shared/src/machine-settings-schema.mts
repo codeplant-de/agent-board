@@ -17,7 +17,8 @@ function stringConstraints(setting: MachineSetting): JsonSchema {
 }
 
 function nodeOf(setting: MachineSetting): JsonSchema {
-  const children = childSettings(setting.path);
+  // The tuning keys live on the board: the file is not offered them, and an editor flags a label in a `dirs` entry.
+  const children = childSettings(setting.path).filter((child) => child.scope === 'local');
   const named = children.find((child) => isNamedEntry(child.path));
   const fixed = children.filter((child) => !isNamedEntry(child.path));
   const required = fixed.filter((child) => child.required === true).map((child) => lastSegment(child.path));
@@ -67,7 +68,7 @@ function objectParts(
   };
 }
 
-/** The JSON Schema (draft 2020-12) of config.json, generated from the registry of machine settings. */
+/** The JSON Schema (draft 2020-12) of config.json, generated from the registry of machine settings that live in the file. */
 export function machineConfigSchema(): JsonSchema {
   const root = machineSetting('');
   if (root === undefined) throw new Error('the machine settings have no root entry');

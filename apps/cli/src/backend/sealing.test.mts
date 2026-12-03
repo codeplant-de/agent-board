@@ -13,6 +13,7 @@ import {
   parseWireDirs,
   parseWireUsage,
   parseWireSetAgents,
+  parseWireSetMachineSettings,
   parseWireNoteInput,
   parseWirePr,
   parseWireAgentTitle,
@@ -40,6 +41,7 @@ import type {
   WireBackend,
   WireCatalog,
   WireDirs,
+  WireMachineSettings,
   WireSharedAgents,
   WireUsage,
   WireNote,
@@ -86,6 +88,7 @@ interface FakeWire extends WireBackend {
   usage: WireUsage | undefined;
   usageSupported: boolean;
   agents: WireSharedAgents | null;
+  settings: WireMachineSettings | null;
 }
 
 let nextId = 0;
@@ -106,6 +109,7 @@ function fakeWire(): FakeWire {
     usage: undefined,
     usageSupported: true,
     agents: null,
+    settings: null,
     async listTasks() {
       return state.tasks;
     },
@@ -238,6 +242,18 @@ function fakeWire(): FakeWire {
     },
     async agentsState() {
       return { supported: true, version: state.agents?.version ?? null };
+    },
+    async getSettings() {
+      return state.settings;
+    },
+    async setSettings(body) {
+      const { document, version, expectedVersion } = parseWireSetMachineSettings(JSON.parse(record(state, body)));
+      if ((state.settings?.version ?? 0) !== expectedVersion)
+        throw new BackendError('set-settings: conflict', 409, true);
+      state.settings = { version, document };
+    },
+    async settingsState() {
+      return { supported: true, version: state.settings?.version ?? null };
     },
     async pause(id, note) {
       push(state, id, parseWireNoteInput(JSON.parse(record(state, note)), 'note'), 'system', 'event');
@@ -1527,4 +1543,44 @@ test('an edit of a schedule with settings refuses a relative directory before an
     /workdir must be an absolute path/,
   );
   assert.deepEqual(wire.requests, []);
+});
+
+test('the machine settings are sealed for one machine and version, keep the labels out of the clear, and open only as those', async () => {
+  const wire = fakeWire();
+  const board = sealingBackend(wire, KEYS);
+  assert.equal(await board.machineSettingsVersion(), null);
+  assert.equal(await board.getMachineSettings('laptop'), null);
+  const document = {
+    version: 1,
+    lanes: { general: { slots: 3, default: true as const } },
+    pauseAfterMinutes: 5,
+    inactivityMinutes: 15,
+    maxRunHours: 6,
+    labels: { '/srv/MARKER-repo': 'MARKER-label' },
+  };
+  await board.setMachineSettings('laptop', document, 0);
+  noMarkers(wire);
+  assert.equal(await board.machineSettingsVersion(), 1);
+  assert.deepEqual(await board.getMachineSettings('laptop'), { version: 1, document });
+  assert.equal(
+    await open(KEYS, 'machine.settings', 'machine:laptop:settings:v1', wire.settings!.document),
+    JSON.stringify(document),
+  );
+  const otherMachine = await board.getMachineSettings('desktop');
+  assert.ok(otherMachine !== null && 'unreadable' in otherMachine, "another machine's name does not open it");
+  wire.settings = { version: 2, document: wire.settings!.document };
+  const relabelled = await board.getMachineSettings('laptop');
+  assert.ok(relabelled !== null && 'unreadable' in relabelled && relabelled.version === 2);
+  await assert.rejects(
+    board.setMachineSettings('laptop', { ...document, version: 4 }, 2),
+    (error: unknown) => error instanceof BackendError && error.status === 400,
+  );
+  await assert.rejects(
+    board.setMachineSettings('laptop', { ...document, version: 1 }, 0),
+    (error: unknown) => error instanceof BackendError && error.status === 409,
+  );
+  await assert.rejects(
+    board.setMachineSettings('laptop', { ...document, version: 3, maxRunHours: 0 }, 2),
+    (error: unknown) => error instanceof BackendError && error.status === 400,
+  );
 });

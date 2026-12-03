@@ -18,7 +18,11 @@ import {
   isModelName,
   isSafeMachineName,
   machineSetting,
+  MAX_LANES,
+  parseBoardLanes,
+  parseBoardUsageLimits,
   parseDuration,
+  parseMachineSettings,
 } from '@agent-board/shared';
 import { schemaProblems } from '../__tests__/helpers/json-schema.mts';
 import {
@@ -29,7 +33,6 @@ import {
   INTAKE_SETTINGS,
   REPO_PATTERN,
   TOP_KEYS,
-  USAGE_LIMIT_KEYS,
   configWarnings,
   isIntakeName,
   parseConfig,
@@ -43,7 +46,6 @@ const SCRIPT = { command: ['x'], mode: 'stream', dir: '/srv/a' };
 test('the known-key lists of the parser are the keys of the registry, in its order', () => {
   assert.deepEqual([...TOP_KEYS], childKeys(''));
   assert.deepEqual([...DIR_SETTINGS], childKeys('dirs.<path>'));
-  assert.deepEqual([...USAGE_LIMIT_KEYS], childKeys('usageLimits'));
   assert.deepEqual([...AGENT_KEYS], childKeys('agents.<name>'));
   assert.deepEqual([...INTAKE_SETTINGS], childKeys('intakeScripts.<name>'));
 });
@@ -59,8 +61,8 @@ test('a config that leaves keys out reads as the registry defaults', () => {
   assert.equal(machineSetting('defaultCwd')?.default, '~');
   assert.deepEqual(config.lanes, [defaultLane]);
   assert.deepEqual(machineSetting('lanes')?.default, { general: { slots: 3, default: true } });
-  assert.equal(parseConfig({ lanes: { a: {} } }).lanes[0]?.slots, machineSetting('lanes.<name>.slots')?.default);
-  assert.equal(parseConfig({ usageLimits: {} }).usageLimits?.priority, machineSetting('usageLimits.priority')?.default);
+  assert.equal(parseBoardLanes({ a: {} })['a']?.slots, machineSetting('lanes.<name>.slots')?.default);
+  assert.equal(parseBoardUsageLimits({}).priority, machineSetting('usageLimits.priority')?.default);
   const script = parseConfig({ intakeScripts: { a: { ...SCRIPT, mode: 'batch', every: '10m' } } }).intakeScripts?.['a'];
   assert.equal(script?.timeoutMs, parseDuration(String(machineSetting('intakeScripts.<name>.timeout')?.default)));
   assert.equal(DEFAULT_INTAKE_TIMEOUT_MS, 5 * 60_000);
@@ -72,8 +74,8 @@ test('the enum lists of the registry are the ones the parser takes', () => {
   for (const mode of AUTO_UPDATES) assert.equal(parseConfig({ autoUpdate: mode }).autoUpdate, mode);
   assert.throws(() => parseConfig({ autoUpdate: 'sometimes' }), /autoUpdate must be one of/);
   for (const priority of machineSetting('usageLimits.priority')?.enum ?? [])
-    assert.equal(parseConfig({ usageLimits: { priority } }).usageLimits?.priority, priority);
-  assert.throws(() => parseConfig({ usageLimits: { priority: 'low' } }), /must not be low/);
+    assert.equal(parseBoardUsageLimits({ priority }).priority, priority);
+  assert.throws(() => parseBoardUsageLimits({ priority: 'low' }), /must not be low/);
   assert.deepEqual(machineSetting('intakeScripts.<name>.mode')?.enum, ['batch', 'stream']);
 });
 
@@ -94,26 +96,6 @@ const scripts = (count: number): Record<string, object> =>
   Object.fromEntries(Array.from({ length: count }, (_, index) => [`s${index}`, SCRIPT]));
 
 const BOUNDARIES: Boundary[] = [
-  ...(['maxRunHours', 'inactivityMinutes', 'pauseAfterMinutes'] as const).map((key) => ({
-    name: key,
-    config: (value: number) => ({ [key]: value }),
-    inside: machineSetting(key)?.minimum ?? NaN,
-    outside: (machineSetting(key)?.minimum ?? NaN) - 1,
-  })),
-  {
-    name: 'lanes.<name>.slots',
-    config: (value) => ({ lanes: { a: { slots: value } } }),
-    inside: machineSetting('lanes.<name>.slots')?.minimum ?? NaN,
-    outside: 0,
-  },
-  ...(['fiveHour', 'sevenDay'] as const).flatMap((key) => {
-    const setting = machineSetting(`usageLimits.${key}`);
-    const config = (value: number): Record<string, unknown> => ({ usageLimits: { [key]: value } });
-    return [
-      { name: `usageLimits.${key} (low end)`, config, inside: setting?.minimum ?? NaN, outside: 0 },
-      { name: `usageLimits.${key} (high end)`, config, inside: setting?.maximum ?? NaN, outside: 101 },
-    ];
-  }),
   {
     name: 'dirs',
     config: (count) => ({ dirs: dirs(count) }),
@@ -131,13 +113,6 @@ const BOUNDARIES: Boundary[] = [
     config: (length) => ({ titlePrompt: text(length) }),
     inside: machineSetting('titlePrompt')?.maxLength ?? NaN,
     outside: MAX_TITLE_PROMPT_CHARS + 1,
-  },
-  {
-    name: 'dirs.<path>.label',
-    config: (length) => ({ dirs: { '/srv/a': { label: text(length) } } }),
-    inside: machineSetting('dirs.<path>.label')?.maxLength ?? NaN,
-    outside: 65,
-    trimmed: true,
   },
   {
     name: 'dirs.<path>.ciIgnore (items)',
@@ -170,6 +145,60 @@ const BOUNDARIES: Boundary[] = [
     outside: MAX_METADATA_CHARS + 1,
   })),
 ];
+
+// The tuning keys live on the board: the same limits, drawn by the checks of the settings document. Their registry entries are
+// not in the schema of config.json.
+const BOARD_BOUNDARIES: Boundary[] = [
+  ...(['maxRunHours', 'inactivityMinutes', 'pauseAfterMinutes'] as const).map((key) => ({
+    name: key,
+    config: (value: number) => ({ [key]: value }),
+    inside: machineSetting(key)?.minimum ?? NaN,
+    outside: (machineSetting(key)?.minimum ?? NaN) - 1,
+  })),
+  {
+    name: 'lanes.<name>.slots',
+    config: (value) => ({ lanes: { a: { slots: value } } }),
+    inside: machineSetting('lanes.<name>.slots')?.minimum ?? NaN,
+    outside: 0,
+  },
+  {
+    name: 'lanes',
+    config: (count) => ({ lanes: Object.fromEntries(Array.from({ length: count }, (_, index) => [`l${index}`, {}])) }),
+    inside: machineSetting('lanes')?.maxProperties ?? NaN,
+    outside: MAX_LANES + 1,
+  },
+  ...(['fiveHour', 'sevenDay'] as const).flatMap((key) => {
+    const setting = machineSetting(`usageLimits.${key}`);
+    const config = (value: number): Record<string, unknown> => ({ usageLimits: { [key]: value } });
+    return [
+      { name: `usageLimits.${key} (low end)`, config, inside: setting?.minimum ?? NaN, outside: 0 },
+      { name: `usageLimits.${key} (high end)`, config, inside: setting?.maximum ?? NaN, outside: 101 },
+    ];
+  }),
+  {
+    name: 'dirs.<path>.label',
+    config: (length) => ({ labels: { '/srv/a': text(length) } }),
+    inside: machineSetting('dirs.<path>.label')?.maxLength ?? NaN,
+    outside: 65,
+  },
+];
+
+function accepted(settings: Record<string, unknown>): boolean {
+  try {
+    parseMachineSettings(settings);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test('the limits of the registry are where the checks of the settings document draw them', () => {
+  for (const { name, config, inside, outside } of BOARD_BOUNDARIES) {
+    assert.ok(Number.isFinite(inside), `${name}: the registry has the limit`);
+    assert.ok(accepted(config(inside)), `${name}: ${inside} is accepted`);
+    assert.ok(!accepted(config(outside)), `${name}: ${outside} is refused`);
+  }
+});
 
 // Whether the CLI takes the config: a bad agent does not stop the load, but it is lost, which is a refusal here.
 function parses(config: Record<string, unknown>): boolean {
@@ -274,11 +303,7 @@ test('a key the registry marks required is one the parser requires', () => {
 const FULL = {
   $schema: './config.schema.json',
   machine: 'laptop',
-  lanes: { general: { slots: 3, default: true, cwd: '~/work' }, reviews: { slots: 2 } },
   defaultCwd: '~/work/app',
-  pauseAfterMinutes: 5,
-  inactivityMinutes: 15,
-  maxRunHours: 6,
   autoUpdate: 'always',
   agents: {
     reviewer: {
@@ -296,10 +321,9 @@ const FULL = {
   },
   repos: { 'acme/app': '~/work/app' },
   dirs: {
-    '~/work/app': { label: 'App', repo: 'acme/app', default: true, lane: 'reviews', ciIgnore: ['policy-bot*'] },
+    '~/work/app': { repo: 'acme/app', default: true, lane: 'reviews', ciIgnore: ['policy-bot*'] },
     '/srv/other': {},
   },
-  usageLimits: { fiveHour: 80, sevenDay: 90, priority: 'high' },
   titlePrompt: 'Write a title.',
   intakeScripts: {
     'github-reviews': {
@@ -318,13 +342,7 @@ test('a config with every key validates, and so does what the CLI only warns abo
   assert.deepEqual(schemaProblems(schema, FULL), []);
   assert.deepEqual(configWarnings(FULL), []);
   assert.ok(parses({ ...FULL, dirs: { '/srv/other': {} }, repos: {} }));
-  const lenient = {
-    ...FULL,
-    backend: 1,
-    intake: { x: 1 },
-    lanes: { general: { slots: 3, skills: ['*'], extra: true } },
-    usageLimits: { fiveHour: 80, extra: 1 },
-  };
+  const lenient = { ...FULL, backend: 1, intake: { x: 1 }, lanes: { general: { slots: 3 } }, maxRunHours: 4 };
   assert.ok(configWarnings(lenient).length > 0);
   assert.deepEqual(schemaProblems(schema, lenient), []);
 });
@@ -338,20 +356,19 @@ test('the schema flags what the CLI refuses', () => {
   assert.match(flagged({ dirs: { relative: {} } }).join(), /does not match/);
   assert.match(flagged({ intakeScripts: { a: { ...SCRIPT, extra: 1 } } }).join(), /has no key extra/);
   assert.match(flagged({ autoUpdate: 'sometimes' }).join(), /not an allowed value/);
-  assert.match(flagged({ usageLimits: { priority: 'low' } }).join(), /not an allowed value/);
-  assert.match(flagged({ maxRunHours: 1.5 }).join(), /must be an integer/);
-  assert.match(flagged({ lanes: {} }).join(), /too few keys/);
+  assert.deepEqual(
+    flagged({ lanes: {}, maxRunHours: 0 }),
+    [],
+    "a tuning key is not the file's, so the schema leaves it to the warning",
+  );
+  assert.match(flagged({ dirs: { '/srv/a': { label: 'A' } } }).join(), /has no key label/);
   assert.match(flagged({ defaultCwd: 'work' }).join(), /does not match/);
   assert.match(flagged({ repos: { 'acme-app': '/x' } }).join(), /does not match/);
 });
 
 test('the schema never refuses what the CLI takes: values the parser trims are left unchecked', () => {
-  for (const dirs of [
-    { '/srv/a': { label: ` ${text(64)} ` } },
-    { '/srv/a': { repo: ' acme/app ' } },
-    { '/srv/a': { lane: ' reviews ' } },
-  ]) {
-    const config = { lanes: { reviews: {}, general: { default: true } }, dirs };
+  for (const dirs of [{ '/srv/a': { repo: ' acme/app ' } }, { '/srv/a': { lane: ' reviews ' } }]) {
+    const config = { dirs };
     assert.ok(parses(config), JSON.stringify(dirs));
     assert.deepEqual(schemaProblems(schema, config), [], JSON.stringify(dirs));
   }
@@ -375,14 +392,13 @@ test('the schema never refuses what the CLI takes: null stands for a key left ou
     { machine: null },
     { defaultCwd: null },
     { repos: null },
-    { usageLimits: { priority: null } },
     { intakeScripts: { feed: intake } },
     { agents: { reviewer: { ...AGENT, allowedTools: null, disallowedTools: null, mcpServers: null, env: null } } },
   ]) {
     assert.ok(parses(config), JSON.stringify(config));
     assert.deepEqual(schemaProblems(schema, config), [], JSON.stringify(config));
   }
-  assert.match(schemaProblems(schema, { lanes: { general: { slots: null } } }).join(), /integer/);
+  assert.equal(parseBoardUsageLimits({ priority: null }).priority, 'urgent');
 });
 
 test('the committed example configs validate', () => {

@@ -12,6 +12,7 @@ import {
   parseWireRunInbox,
   parseWireSchedule,
   parseWireSchedules,
+  parseWireMachineSettings,
   parseWireSharedAgents,
   parseWireTask,
   parseWireTasks,
@@ -69,6 +70,7 @@ interface Connection {
   catalogIndex: string | null;
   usageIndex: string | null;
   agentsVersion: number | null;
+  settingsVersion: number | null;
 }
 
 // The server feature each command needs; a command not listed works on every server this CLI accepts.
@@ -97,6 +99,8 @@ const COMMAND_FEATURES: Partial<Record<string, ServerFeature>> = {
   'set-usage': 'machine.usage',
   'get-agents': 'agents.shared',
   'set-agents': 'agents.shared',
+  'get-settings': 'machine.settings',
+  'set-settings': 'machine.settings',
 };
 
 // The commands a run makes for its own task that the server checks against the task's current run (`task.run`).
@@ -131,6 +135,7 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
         catalogIndex: identity.catalogIndex ?? null,
         usageIndex: identity.usageIndex ?? null,
         agentsVersion: identity.agentsVersion ?? null,
+        settingsVersion: identity.settingsVersion ?? null,
       };
     })();
     // A failed first call (a server restarting) must not fail every later one of a long-running command.
@@ -345,6 +350,12 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
     agentsState: async () => {
       const { features, agentsVersion } = await connect();
       return { supported: features.has('agents.shared'), version: agentsVersion };
+    },
+    getSettings: async () => call('get-settings', {}, parseWireMachineSettings),
+    setSettings: async (body) => send('set-settings', { body }),
+    settingsState: async () => {
+      const { features, settingsVersion } = await connect();
+      return { supported: features.has('machine.settings'), version: settingsVersion };
     },
     pause: async (id, note) => call('pause', { id: taskId(id), body: note }, parseWireTask),
     fail: async (id, note) => call('fail', { id: taskId(id), body: note }, parseWireFailResult),

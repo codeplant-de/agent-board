@@ -33,6 +33,7 @@ const COUNT_OF_TABLE: Record<ExportTable, keyof AccountSummary> = {
   note: 'notes',
   task_pr: 'taskPrs',
   machine: 'machines',
+  machine_settings: 'machineSettings',
   shared_agents: 'sharedAgents',
   link_rules: 'linkRules',
   transcript_run: 'transcriptRuns',
