@@ -101,6 +101,7 @@ test('a schedule line goes through board schedule --key: the key, the directory 
     created: 1,
     requeued: 0,
     rescheduled: 0,
+    superseded: 0,
     exists: 0,
     kept: 0,
     closed: 0,
@@ -128,6 +129,20 @@ test('a new version of a task that waits in Needs me requeues it', async () => {
   await h.feed(schedule(URL1, { version: 'v2' }));
   assert.equal(h.pipeline.counts().requeued, 1);
   assert.match(h.logs.at(-1) ?? '', /^requeued t1 /);
+});
+
+test('with supersede a new version replaces a running task, and the result is counted as superseded', async () => {
+  const h = harness();
+  await h.feed(schedule(URL1));
+  const made = h.backend.tasks[0];
+  assert.ok(made);
+  made.status = 'running';
+  await h.feed(schedule(URL1, { version: 'v2' }));
+  assert.equal(h.pipeline.counts().exists, 1);
+  await h.feed(schedule(URL1, { version: 'v2', supersede: true }));
+  assert.equal(h.pipeline.counts().superseded, 1);
+  assert.ok(h.backend.writes.includes('supersede t1 (stopping): v2'), h.backend.writes.join('\n'));
+  assert.match(h.logs.at(-1) ?? '', /^superseded t1 /);
 });
 
 test('a line can name another listed directory; one that is not listed or not absolute is rejected and the key is protected', async () => {

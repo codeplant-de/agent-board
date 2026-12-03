@@ -338,6 +338,17 @@ export interface TaskPatch {
   expect?: Status;
 }
 
+// A newer version of a keyed task's work. A task in Todo or Waiting starts over in Todo with a fresh session; a running task is
+// stopped and then does the same, however its run ends. The server answers 409 and writes nothing when the task is not in
+// `expect`, is closed, or already has this head.
+export interface SupersedeRequest {
+  // A PR head sha; the sealing backend turns it into its blind index.
+  head: string;
+  expect: Status;
+  // The start time of the task once it is back in Todo.
+  notBefore?: Date;
+}
+
 // A schedule that runs after another one: its occurrence is made when a card of `scheduleId` finishes, and starts `delayMs` later.
 export interface ScheduleAfter {
   scheduleId: string;
@@ -466,6 +477,9 @@ export interface Backend {
   addTask(draft: TaskDraft): Promise<AddTaskResult>;
   // With `patch.expect`, a task of another status is left alone and the call throws an error with status 409.
   updateTask(id: string, patch: TaskPatch): Promise<Task>;
+  // Replaces a keyed task's version with a newer one and starts its work over; see `SupersedeRequest`. Against a server without
+  // `task.supersede` it throws an error that names the feature.
+  supersedeTask(id: string, request: SupersedeRequest): Promise<Task>;
   // The user's edit of a task's settings. A new directory is pinned to this machine and drops the session; the server
   // refuses with 409 while the task runs or waits.
   configureTask(id: string, change: TaskConfigChange): Promise<Task>;
@@ -646,6 +660,8 @@ export interface WireRunInbox {
 export type WireTaskDraft = Omit<TaskDraft, 'id'> & { id: string };
 // A task patch; input and workdir are sealed, head is a blind index.
 export type WireTaskPatch = Omit<TaskPatch, 'seal'>;
+// The body of supersede-task; head is a blind index.
+export type WireSupersede = SupersedeRequest;
 // A task's settings as the user edits them after creation. Each key is optional, at least one is present.
 export interface TaskConfigChange {
   priority?: Priority;
@@ -888,6 +904,7 @@ export interface WireBackend {
   attachSession(id: string): Promise<WireTask>;
   addTask(draft: WireTaskDraft): Promise<WireAddTaskResult>;
   updateTask(id: string, patch: WireTaskPatch): Promise<WireTask>;
+  supersedeTask(id: string, body: WireSupersede): Promise<WireTask>;
   configureTask(id: string, body: WireTaskConfig): Promise<WireTask>;
   editPrompt(id: string, body: WirePromptEdit): Promise<WireTask>;
   editSchedule(id: string, body: WireScheduleEdit): Promise<WireEditScheduleResult>;
@@ -1976,6 +1993,17 @@ export function parseWireTaskPatch(value: unknown): WireTaskPatch {
   if ('notBefore' in obj) patch.notBefore = nullableDate(obj, 'notBefore', 'patch');
   if ('workdir' in obj) patch.workdir = nullableSealedField(obj, 'workdir', 'patch', 'workdir');
   return patch;
+}
+
+// Body of supersede-task.
+export function parseWireSupersede(value: unknown): WireSupersede {
+  const obj = record(value, 'supersede');
+  rejectUnknownKeys(obj, ['head', 'expect', 'notBefore'], 'supersede');
+  return {
+    head: head(obj['head'], 'supersede'),
+    expect: member(obj, 'expect', 'supersede', STATUSES),
+    ...('notBefore' in obj ? { notBefore: date(obj, 'notBefore', 'supersede') } : {}),
+  };
 }
 
 // Body of configure-task. At least one key. `place` carries the sealed directory only: the machine is the token's.

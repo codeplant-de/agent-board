@@ -212,9 +212,9 @@ Stopping the listener waits for a dispatch tick that is running. The unit's `Tim
 
 The listener checks the API range each time it connects. When the server no longer serves this CLI, the listener logs that and exits, and systemd restarts it every 10 seconds until the CLI matches. When the server is older than the CLI, the listener logs that once and keeps reconnecting with its usual backoff.
 
-### Intake scripts (CLI 0.33.0)
+### Intake scripts (CLI 0.34.0)
 
-The CLI alone changes. A new `intakeScripts` key in `config.json`, the `board intake` command, and a new unit, `agent-board-intake-scripts` (a launchd agent on macOS), that runs the registered scripts (see [Intake scripts](usage.md#intake-scripts) and [The intake unit](workers.md#the-intake-unit)). The `github-reviews.sh` example now prints lines for it and keeps no state. The server and the contract stay as they are, and no version number is raised.
+The CLI alone changes. A new `intakeScripts` key in `config.json`, the `board intake` command, and a new unit, `agent-board-intake-scripts` (a launchd agent on macOS), that runs the registered scripts (see [Intake scripts](usage.md#intake-scripts) and [The intake unit](workers.md#the-intake-unit)). The `github-reviews.sh` example now prints lines for it and keeps no state. Its lines carry `"supersede": true`, the line form of the `--supersede` flag the CLI 0.33.0 script passed. The server and the contract stay as they are, and no version number is raised.
 
 Run `board setup --enable` once on each machine that should run intake scripts. It writes the new unit and starts it. `board restart` and `board self-update` restart it from then on.
 
@@ -252,6 +252,12 @@ Update the server first; against an older one `push` and `rm --board` refuse wit
 - A machine on an older CLI ignores the board's agents and runs only its own. A task that names a board agent waits in Todo for a machine that has it.
 - The first apply on a machine moves its own definition of each board name (an `agents/` file or a `config.json` entry) to `agents.replaced/`. Push one agent at a time and check `board agents` on the other machines.
 - Read the accepted limit under [Agents on the board](workers.md#agents-on-the-board) before you push: a run that reads the data key can push a definition every machine applies.
+
+### A new version supersedes a keyed task (CLI 0.33.0)
+
+A new server feature, `task.supersede`, and the flag `board schedule --supersede` (with `--key` and `--version`). A differing version then also replaces the work of a task in Todo, Waiting or Running, where it used to be `exists (busy)`. A migration adds two columns to `task`. Nothing changes for the tasks you have, and `MIN_CLIENT` stays where it is (see [Scripts](usage.md#scripts)).
+
+Update the server first. A server without `task.supersede` makes the flag refuse with "the board server does not support superseding yet; update the board server", and nothing else changes. The example `github-reviews.sh` passes the flag, so update the server before you update that script.
 
 ### Changing every setting of a schedule (CLI 0.30.0)
 

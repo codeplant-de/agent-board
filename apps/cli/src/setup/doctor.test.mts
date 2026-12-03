@@ -1047,7 +1047,17 @@ const STATUS: RunStatus = {
   running: false,
   exitCode: 0,
   timedOut: false,
-  counts: { created: 0, requeued: 0, rescheduled: 0, exists: 3, kept: 0, closed: 0, rejected: 0, failed: 0 },
+  counts: {
+    created: 0,
+    requeued: 0,
+    rescheduled: 0,
+    superseded: 0,
+    exists: 3,
+    kept: 0,
+    closed: 0,
+    rejected: 0,
+    failed: 0,
+  },
   restarts: 0,
   nextRunAt: '2026-11-17T12:00:00.000Z',
 };

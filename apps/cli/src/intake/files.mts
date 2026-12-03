@@ -46,6 +46,7 @@ export interface RunCounts {
   created: number;
   requeued: number;
   rescheduled: number;
+  superseded: number;
   exists: number;
   kept: number;
   closed: number;
@@ -57,6 +58,7 @@ export const NO_COUNTS: RunCounts = {
   created: 0,
   requeued: 0,
   rescheduled: 0,
+  superseded: 0,
   exists: 0,
   kept: 0,
   closed: 0,

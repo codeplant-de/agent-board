@@ -107,6 +107,7 @@ test(
       {
         key: url(1),
         version: SHA(1),
+        supersede: true,
         prompt: `/review-pr ${url(1)} --auto`,
         title: '#1 Show postal code (alice)',
         agent: 'reviewer',

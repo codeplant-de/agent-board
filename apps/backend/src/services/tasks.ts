@@ -282,6 +282,18 @@ interface Transition {
   userStop?: boolean;
 }
 
+/** A task is superseded while it runs: it leaves Running for Todo to start fresh, wherever the run was heading. */
+function isSupersededOnLeaving(task: TaskRow, change: Transition): boolean {
+  const to = change.to ?? task.status;
+  return (
+    task.status === 'running' &&
+    task.requeueOnStop &&
+    to !== 'running' &&
+    to !== 'backlog' &&
+    change.set?.closed !== true
+  );
+}
+
 /** A pause survives the wait in Todo and the claim; the worker clears it, or the task leaving Running another way does. */
 function keepsPause(from: Status, to: Status): boolean {
   return (from === 'todo' && (to === 'todo' || to === 'running')) || (from === 'running' && to === 'running');
@@ -301,10 +313,11 @@ function requireNotIntoWaiting(task: TaskRow, to: Status): void {
  */
 async function transition(tx: DbOrTx, task: TaskRow, change: Transition): Promise<TaskRow> {
   const leavingRunning = task.status === 'running' && (change.to ?? task.status) !== 'running';
+  const superseded = leavingRunning && isSupersededOnLeaving(task, change);
   const handedBack = leavingRunning
-    ? await handBackPendingMessages(tx, task, change.to, change.userStop === true)
+    ? await handBackPendingMessages(tx, task, change.to, change.userStop === true || superseded)
     : undefined;
-  const to = handedBack ? 'todo' : (change.to ?? task.status);
+  const to = superseded || handedBack ? 'todo' : (change.to ?? task.status);
   const moved = to !== task.status;
   if (change.by !== 'user' && moved && task.proposed)
     throw new AppError('FORBIDDEN', 'An agent proposed this task; only you start it.');
@@ -350,13 +363,15 @@ async function transition(tx: DbOrTx, task: TaskRow, change: Transition): Promis
     values.stopRequestedAt = null;
     values.stopMessageId = null;
     values.inboxRead = false;
+    values.requeueOnStop = false;
+    values.requeueNotBefore = null;
   }
   const place = handedBack ? 'top' : (change.place ?? (moved ? 'bottom' : undefined));
   if (typeof place === 'number') values.position = place;
   else if (place !== undefined) values.position = await edgePosition(tx, to, place);
   const [row] = await tx
     .update(tasks)
-    .set({ ...values, ...change.set, ...handedBack })
+    .set({ ...values, ...change.set, ...handedBack, ...(superseded ? supersededValues(task) : {}) })
     .where(eq(tasks.id, task.id))
     .returning();
   // A schedule's pending occurrence that leaves Todo, or is closed there, makes room for the next one.
@@ -396,6 +411,21 @@ async function handBackPendingMessages(
     openQuestionNoteId: null,
     wakeAt: null,
     waitCheck: false,
+  };
+}
+
+/** What a superseded run's task gets over whatever the way out of Running asked for: a fresh start, with no question, wait or watch left over. */
+function supersededValues(task: TaskRow): TaskValues {
+  return {
+    next: 'fresh',
+    pausedAt: null,
+    wokenAt: null,
+    openQuestionNoteId: null,
+    wakeAt: null,
+    waitCheck: false,
+    watches: null,
+    watchStops: [],
+    notBefore: task.requeueNotBefore,
   };
 }
 
@@ -669,6 +699,61 @@ export async function send(
       pending: true,
     });
     return task;
+  });
+}
+
+/**
+ * A newer version of a keyed task's work arrives (`board schedule --supersede`): the version the task was made for is stale.
+ * A task in Todo or Waiting starts over in Todo with a fresh session and the new head. A running task takes the new head at
+ * once and is asked to stop like the user's Stop does; however its run then ends, `transition` sends it to Todo fresh. The task is
+ * left alone (409) when it is not in the status the caller saw, is closed, or already has this head.
+ */
+export async function supersedeTask(
+  db: DbOrTx,
+  id: string,
+  request: { head: string; expect: Status; notBefore?: Date | undefined },
+): Promise<TaskRow> {
+  return db.transaction(async (tx) => {
+    const task = await lockTask(tx, id);
+    if (task.status !== request.expect)
+      throw new AppError('CONFLICT', `the task is ${task.status}, not ${request.expect}`);
+    if (task.closed) throw new AppError('CONFLICT', 'the task is closed');
+    if (task.head === request.head) throw new AppError('CONFLICT', 'the task already has this version');
+    if (task.status === 'running') {
+      const now = new Date();
+      const [row] = await tx
+        .update(tasks)
+        .set({
+          head: request.head,
+          stopRequestedAt: task.stopRequestedAt ?? now,
+          // A plain stop: a Stop & send that is still waiting would carry the stale run on after the interruption.
+          stopMessageId: null,
+          requeueOnStop: true,
+          requeueNotBefore: request.notBefore ?? null,
+          updatedAt: now,
+        })
+        .where(eq(tasks.id, id))
+        .returning();
+      return row!;
+    }
+    if (task.status !== 'todo' && task.status !== 'waiting')
+      throw new AppError(
+        'CONFLICT',
+        `the task is ${task.status}; only a task in Todo, Waiting or Running is superseded`,
+      );
+    return transition(tx, task, {
+      to: 'todo',
+      by: 'machine',
+      set: {
+        head: request.head,
+        next: 'fresh',
+        pausedAt: null,
+        wokenAt: null,
+        watches: null,
+        watchStops: [],
+        ...(request.notBefore === undefined ? {} : { notBefore: request.notBefore }),
+      },
+    });
   });
 }
 

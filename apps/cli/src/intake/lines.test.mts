@@ -26,6 +26,7 @@ test('a schedule line maps its fields onto the flags of board schedule --key', (
       in: '30m',
       dir: '~/work/app',
       autoDone: true,
+      supersede: true,
     }),
     NOW,
   );
@@ -42,6 +43,7 @@ test('a schedule line maps its fields onto the flags of board schedule --key', (
   assert.equal(args.lane, 'reviews');
   assert.equal(args.priority, 'urgent');
   assert.equal(args.autoDone, true);
+  assert.equal(args.supersede, true);
   assert.equal(args.notBefore?.getTime(), NOW.getTime() + 30 * 60_000);
   assert.equal(dir, '~/work/app');
 });
@@ -82,10 +84,17 @@ test('an unknown field rejects the line and is named, cut and without control ch
 test('a field of the wrong type rejects the line', () => {
   assert.equal(reason(good({ title: 5 })), '"title" must be a string');
   assert.equal(reason(good({ autoDone: 'yes' })), '"autoDone" must be a boolean');
+  assert.equal(reason(good({ supersede: 1 })), '"supersede" must be a boolean');
   assert.equal(reason(good({ prompt: ['a'] })), '"prompt" must be a string');
   assert.equal(reason('{"keep": true}'), '"keep" must be a string');
   assert.equal(reason('{"close": null}'), '"close" must be a string');
   assert.equal(reason(good({ version: null })), '"version" must be a string');
+});
+
+test('supersede needs a version, as the flag does', () => {
+  assert.equal(reason(good({ supersede: true })), '--supersede compares versions: add --version');
+  const parsed = parseLine(good({ version: 'abc', supersede: false }), NOW);
+  assert.equal(parsed.ok && parsed.line.kind === 'schedule' && parsed.line.args.supersede, false);
 });
 
 test('key and prompt are required, and a blank prompt does not count', () => {
@@ -159,6 +168,7 @@ test('the field table is the one place a field is added', () => {
     'model',
     'priority',
     'prompt',
+    'supersede',
     'title',
     'version',
   ]);

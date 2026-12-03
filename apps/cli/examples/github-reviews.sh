@@ -11,7 +11,8 @@
 # least 10 minutes old, it prints a schedule line: the PR URL as the key, the head sha as the version, `/review-pr <url> --auto`
 # as the prompt, and `dir` (the repository's checkout on this machine; `~` is expanded, and the directory must be one that
 # `board dirs` lists). The board makes one task per PR, and a new head sends a task that waits in Needs me or is Done back to
-# Todo. A PR that is listed but skipped (its head is too new, or gh gave no readable head) prints `{"keep": <key>}`, so its task
+# Todo. With `"supersede": true` a new head also replaces a review that is queued, waiting or running (a running one is stopped
+# first), so the review of a stale commit does not run; that needs a board server that lists `task.supersede`. A PR that is listed but skipped (its head is too new, or gh gave no readable head) prints `{"keep": <key>}`, so its task
 # is not closed. A PR that no longer asks for the review prints nothing: when the script ends with exit code 0, the intake unit
 # moves the Todo task of every key it did not print to Done. When the search fails the script exits 1, and nothing is closed.
 # The script keeps no state. Needs: gh (logged in), a POSIX sh.
@@ -97,6 +98,7 @@ jq_program='
       {
         key: $key,
         version: $sha,
+        supersede: true,
         prompt: ("/review-pr " + .url + " --auto"),
         title: ("#" + (.number | tostring) + " " + (((.title // "") | gsub("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"; " ") | gsub(" +"; " "))[0:300]) + " (" + ((.author.login // "ghost") | gsub("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"; " ")) + ")"),
         agent: env.GR_AGENT,

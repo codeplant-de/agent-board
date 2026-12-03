@@ -34,6 +34,7 @@ export const LINE_FIELDS: Record<string, Field> = {
   at: { kind: 'string', line: 'schedule' },
   dir: { kind: 'string', line: 'schedule' },
   autoDone: { kind: 'boolean', line: 'schedule' },
+  supersede: { kind: 'boolean', line: 'schedule' },
   keep: { kind: 'string', line: 'keep' },
   close: { kind: 'string', line: 'close' },
 };
@@ -108,6 +109,7 @@ export function parseLine(source: string, now: Date = new Date()): ParsedLine {
     if (field !== undefined) flags[name] = field;
   }
   if (value['autoDone'] === true) flags.autoDone = true;
+  if (value['supersede'] === true) flags.supersede = true;
   try {
     const args = parseScheduleArgs(flags, [prompt], now);
     const dir = text('dir');

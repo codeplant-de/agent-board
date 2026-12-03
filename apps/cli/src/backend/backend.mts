@@ -276,6 +276,11 @@ export function dryRunBackend(inner: Backend, print: (line: string) => void): Ba
       const { expect: _expect, ...fields } = patch;
       return { ...(await inner.getTask(id)), ...fields };
     },
+    async supersedeTask(id, request) {
+      print(`DRY supersede-task ${id} ${oneLine(JSON.stringify(request), 160)}`);
+      const task = await inner.getTask(id);
+      return task.status === 'running' ? task : { ...task, status: 'todo', next: 'fresh' };
+    },
     async configureTask(id, change) {
       const { seal: _seal, ...fields } = change;
       print(`DRY configure-task ${id} ${oneLine(JSON.stringify(fields), 160)}`);

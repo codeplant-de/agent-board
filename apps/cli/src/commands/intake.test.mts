@@ -240,7 +240,17 @@ test('list shows the script, its last run and the next, and --json prints the sa
     running: false,
     exitCode: 0,
     timedOut: false,
-    counts: { created: 2, requeued: 0, rescheduled: 0, exists: 5, kept: 1, closed: 0, rejected: 0, failed: 0 },
+    counts: {
+      created: 2,
+      requeued: 0,
+      rescheduled: 0,
+      superseded: 0,
+      exists: 5,
+      kept: 1,
+      closed: 0,
+      rejected: 0,
+      failed: 0,
+    },
     restarts: 0,
     nextRunAt: '2026-12-03T10:00:00.000Z',
   });
@@ -250,7 +260,17 @@ test('list shows the script, its last run and the next, and --json prints the sa
     running: true,
     exitCode: null,
     timedOut: false,
-    counts: { created: 1, requeued: 0, rescheduled: 0, exists: 0, kept: 0, closed: 0, rejected: 0, failed: 0 },
+    counts: {
+      created: 1,
+      requeued: 0,
+      rescheduled: 0,
+      superseded: 0,
+      exists: 0,
+      kept: 0,
+      closed: 0,
+      rejected: 0,
+      failed: 0,
+    },
     restarts: 2,
   });
   await fx.go(['intake', 'list']);
