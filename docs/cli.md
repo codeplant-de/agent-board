@@ -1164,7 +1164,7 @@ Examples:
 ### board config
 
 ```
-Usage: board config [options] [show | get <key> | set <key> <value> | unset <key> | edit | path]
+Usage: board config [options] [show | get <key> | set <key> <value> | unset <key> | edit | path | schema | describe [key]]
 
 View and edit this machine's config.json (`AGENT_BOARD_CONFIG_DIR` changes where
 it is) without a text editor. Without arguments (or with `show`), print the path
@@ -1210,6 +1210,22 @@ valid, the file stays as it was and the message names the copy with your edits.
 It needs a terminal. `set`, `unset` and `edit` are not available inside a board
 run: the file holds the rules runs work under.
 
+`describe [key]` prints what one key of config.json means: its type, default,
+limits and the docs section that explains it, for a key such as `maxRunHours`,
+`lanes.reviews.slots`, `usageLimits.priority`, `dirs./srv/app.ciIgnore` or
+`agents.reviewer.tools`; without a key it lists every key with its description.
+A key it does not know is an error that names the nearest one. `describe --json`
+prints the same as JSON.
+
+`schema` prints the JSON Schema (draft 2020-12) of config.json, generated from
+the same descriptions, which an editor uses to complete and check the file.
+`schema --write` saves it as config.schema.json beside config.json
+(`AGENT_BOARD_CONFIG_DIR` changes where) and adds `"$schema":
+"./config.schema.json"` to config.json when it has none, after the same check as
+`set`; `board init` does both for a new config, and `board doctor` warns when
+the file beside config.json is older than this CLI's schema. `--write` is not
+available inside a board run.
+
 After a change the CLI sends a changed `dirs` list to the board (a failure is a
 warning), warns when `machine` changed (the board names a machine by its token),
 and says that the change applies from the next dispatch tick. A run that is
@@ -1219,9 +1235,12 @@ file on each tick and applies them to runs already going (a run past a lowered
 `maxRunHours` is stopped then).
 
 Arguments:
-  action      show, get, set, unset, edit or path, and a key and its value
+  action      show, get, set, unset, edit, path, schema or describe, and a key
+              and its value
 
 Options:
+  --write     schema: save config.schema.json beside config.json and name it in
+              config.json
   --dry-run   read everything, print every write instead of doing it
   --json      print JSON on stdout instead of text
   -h, --help  display help for command
@@ -1234,6 +1253,8 @@ Examples:
   board config set lanes.reviews '{"slots":2}'
   board config --dry-run unset maxRunHours
   board config edit
+  board config describe lanes.reviews.slots
+  board config schema --write
 ```
 
 ### board agents

@@ -199,7 +199,7 @@ test('the bash script completes commands, task ids, statuses, priorities and sch
   assert.deepEqual(bashOffers(['dirs', 'unset'], 'd'), ['default']);
   assert.deepEqual(bashOffers(['dirs', 'add'], ''), [], 'only set and unset take a setting');
   assert.deepEqual(bashOffers(['dirs', 'set', 'label'], ''), [], 'the value is free text');
-  assert.deepEqual(bashOffers(['config'], ''), ['show', 'get', 'set', 'unset', 'edit', 'path']);
+  assert.deepEqual(bashOffers(['config'], ''), ['show', 'get', 'set', 'unset', 'edit', 'path', 'schema', 'describe']);
   assert.ok(bashOffers(['config', 'set'], 'pause').includes('pauseAfterMinutes'));
   assert.deepEqual(bashOffers(['config', 'edit'], ''), [], 'only get, set and unset take a key');
   assert.deepEqual(bashOffers(['schedules', 'rm'], ''), ['Sc1aBcDe']);

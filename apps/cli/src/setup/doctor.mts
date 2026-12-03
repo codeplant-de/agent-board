@@ -22,10 +22,12 @@ import {
 import { catalogAgents, replacedFiles } from '../config/board-agents.mts';
 import { DEFAULT_INTAKE_TIMEOUT_MS } from '../config/config.mts';
 import type { Config, IntakeScript } from '../config/config.mts';
+import { SCHEMA_FILE, SCHEMA_REF, isCurrentSchemaText } from '../config/schema.mts';
 import { plainLine } from '../output/terminal.mts';
 import {
   API_VERSION,
   decodeDataKey,
+  isRecord,
   machineCatalogIndex,
   machineDirsIndex,
   SERVER_FEATURE_LABELS,
@@ -623,6 +625,23 @@ function checkAgents(config: Config, deps: DoctorDeps): CheckResult[] {
   return results;
 }
 
+// The schema file that config.json names goes stale when an update changes the settings; editors then complete from old ones.
+function checkSchemaFile(raw: unknown, { configDir, readText }: DoctorDeps): CheckResult[] {
+  if (!isRecord(raw) || raw['$schema'] !== SCHEMA_REF) return [];
+  const text = readText(join(configDir, SCHEMA_FILE));
+  if (text !== undefined && isCurrentSchemaText(text)) return [];
+  return [
+    problem(
+      'config.json',
+      'warn',
+      text === undefined
+        ? `${SCHEMA_FILE} is missing beside config.json, which names it in $schema`
+        : `${SCHEMA_FILE} differs from the schema of this CLI, so an editor may complete or flag the wrong keys`,
+      'run "board config schema --write"',
+    ),
+  ];
+}
+
 const checkConfig: Check = (deps) => {
   const { configDir, readText } = deps;
   const path = join(configDir, 'config.json');
@@ -657,6 +676,7 @@ const checkConfig: Check = (deps) => {
                   : 'fix or remove the key: the CLI does not read it, so its setting keeps the default',
             ),
       ),
+      ...checkSchemaFile(raw, deps),
     ];
   } catch (error) {
     const message = error instanceof SyntaxError ? 'is not valid JSON' : errorText(error);
