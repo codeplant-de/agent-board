@@ -120,6 +120,36 @@ describe('concurrency groups', () => {
     },
   );
 
+  it('holds the group while a member waits in Todo to resume, and that member can still claim itself', async () => {
+    const first = await running();
+    await ctx.laptop('ask', { id: first, body: { questions: [question] } });
+    const questionId = (await ctx.ui.tasks.get({ id: first })).thread.find((note) => note.kind === 'question')!.id;
+    const other = await add(PR);
+    await ctx.ui.tasks.answer({ id: first, questionNoteId: questionId, answers: [{ selected: ['Yes'] }] });
+    expect(await row(first)).toMatchObject({ status: 'todo', next: 'resume' });
+    expect(await get(other)).toMatchObject({ held: true, heldBy: first });
+    expect(await get(first)).not.toHaveProperty('held');
+    expect((await claim(other, 'desktop')).status).toBe(409);
+    expect((await claim(first)).status).toBe(200);
+  });
+
+  it('holds the group for a paused task, and two tasks waiting to resume do not hold each other', async () => {
+    const a = await running();
+    const b = await running('pr:other');
+    await admin
+      .update(tasks)
+      .set({ groupIndex: await sealed.groupIndex(PR) })
+      .where(eq(tasks.id, b));
+    await ctx.laptop('pause', { id: a, body: 'Pausing.' });
+    await ctx.laptop('pause', { id: b, body: 'Pausing.' });
+    const fresh = await add(PR);
+    expect(await get(fresh)).toMatchObject({ held: true });
+    expect(await get(a)).not.toHaveProperty('held');
+    expect(await get(b)).not.toHaveProperty('held');
+    expect((await claim(a)).status).toBe(200);
+    expect((await claim(b)).status).toBe(409);
+  });
+
   it('is not held by a member in Todo', async () => {
     await add(PR);
     const second = await add(PR);

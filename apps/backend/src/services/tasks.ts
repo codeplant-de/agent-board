@@ -518,7 +518,7 @@ export async function attachSession(db: DbOrTx, id: string, machine: string): Pr
  * Todo to running for `machine`; the lock lets two machines claim at once and only one win.
  * A resume is pinned to the machine that holds its session, a task with its own directory to the machine it was placed on,
  * a proposal (a task that still names an agent as its creator) is not for a worker to start, a delayed task is not due
- * before its start time, a member of a concurrency group waits while another member is Running, Waiting or asks a question, and a
+ * before its start time, a member of a concurrency group waits while another member is Running, Waiting, asks a question or waits in Todo to resume, and a
  * card of a schedule with a limit waits while other cards of it use all the slots.
  * Undefined when the claim is lost.
  */
