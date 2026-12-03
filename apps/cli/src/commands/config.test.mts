@@ -17,6 +17,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { BackendError } from '../backend/backend.mts';
 import { UsageError } from '../cli.mts';
+import { configSchema, configSchemaText } from '../config/schema.mts';
 import type { LinkingContext } from '../cli.mts';
 import { runBoard } from './program.mts';
 import type { ProgramOptions } from './program-shared.mts';
@@ -542,7 +543,7 @@ test('edit opens a copy in $VISUAL, then $EDITOR, and replaces the file with the
   assert.deepEqual(fake.calls[0]?.slice(0, 4), ['/bin/sh', '-c', 'code -w "$@"', 'editor']);
   assert.equal(fake.calls[0]?.length, 5);
   const copy = fake.calls[0]?.[4] ?? '';
-  assert.equal(copy.startsWith(`${fx.configFile}.edit-`), true);
+  assert.equal(copy.startsWith(`${fx.configFile}.edit-`) && copy.endsWith('.json'), true);
   assert.equal(seen[0]?.includes('"machine": "here"'), true, 'the copy starts as the file');
   assert.equal(fx.json()['maxRunHours'], 2);
   assert.equal(fx.text().startsWith('{"machine"'), true, 'the text is kept as the user wrote it');
@@ -663,4 +664,150 @@ test('edit repairs a file that is not valid JSON, and refuses to overwrite a cha
   );
   assert.equal(fx.json()['machine'], 'other');
   assert.equal(readdirSync(join(fx.root, 'config')).length, 2, 'the copy with the edits is kept');
+});
+
+const schemaFile = (fx: Fixture): string => join(fx.root, 'config', 'config.schema.json');
+
+test('schema prints the JSON Schema and writes nothing', async (context) => {
+  const fx = fixture(context);
+  const run = runner(fx);
+  await run.go(['config', 'schema']);
+  assert.deepEqual(JSON.parse(run.out.join('\n')), configSchema());
+  assert.deepEqual(run.printed, []);
+  assert.deepEqual(readdirSync(join(fx.root, 'config')), ['config.json']);
+});
+
+test('schema works without a config.json', async (context) => {
+  const fx = fixture(context, null);
+  const run = runner(fx);
+  await run.go(['config', 'schema']);
+  await run.go(['config', 'describe', 'machine']);
+  assert.equal(JSON.parse(run.out.join('\n'))['$schema'], 'https://json-schema.org/draft/2020-12/schema');
+});
+
+test('schema --write saves the file beside config.json and names it first in config.json, keeping its mode', async (context) => {
+  const fx = fixture(context);
+  const run = runner(fx);
+  await run.go(['config', 'schema', '--write']);
+  assert.equal(readFileSync(schemaFile(fx), 'utf8'), configSchemaText());
+  assert.equal(statSync(schemaFile(fx)).mode & 0o777, 0o644);
+  const after = fx.json();
+  assert.deepEqual(Object.keys(after), ['$schema', ...Object.keys(BASE)]);
+  assert.equal(after['$schema'], './config.schema.json');
+  assert.equal(statSync(fx.configFile).mode & 0o777, 0o640);
+  assert.deepEqual(run.printed, [
+    `wrote ${schemaFile(fx)}`,
+    `added "$schema": "./config.schema.json" to ${fx.configFile}`,
+  ]);
+  const text = fx.text();
+  const again = runner(fx);
+  await again.go(['config', 'schema', '--write']);
+  assert.deepEqual(again.printed, [`${schemaFile(fx)} is up to date`]);
+  assert.equal(fx.text(), text);
+  await again.go(['config', 'show']);
+  assert.ok(!again.printed.some((line) => line.startsWith('warning')), 'the $schema key is not an unknown key');
+});
+
+test('schema --write replaces an older schema file and leaves another $schema alone', async (context) => {
+  const fx = fixture(context, { $schema: 'https://example.com/mine.json', machine: 'here' });
+  writeFileSync(schemaFile(fx), '{"old": true}\n', { mode: 0o600 });
+  const run = runner(fx);
+  await run.go(['config', 'schema', '--write']);
+  assert.equal(readFileSync(schemaFile(fx), 'utf8'), configSchemaText());
+  assert.equal(statSync(schemaFile(fx)).mode & 0o777, 0o600);
+  assert.equal(fx.json()['$schema'], 'https://example.com/mine.json');
+  assert.ok(said(run).includes('left as it is'));
+});
+
+test('schema --write without a config.json writes the schema and says why there is no key to add', async (context) => {
+  const fx = fixture(context, null);
+  const run = runner(fx);
+  await run.go(['config', 'schema', '--write']);
+  assert.equal(readFileSync(schemaFile(fx), 'utf8'), configSchemaText());
+  assert.ok(said(run).includes('board init'));
+});
+
+test('schema --write checks config.json first, honours --dry-run and is refused inside a run', async (context) => {
+  const broken = fixture(context, { ...BASE, maxRunHours: 0 });
+  await assert.rejects(runner(broken).go(['config', 'schema', '--write']), /maxRunHours/);
+  assert.deepEqual(readdirSync(join(broken.root, 'config')), ['config.json']);
+  const fx = fixture(context);
+  const before = fx.text();
+  const dry = runner(fx);
+  await dry.go(['--dry-run', 'config', 'schema', '--write']);
+  assert.deepEqual(dry.printed, [`DRY write ${schemaFile(fx)}`, `DRY add "$schema" to ${fx.configFile}`]);
+  assert.equal(fx.text(), before);
+  assert.deepEqual(readdirSync(join(fx.root, 'config')), ['config.json']);
+  const inRun = { env: { AGENT_BOARD_TASK: 'Zt0Test1', AGENT_BOARD_CONFIG_DIR: join(fx.root, 'config') } };
+  await assert.rejects(runner(fx).go(['config', 'schema', '--write'], inRun), /not available inside a board run/);
+  await runner(fx).go(['config', 'schema'], inRun);
+  await assert.rejects(runner(fx).go(['config', 'get', 'machine', '--write']), /--write belongs to schema/);
+  await assert.rejects(runner(fx).go(['config', 'schema', 'extra']), /takes nothing more/);
+});
+
+test('describe prints the description, type, default, limits and docs link of one key', async (context) => {
+  const run = runner(fixture(context));
+  await run.go(['config', 'describe', 'maxRunHours']);
+  assert.deepEqual(run.printed, [
+    'maxRunHours',
+    '  A run is stopped after this long, however busy.',
+    '  type     integer',
+    '  default  6',
+    '  limits   at least 1',
+    '  docs     docs/setup.md#config',
+  ]);
+  const nested = runner(fixture(context));
+  await nested.go(['config', 'describe', 'usageLimits.priority']);
+  await nested.go(['config', 'describe', 'lanes.reviews.slots']);
+  await nested.go(['config', 'describe', 'dirs.~/work/app.js.ciIgnore']);
+  await nested.go(['config', 'describe', 'agents.<name>.tools']);
+  const lines = nested.printed;
+  assert.ok(lines.includes('  limits   one of urgent, high, normal'));
+  assert.ok(lines.includes('  docs     docs/workers.md#usage-limits'));
+  assert.ok(lines.includes('lanes.<name>.slots'));
+  assert.ok(lines.includes('dirs.<path>.ciIgnore'));
+  assert.ok(lines.includes('  limits   1 to 20 items; each at most 100 characters'));
+  assert.ok(lines.includes('  docs     docs/setup.md#ciignore'));
+  assert.ok(lines.includes('  type     array (required)'));
+  assert.ok(lines.includes('  default  none'));
+});
+
+test('describe without a key lists every key, and --json prints the same as data', async (context) => {
+  const run = runner(fixture(context));
+  await run.go(['config', 'describe']);
+  assert.ok(run.printed.some((line) => /^maxRunHours {2,}A run is stopped after this long/.test(line)));
+  assert.ok(run.printed.some((line) => /^dirs\.<path>\.ciIgnore {2,}Check names/.test(line)));
+  const all = runner(fixture(context));
+  await all.go(['config', 'describe', '--json']);
+  const list = JSON.parse(all.out.join('\n')) as { key: string; type: string; docs: string }[];
+  assert.ok(list.some((entry) => entry.key === 'lanes.<name>.slots' && entry.type === 'integer'));
+  assert.ok(list.every((entry) => entry.docs.startsWith('docs/')));
+  const one = runner(fixture(context));
+  await one.go(['config', 'describe', 'autoUpdate', '--json']);
+  assert.deepEqual(JSON.parse(one.out.join('\n')), {
+    key: 'autoUpdate',
+    type: 'string',
+    enum: ['incompatible', 'always', 'never'],
+    default: 'incompatible',
+    description: 'What the dispatcher does when this CLI is behind the board.',
+    docs: 'docs/setup.md#autoupdate',
+  });
+});
+
+test('describe names the nearest key for one it does not know', async (context) => {
+  const run = runner(fixture(context));
+  const failing = (key: string): Promise<void> => run.go(['config', 'describe', key]);
+  await assert.rejects(
+    failing('maxRunHour'),
+    /"maxRunHour" is not a key of config\.json; did you mean "maxRunHours"\?/,
+  );
+  await assert.rejects(failing('usageLimits.priorty'), /did you mean "usageLimits\.priority"\?/);
+  await assert.rejects(failing('lanes.reviews.slotz'), /did you mean "lanes\.reviews\.slots"\?/);
+  await assert.rejects(failing('lane.reviews.slots'), /did you mean "lanes\.reviews\.slots"\?/);
+  await assert.rejects(
+    failing('zzzzzzzz'),
+    (error: Error) => error instanceof UsageError && !error.message.includes('did you mean'),
+  );
+  await assert.rejects(failing('intake'), UsageError);
+  await assert.rejects(run.go(['config', 'describe', 'a', 'b']), /takes nothing more/);
 });

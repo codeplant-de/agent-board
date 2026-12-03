@@ -17,3 +17,5 @@ export * from './archive.mts';
 export * from './sharedAgents.mts';
 export * from './linkRules.mts';
 export * from './agentGrants.mts';
+export * from './machine-settings.mts';
+export * from './machine-settings-schema.mts';

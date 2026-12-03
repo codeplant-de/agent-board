@@ -436,8 +436,15 @@ One directory holds `default`, and one per lane and per repo. `set` refuses a se
 | `board config set <key> <value>`    | Sets one key.                                                    |
 | `board config unset <key>`          | Brings a default back.                                           |
 | `board config edit`                 | Opens a copy in your editor.                                     |
+| `board config describe [key]`       | Explains a key, or lists every key.                              |
+| `board config schema`               | Prints the JSON Schema of `config.json`.                         |
+| `board config schema --write`       | Saves the schema beside `config.json` for your editor.           |
 
 **Viewing.** `show` marks a default with `(default)`. It also prints the lanes, repos and agents (a broken agent with its error), the size of the `dirs` list and the warnings of the file. `get` prints a string bare and anything else as JSON. For a setting the file leaves out it prints the default. A key can contain a slash, as in `repos.acme/app.js`.
+
+**Looking up a key.** `describe <key>` prints what the key means, its type, its default, its limits and the docs section that explains it. Name a lane, agent or directory by its own name, or as `<name>` or `<path>` in quotes so the shell leaves the brackets alone: `describe lanes.reviews.slots`, `describe usageLimits.priority`, `describe 'dirs.<path>.ciIgnore'` and `describe agents.reviewer.tools` all work. Without a key it lists every key with its description, and `--json` prints the same as data. A key it does not know is an error that names the nearest one. The descriptions are the ones [Config](setup.md#config) shows.
+
+**Editor completion.** `schema` prints a JSON Schema (draft 2020-12) of `config.json`, generated from the same descriptions. `schema --write` saves it as `config.schema.json` beside `config.json` and adds `"$schema": "./config.schema.json"` to `config.json` when it has none, after the same check as `set`. An editor that reads JSON Schema then completes the keys and shows their descriptions. `board init` does both for a new config. After a CLI update `board doctor` warns when the file is older than the CLI's schema, and `schema --write` refreshes it. The schema flags an unknown key only where the CLI refuses one (inside an agent, a `dirs` entry or an intake script). `schema --write` is refused inside a board run.
 
 **Changing.** `set` takes the value as JSON when it is JSON and as a string otherwise. `set` and `unset` check the whole resulting file before writing. They write nothing and refuse when:
 

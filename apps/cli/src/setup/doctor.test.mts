@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { encodeDataKey, machineCatalogIndex, machineDirsIndex } from '@agent-board/shared';
 import { DATA_KEY, fakeCatalogStore, KEYS, OWNER, SERVER_API, SERVER_HAS } from '../__tests__/helpers/fakes.mts';
 import { BackendError } from '../backend/backend.mts';
+import { configSchema, configSchemaText } from '../config/schema.mts';
 import { formatResult, hasFailure, runChecks } from './doctor.mts';
 import type { CheckResult, DoctorDeps } from './doctor.mts';
 import type { RunStatus } from '../intake/files.mts';
@@ -1239,4 +1240,28 @@ test('a batch run counts as never ended only after its timeout, the kill grace a
     ).find((result) => result.name === 'intake slow last run');
   assert.equal((await check('2026-11-17T10:30:00.000Z'))?.level, 'ok', '90 minutes into a 2 hour timeout');
   assert.equal((await check('2026-11-17T09:00:00.000Z'))?.level, 'warn', '3 hours in');
+});
+
+test('a $schema that names a schema file older than this CLI is a warning that says how to refresh it', async () => {
+  const named = '{"machine": "box", "$schema": "./config.schema.json"}';
+  const withFile = (schemaText: string | undefined) =>
+    machine({
+      ...GOOD,
+      [`${CONFIG_DIR}/config.json`]: { text: named },
+      ...(schemaText === undefined ? {} : { [`${CONFIG_DIR}/config.schema.json`]: { text: schemaText } }),
+    });
+  const warned = async (schemaText: string | undefined) =>
+    (await runChecks(withFile(schemaText))).filter(
+      (result) => result.name === 'config.json' && result.level === 'warn',
+    );
+  assert.deepEqual(await warned(configSchemaText()), []);
+  assert.deepEqual(await warned(JSON.stringify(configSchema())), [], 'formatting does not count');
+  const [stale] = await warned('{"title": "old"}');
+  assert.match(stale?.message ?? '', /config\.schema\.json differs from the schema of this CLI/);
+  assert.equal(stale?.hint, 'run "board config schema --write"');
+  const [missing] = await warned(undefined);
+  assert.match(missing?.message ?? '', /config\.schema\.json is missing/);
+  const unnamed = await runChecks(machine({ ...GOOD, [`${CONFIG_DIR}/config.schema.json`]: { text: '{}' } }));
+  assert.equal(unnamed.filter((result) => result.level === 'warn' && result.name === 'config.json').length, 0);
+  assert.equal(hasFailure(await runChecks(withFile('{}'))), false);
 });

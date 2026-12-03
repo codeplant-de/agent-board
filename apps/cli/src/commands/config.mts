@@ -1,12 +1,13 @@
-import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
-import { isRecord } from '@agent-board/shared';
-import type { Backend } from '@agent-board/shared';
+import { MACHINE_SETTINGS, childKeys, isNamedEntry, isRecord, limitsOf, settingOfKey } from '@agent-board/shared';
+import type { Backend, MachineSetting } from '@agent-board/shared';
 import { UsageError } from '../cli.mts';
-import { ConfigError, DEFAULT_LANES, configWarnings, parseConfig } from '../config/config.mts';
+import { ConfigError, DEFAULT_LANES, TOP_KEYS, configWarnings, nearestKey, parseConfig } from '../config/config.mts';
 import type { Config } from '../config/config.mts';
 import { configTarget, readConfigFile, readConfigText, writeConfigFile } from '../config/config-file.mts';
 import { UNCOVERED_HINT, isAllowedDir, isDirectory, routedDirs } from '../config/dirs.mts';
+import { SCHEMA_REF, configSchema, configSchemaText, schemaFileOf } from '../config/schema.mts';
 import { plainLine } from '../output/terminal.mts';
 import { errorText } from '../output/text.mts';
 import { reportDirsSync } from './dirs.mts';
@@ -374,7 +375,7 @@ export async function configEdit(deps: ConfigDeps): Promise<void> {
   const target = configTarget(deps.configFile);
   const { text, mode } = readConfigText(target);
   const before = readableBefore(deps.configFile);
-  const copy = `${target}.edit-${process.pid}`;
+  const copy = `${target}.edit-${process.pid}.json`;
   rmSync(copy, { force: true });
   writeFileSync(copy, text, { mode: 0o600, flag: 'wx' });
   chmodSync(copy, 0o600);
@@ -414,5 +415,118 @@ export async function configEdit(deps: ConfigDeps): Promise<void> {
     await afterChange(deps, before, after);
   } finally {
     if (!keep) rmSync(copy, { force: true });
+  }
+}
+
+/**
+ * Prints the JSON Schema of config.json. With `write` it also saves it as config.schema.json beside config.json and names it
+ * in config.json's `$schema`, which is what an editor reads to complete the keys.
+ */
+export function configSchemaCommand(deps: ConfigDeps, flags: { write?: boolean } = {}): void {
+  if (flags.write !== true) {
+    deps.printJson(configSchema());
+    return;
+  }
+  const file = schemaFileOf(deps.configFile);
+  // config.json is checked before either file is touched, so a config that does not load changes nothing.
+  let named: { next: Record<string, unknown>; mode: number } | undefined;
+  if (existsSync(deps.configFile)) {
+    const { raw, mode } = readConfigFile(deps.configFile);
+    const before = parseConfig(raw);
+    const current = raw['$schema'];
+    if (current === undefined) {
+      const next = { $schema: SCHEMA_REF, ...raw };
+      const problem = refusal(before, raw, next);
+      if (problem !== undefined) refuse(`$schema cannot be added: ${problem}`);
+      named = { next, mode };
+    } else if (current !== SCHEMA_REF)
+      deps.print(
+        `the $schema of ${plainLine(deps.configFile)} is ${compact(current)}, not ${SCHEMA_REF}: left as it is`,
+      );
+  }
+  const existing = statSync(file, { throwIfNoEntry: false });
+  const upToDate = existing !== undefined && readFileSync(file, 'utf8') === configSchemaText();
+  if (deps.dryRun) {
+    if (!upToDate) deps.print(`DRY write ${plainLine(file)}`);
+    if (named !== undefined) deps.print(`DRY add "$schema" to ${plainLine(deps.configFile)}`);
+    return;
+  }
+  if (upToDate) deps.print(`${plainLine(file)} is up to date`);
+  else {
+    writeConfigFile(file, configSchema(), (existing?.mode ?? 0o644) & 0o777);
+    deps.print(`wrote ${plainLine(file)}`);
+  }
+  if (named !== undefined) {
+    writeConfigFile(deps.configFile, named.next, named.mode);
+    deps.print(`added "$schema": "${SCHEMA_REF}" to ${plainLine(deps.configFile)}`);
+  }
+  if (!existsSync(deps.configFile))
+    deps.print(`there is no ${plainLine(deps.configFile)} to name it in; "board init" writes one with the schema`);
+}
+
+const docsLink = (setting: MachineSetting): string => `docs/${setting.docs?.href ?? 'setup.md#config'}`;
+
+// The setting a typed key stands for. A lane or agent named `x.slotz` would read as one name with a dot, so a last part that
+// is a near miss of one of its settings is taken for a typo first.
+function describedSetting(key: string): MachineSetting | undefined {
+  const setting = settingOfKey(key);
+  if (setting === undefined || !isNamedEntry(setting.path)) return setting;
+  const dot = key.lastIndexOf('.');
+  const parent = dot < 0 ? undefined : settingOfKey(key.slice(0, dot));
+  if (parent === undefined || nearestKey(key.slice(dot + 1), childKeys(parent.path)) === undefined) return setting;
+  return undefined;
+}
+
+// What a mistyped key most likely meant: a top-level key, or a setting under a key that exists.
+function nearestSetting(key: string): string | undefined {
+  const first = key.split('.')[0] ?? key;
+  if (!TOP_KEYS.includes(first)) {
+    const near = nearestKey(first, TOP_KEYS);
+    return near === undefined ? undefined : `${near}${key.slice(first.length)}`;
+  }
+  const dot = key.lastIndexOf('.');
+  const parent = dot < 0 ? undefined : settingOfKey(key.slice(0, dot));
+  const near = parent === undefined ? undefined : nearestKey(key.slice(dot + 1), childKeys(parent.path));
+  return near === undefined ? undefined : `${key.slice(0, dot)}.${near}`;
+}
+
+function describedFields(setting: MachineSetting): Record<string, unknown> {
+  const { path, docs: _docs, ...rest } = setting;
+  return { key: path, ...rest, docs: docsLink(setting) };
+}
+
+function describeLines(setting: MachineSetting): string[] {
+  const limits = limitsOf(setting);
+  const fallback = setting.default === undefined ? 'none' : compact(setting.default);
+  return [
+    setting.path,
+    `  ${setting.description}`,
+    `  type     ${setting.type}${setting.required === true ? ' (required)' : ''}`,
+    `  default  ${setting.defaultText ?? fallback}`,
+    ...(limits.length === 0 ? [] : [`  limits   ${limits.join('; ')}`]),
+    `  docs     ${docsLink(setting)}`,
+  ];
+}
+
+/** Prints what one key of config.json means (its type, default, limits and docs link), or every key. */
+export function configDescribe(
+  deps: Pick<ConfigDeps, 'print' | 'printJson'>,
+  key: string | undefined,
+  flags: { json?: boolean } = {},
+): void {
+  const all = MACHINE_SETTINGS.filter((setting) => setting.path !== '');
+  const found = key === undefined ? undefined : describedSetting(key);
+  if (key !== undefined && found === undefined) {
+    const near = nearestSetting(key);
+    throw new UsageError(
+      `"${shown(key)}" is not a key of config.json${near === undefined ? '' : `; did you mean "${shown(near)}"?`} ("board config describe" lists them)`,
+    );
+  }
+  if (flags.json) deps.printJson(found === undefined ? all.map(describedFields) : describedFields(found));
+  else if (found !== undefined) for (const line of describeLines(found)) deps.print(line);
+  else {
+    const width = Math.max(...all.map((setting) => setting.path.length));
+    for (const setting of all) deps.print(`${setting.path.padEnd(width)}  ${setting.description}`);
+    deps.print('"board config describe <key>" shows the type, default, limits and the docs link of one');
   }
 }

@@ -3,6 +3,7 @@ import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
   AGENT_NAME_RULE,
+  AUTO_UPDATES,
   DIR_LABEL_RULE,
   isAgentName,
   isModelName,
@@ -11,19 +12,30 @@ import {
   isSafeDirLabel,
   isSafeMachineName,
   MACHINE_NAME_RULE,
-  PRIORITIES,
   isSafeWorkdir,
   isStringList,
+  MACHINE_DEFAULTS,
+  MAX_DIRS,
+  MAX_INTAKE_ARG_CHARS,
+  MAX_INTAKE_ARGS,
+  MAX_INTAKE_SCRIPTS,
+  MAX_TITLE_PROMPT_CHARS,
+  MAX_USAGE_PERCENT,
+  MIN_USAGE_PERCENT,
+  TOP_LEVEL_KEYS,
+  USAGE_HOLD_PRIORITIES,
+  childKeys,
   parseDuration,
   ContractError,
 } from '@agent-board/shared';
-import type { Priority } from '@agent-board/shared';
+import type { AutoUpdate, Priority } from '@agent-board/shared';
 
 import { MAX_IGNORE_CHARS, MAX_IGNORE_PATTERNS, parseIgnorePatterns } from '../watch/shapes.mts';
 import { ConfigError } from './config-error.mts';
 import { parseAgentDocument } from './agent-document.mts';
 
-export { ConfigError };
+export { AUTO_UPDATES, ConfigError, MAX_DIRS, MAX_TITLE_PROMPT_CHARS };
+export type { AutoUpdate };
 
 // A task that runs as this agent (Claude Code's `--agents` and `--agent`), unattended: only its tools, and only what its
 // lists allow. Everything in it is checked when the config loads, since a typo in a deny list must not fail open.
@@ -65,10 +77,6 @@ export interface Lane {
   cwd?: string;
 }
 
-// What a machine does when its CLI is behind the board: "incompatible" updates when the board refuses this CLI,
-// "always" also when a newer release exists and no worker runs, "never" leaves it to the user.
-export const AUTO_UPDATES = ['incompatible', 'always', 'never'] as const;
-export type AutoUpdate = (typeof AUTO_UPDATES)[number];
 const isAutoUpdate = (value: unknown): value is AutoUpdate => AUTO_UPDATES.some((mode) => mode === value);
 
 // A directory workers may run in, as listed in config.json under `dirs`, with its optional settings.
@@ -90,17 +98,13 @@ export interface DirEntry {
 export const DIR_SETTINGS = ['label', 'repo', 'default', 'lane', 'ciIgnore'] as const;
 export type DirSetting = (typeof DIR_SETTINGS)[number];
 
-export const MAX_DIRS = 200;
-
 export const INTAKE_NAME_RULE =
   'lowercase letters, digits and hyphens, 1 to 40 characters, starting with a letter or digit';
 export const isIntakeName = (name: string): boolean => /^[a-z0-9][a-z0-9-]{0,39}$/.test(name);
 export const INTAKE_MODES = ['batch', 'stream'] as const;
 export type IntakeMode = (typeof INTAKE_MODES)[number];
 export const INTAKE_SETTINGS = ['command', 'mode', 'every', 'timeout', 'dir', 'close'] as const;
-export const MAX_INTAKE_SCRIPTS = 50;
-const MAX_INTAKE_ARGS = 100;
-const MAX_INTAKE_ARG_CHARS = 4096;
+export { MAX_INTAKE_SCRIPTS };
 export const DEFAULT_INTAKE_TIMEOUT_MS = 5 * 60_000;
 
 // A script that prints one JSON line per item to schedule (see intake/lines.mts); `board internal intake-scripts` runs it.
@@ -129,8 +133,6 @@ export interface UsageLimits {
 }
 
 export const USAGE_LIMIT_KEYS = ['fiveHour', 'sevenDay', 'priority'] as const;
-// `low` is the lowest priority, so holding everything below it would hold nothing.
-const HOLD_PRIORITIES: readonly Priority[] = PRIORITIES.filter((priority) => priority !== 'low');
 
 export interface Config {
   // This machine's name on the board: it claims tasks under it, and a resume runs only on the machine that ran the session.
@@ -385,17 +387,19 @@ function parseUsageLimits(raw: unknown): UsageLimits | undefined {
   const percent = (key: 'fiveHour' | 'sevenDay'): number | undefined => {
     const value = raw[key];
     if (value === undefined) return undefined;
-    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 100)
-      throw new ConfigError(`config: usageLimits.${key} must be a whole percent from 1 to 100`);
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < MIN_USAGE_PERCENT || value > MAX_USAGE_PERCENT)
+      throw new ConfigError(
+        `config: usageLimits.${key} must be a whole percent from ${MIN_USAGE_PERCENT} to ${MAX_USAGE_PERCENT}`,
+      );
     return value;
   };
-  const priority = raw['priority'] ?? 'urgent';
+  const priority = raw['priority'] ?? MACHINE_DEFAULTS.usagePriority;
   if (priority === 'low')
     throw new ConfigError(
       'config: usageLimits.priority must not be low: low is the lowest priority, so nothing would be held. Use urgent, high or normal',
     );
-  if (typeof priority !== 'string' || !isPriority(priority) || !HOLD_PRIORITIES.includes(priority))
-    throw new ConfigError(`config: usageLimits.priority must be one of ${HOLD_PRIORITIES.join(', ')}`);
+  if (typeof priority !== 'string' || !isPriority(priority) || !USAGE_HOLD_PRIORITIES.includes(priority))
+    throw new ConfigError(`config: usageLimits.priority must be one of ${USAGE_HOLD_PRIORITIES.join(', ')}`);
   const fiveHour = percent('fiveHour');
   const sevenDay = percent('sevenDay');
   return {
@@ -405,7 +409,7 @@ function parseUsageLimits(raw: unknown): UsageLimits | undefined {
   };
 }
 
-export const DEFAULT_LANES: Lane[] = [{ name: 'general', slots: 3, default: true }];
+export const DEFAULT_LANES: Lane[] = [{ ...MACHINE_DEFAULTS.defaultLane }];
 
 /** The lane of `lanes` that owns tasks naming no lane; a config has exactly one. */
 export function defaultLane(lanes: readonly Lane[]): Lane {
@@ -448,7 +452,7 @@ function parseLanes(raw: unknown): Lane[] {
       throw new ConfigError(`config: ${where}cwd must be an absolute path (or ~/...)`);
     return {
       name,
-      slots: positiveInt(entry, 'slots', where, 1),
+      slots: positiveInt(entry, 'slots', where, MACHINE_DEFAULTS.laneSlots),
       default: name === defaultName,
       ...(cwd === undefined ? {} : { cwd: expandHome(cwd) }),
     };
@@ -741,9 +745,6 @@ export function withBoardAgents(config: Config, configFile: string): Config {
   };
 }
 
-/** The most characters the instructions for a title have: they travel in the prompt of a short, cheap call. */
-export const MAX_TITLE_PROMPT_CHARS = 2000;
-
 function parseTitlePrompt(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'string' || value.trim() === '' || value.length > MAX_TITLE_PROMPT_CHARS)
@@ -762,7 +763,7 @@ export function parseConfig(raw: unknown): Config {
     repos[repo] = expandHome(dir);
   }
 
-  const defaultCwd = raw['defaultCwd'] ?? '~';
+  const defaultCwd = raw['defaultCwd'] ?? MACHINE_DEFAULTS.defaultCwd;
   if (typeof defaultCwd !== 'string' || !expandHome(defaultCwd).startsWith('/'))
     throw new ConfigError('config: defaultCwd must be an absolute path (or ~/...)');
   const machine = raw['machine'] ?? hostname().split('.')[0] ?? '';
@@ -771,7 +772,7 @@ export function parseConfig(raw: unknown): Config {
       `config: machine must be a name of ${MACHINE_NAME_RULE} (defaults to the host name), not "${String(machine).slice(0, 40)}" (${String(machine).length} characters)`,
     );
   }
-  const autoUpdate = 'autoUpdate' in raw ? raw['autoUpdate'] : 'incompatible';
+  const autoUpdate = 'autoUpdate' in raw ? raw['autoUpdate'] : MACHINE_DEFAULTS.autoUpdate;
   if (!isAutoUpdate(autoUpdate)) throw new ConfigError(`config: autoUpdate must be one of ${AUTO_UPDATES.join(', ')}`);
   const lanes = parseLanes(raw['lanes']);
   const dirs = parseDirs(
@@ -791,9 +792,9 @@ export function parseConfig(raw: unknown): Config {
       return dir === undefined ? lane : { ...lane, cwd: dir.path };
     }),
     defaultCwd: defaultDir?.path ?? expandHome(defaultCwd),
-    pauseAfterMinutes: positiveInt(raw, 'pauseAfterMinutes', '', 5),
-    inactivityMinutes: positiveInt(raw, 'inactivityMinutes', '', 15),
-    maxRunHours: positiveInt(raw, 'maxRunHours', '', 6),
+    pauseAfterMinutes: positiveInt(raw, 'pauseAfterMinutes', '', MACHINE_DEFAULTS.pauseAfterMinutes),
+    inactivityMinutes: positiveInt(raw, 'inactivityMinutes', '', MACHINE_DEFAULTS.inactivityMinutes),
+    maxRunHours: positiveInt(raw, 'maxRunHours', '', MACHINE_DEFAULTS.maxRunHours),
     autoUpdate,
     ...parseAgents(raw['agents']),
     repos,
@@ -804,23 +805,11 @@ export function parseConfig(raw: unknown): Config {
   };
 }
 
-// The keys parseConfig reads at each level. Anything else is ignored, so a misspelt key would silently keep its default.
-export const TOP_KEYS = [
-  'machine',
-  'lanes',
-  'defaultCwd',
-  'pauseAfterMinutes',
-  'inactivityMinutes',
-  'maxRunHours',
-  'autoUpdate',
-  'agents',
-  'repos',
-  'dirs',
-  'usageLimits',
-  'titlePrompt',
-  'intakeScripts',
-] as const;
-const LANE_KEYS = ['slots', 'cwd', 'default', 'skills'] as const;
+// The keys parseConfig reads at each level, from the registry of machine settings. Anything else is ignored, so a misspelt key
+// would silently keep its default.
+export const TOP_KEYS: readonly string[] = TOP_LEVEL_KEYS;
+// `skills` is a key of the earlier release that is ignored with its own warning.
+const LANE_KEYS: readonly string[] = [...childKeys('lanes.<name>'), 'skills'];
 
 function editDistance(a: string, b: string): number {
   let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
@@ -836,7 +825,7 @@ function editDistance(a: string, b: string): number {
 }
 
 // The known key a misspelt one most likely meant, if any is close.
-function nearestKey(key: string, known: readonly string[]): string | undefined {
+export function nearestKey(key: string, known: readonly string[]): string | undefined {
   const [nearest] = known
     .map((name) => ({ name, distance: editDistance(key.toLowerCase(), name.toLowerCase()) }))
     .sort((a, b) => a.distance - b.distance);
@@ -908,7 +897,7 @@ function overrideWarnings(raw: Record<string, unknown>): string[] {
 // different path under an old key is listed too.
 export function configWarnings(raw: unknown): string[] {
   if (!isRecord(raw)) return [];
-  const { intake: _removed, ...rest } = raw;
+  const { intake: _removed, $schema: _schema, ...rest } = raw;
   const warnings = unknownKeys(rest, TOP_KEYS, '');
   const lanes = raw['lanes'];
   if (isRecord(lanes))
