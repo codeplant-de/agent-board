@@ -27,12 +27,20 @@ const busyMember = (resuming: boolean) =>
     ),
   );
 
+/** Whether the task itself keeps its group busy, by the same rule as `busyMember`. */
+export const holdsGroup = (task: Pick<TaskRow, 'status' | 'closed' | 'openQuestionNoteId' | 'next'>): boolean =>
+  task.status === 'running' ||
+  (!task.closed &&
+    (task.status === 'waiting' ||
+      (task.status === 'needs-me' && task.openQuestionNoteId !== null) ||
+      (task.status === 'todo' && task.next === 'resume')));
+
 const isResuming = (task: Pick<TaskRow, 'status' | 'next'>): boolean =>
   task.status === 'todo' && task.next === 'resume';
 
 /**
  * Whether a member other than `task` keeps its group busy, so a claim of `task` must be refused. Takes a lock on the group
- * first, so two claims of members count one after the other. Call it before taking any other lock a claim needs.
+ * first, so two claims of members count one after the other. Call it after the task's row lock and before the schedule's lock.
  */
 export async function isGroupBusy(
   tx: DbOrTx,

@@ -29,7 +29,7 @@ import { and, asc, count, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle
 import type { DbOrTx } from '../db/client';
 import { notes, taskPrs, tasks, type NoteRow, type TaskPrRow, type TaskRow } from '../db/schema';
 import { AppError } from './errors';
-import { isGroupBusy, type Hold } from './groups';
+import { holdsGroup, isGroupBusy, type Hold } from './groups';
 import { requireSealed } from './sealed';
 import { DONE_ARCHIVE_DAYS, daysBefore } from './retention';
 import { completeOccurrence, isScheduleFull, occurrenceFinished } from './schedules';
@@ -467,7 +467,14 @@ export async function updateTask(
     if (patch.workdir !== undefined) set.workdir = patch.workdir;
     if (patch.next !== undefined) set.next = patch.next;
     if (patch.head !== undefined) set.head = patch.head;
-    if (patch.group !== undefined) set.groupIndex = patch.group;
+    if (patch.group !== undefined && patch.group !== current.groupIndex) {
+      if (holdsGroup(current))
+        throw new AppError(
+          'CONFLICT',
+          'The task holds its group while it is under way; change the group when it is not.',
+        );
+      set.groupIndex = patch.group;
+    }
     if (patch.notBefore instanceof Date) {
       if ((patch.status ?? current.status) !== 'todo')
         throw new AppError('CONFLICT', 'Only a task in Todo can have a start time.');

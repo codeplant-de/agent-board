@@ -630,9 +630,16 @@ async function scheduleKeyed(deps: ScheduleDeps, args: ScheduleArgs, key: string
     ...(args.group === undefined ? {} : { group: args.group }),
     ...(args.notBefore ? { notBefore: args.notBefore } : {}),
   });
-  // A task that was there under the key follows the group of the line, like its version.
+  // A task that was there under the key follows the group of the line, like its version, unless it holds its group now:
+  // moving it would free the old group mid-edit, and a later call moves it.
+  const holdsGroup =
+    found.status === 'running' ||
+    (!found.closed &&
+      (found.status === 'waiting' ||
+        (found.status === 'needs-me' && found.openQuestion) ||
+        (found.status === 'todo' && found.next === 'resume')));
   const task =
-    created || args.group === undefined || found.group === (await backend.indexGroup(args.group))
+    created || args.group === undefined || holdsGroup || found.group === (await backend.indexGroup(args.group))
       ? found
       : await backend.updateTask(found.id, { group: args.group });
   const say = (verb: string, shown: Task, reason?: ExistsReason, suffix = ''): void =>

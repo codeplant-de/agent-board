@@ -216,6 +216,19 @@ describe('concurrency groups', () => {
     expect((await claim(loose)).status).toBe(409);
   });
 
+  it('refuses a group change while the task holds its group, and allows it once it does not', async () => {
+    const first = await running();
+    const moved = await ctx.laptop('update-task', { id: first, body: { group: 'pr:other' } });
+    expect(moved.status).toBe(409);
+    expect((await row(first)).groupIndex).toBe(await sealed.groupIndex(PR));
+    expect((await ctx.laptop('update-task', { id: first, body: { group: PR } })).status).toBe(200);
+    await ctx.laptop('pause', { id: first, body: 'Pausing.' });
+    expect((await ctx.laptop('update-task', { id: first, body: { group: 'pr:other' } })).status).toBe(409);
+    await move(first, 'needs-me');
+    expect((await ctx.laptop('update-task', { id: first, body: { group: 'pr:other' } })).status).toBe(200);
+    expect((await row(first)).groupIndex).toBe(await sealed.groupIndex('pr:other'));
+  });
+
   it('refuses a group that is not a blind index', async () => {
     const { status } = await ctx.raw('add-task', {
       body: { id: 'zzzzzzzz', title: SEALED, input: SEALED, group: 'plain' },

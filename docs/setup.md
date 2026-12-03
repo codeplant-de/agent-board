@@ -218,9 +218,9 @@ The CLI alone changes. `board config schema --write` saves `config.schema.json` 
 
 ### Concurrency groups (CLI 0.36.0)
 
-A new server feature, `task.group`, and a new migration (`task.group_index`). Tasks that name the same group never run at the same time; see [Groups](usage.md#groups). Update the server first. A server without `task.group` makes `board schedule --group` and `board add --group` refuse with "the board server does not support concurrency groups yet; update the board server", and a script line with a `group` field is rejected for that line alone.
+A new server feature, `task.group`, and a new migration (`task.group_index`). Tasks that name the same group never run at the same time; see [Groups](usage.md#groups). Update the server first. A server without `task.group` makes `board schedule --group` and `board add --group` refuse with "the board server does not support concurrency groups yet; update the board server", and a script line with a `group` field fails for that line alone (counted and logged as `failed`).
 
-An older CLI keeps working. It does not know `group`, but it reads `held` and skips a held task, so its dispatcher respects the groups of tasks made by newer CLIs. It does not show why.
+An older CLI keeps working. It does not know `group`, but it reads `held` and skips a held task, so its dispatcher respects the groups of tasks made by newer CLIs. It cannot show why: it says "waits for a free slot of its schedule" even for a hold by a group.
 
 ### Titles you can rename, and agent-written titles (CLI 0.35.0)
 
