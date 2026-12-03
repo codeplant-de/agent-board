@@ -7,11 +7,12 @@ import type { TestContext } from 'node:test';
 import { ReportedFailure, UsageError } from '../cli.mts';
 import type { LinkingContext } from '../cli.mts';
 import { loadConfig } from '../config/config.mts';
-import { createIntakeFiles } from '../intake/files.mts';
+import { createIntakeFiles, scriptIdentity } from '../intake/files.mts';
 import { fakeStarter, keyedBackend } from '../__tests__/helpers/intake.mts';
 import type { FakeScript } from '../__tests__/helpers/intake.mts';
 import { linkTo, task } from '../__tests__/helpers/fakes.mts';
 import { runBoard } from './program.mts';
+import { interruptSignals } from './register-intake.mts';
 import type { ProgramOptions } from './program-shared.mts';
 
 interface Fixture {
@@ -90,6 +91,7 @@ function fixture(context: TestContext, extra: Record<string, unknown> = {}, cwd?
   };
 }
 
+const ident = (command: string[], dir = '/work/app'): string => scriptIdentity({ command, dir });
 const said = (fx: Fixture): string => fx.printed.join('\n');
 const scripts = (fx: Fixture): Record<string, Record<string, unknown>> =>
   (fx.config()['intakeScripts'] ?? {}) as Record<string, Record<string, unknown>>;
@@ -288,12 +290,12 @@ test('rm unregisters the script, deletes its keys and status, and says what that
       b: { command: ['y'], mode: 'batch', every: '10m', dir: '/work/app' },
     },
   });
-  fx.files.writeKeys('a', { k: { id: 't1', lastSeen: '2026-12-03T10:00:00.000Z' } });
-  fx.files.writeKeys('b', { k: { id: 't2', lastSeen: '2026-12-03T10:00:00.000Z' } });
+  fx.files.writeKeys('a', ident(['x']), { k: { id: 't1', lastSeen: '2026-12-03T10:00:00.000Z' } });
+  fx.files.writeKeys('b', ident(['y']), { k: { id: 't2', lastSeen: '2026-12-03T10:00:00.000Z' } });
   await fx.go(['intake', 'rm', 'a']);
   assert.deepEqual(Object.keys(scripts(fx)), ['b']);
-  assert.deepEqual(fx.files.readKeys('a'), {});
-  assert.deepEqual(Object.keys(fx.files.readKeys('b')), ['k']);
+  assert.deepEqual(fx.files.readKeys('a', ident(['x'])), {});
+  assert.deepEqual(Object.keys(fx.files.readKeys('b', ident(['y']))), ['k']);
   assert.match(said(fx), /removed a and the keys it remembered: the tasks it made are no longer closed/);
   await fx.go(['intake', 'rm', 'b']);
   assert.equal('intakeScripts' in fx.config(), false, 'the key goes with its last script');
@@ -304,11 +306,11 @@ test('rm of an unknown name lists the registered ones, and --dry-run removes not
   const fx = fixture(context, {
     intakeScripts: { a: { command: ['x'], mode: 'batch', every: '10m', dir: '/work/app' } },
   });
-  fx.files.writeKeys('a', { k: { id: 't1', lastSeen: '2026-12-03T10:00:00.000Z' } });
+  fx.files.writeKeys('a', ident(['x']), { k: { id: 't1', lastSeen: '2026-12-03T10:00:00.000Z' } });
   await assert.rejects(fx.go(['intake', 'rm', 'zzz']), /the registered ones are a/);
   await fx.go(['intake', 'rm', '--dry-run', 'a']);
   assert.deepEqual(Object.keys(scripts(fx)), ['a']);
-  assert.deepEqual(Object.keys(fx.files.readKeys('a')), ['k']);
+  assert.deepEqual(Object.keys(fx.files.readKeys('a', ident(['x']))), ['k']);
 });
 
 test('add, rm and run are refused inside a board run; list is not', async (context) => {
@@ -350,7 +352,7 @@ test('run runs the script once in the foreground, prints each result and saves t
   assert.match(said(fx), /rejected line 3: not valid JSON/);
   assert.match(said(fx), /stderr: careful/);
   assert.match(said(fx), /exit 0; 2 created, 1 rejected/);
-  assert.deepEqual(Object.keys(fx.files.readKeys('gr')).sort(), ['k1', 'k2']);
+  assert.deepEqual(Object.keys(fx.files.readKeys('gr', ident(['/opt/gr.sh'], fx.app))).sort(), ['k1', 'k2']);
   assert.equal(fx.files.readStatus('gr')?.running, false);
   assert.equal(fx.files.readStatus('gr')?.counts.created, 2);
   assert.deepEqual(fx.backend.writes, [`create t1 k1 ${fx.app}`, `create t2 k2 ${fx.app}`]);
@@ -360,7 +362,9 @@ test('a clean run succeeds, closes the tasks of keys it no longer lists, and rel
   const fx = fixture(context);
   register(fx);
   fx.backend.tasks.push(task({ id: 'old', status: 'todo' }));
-  fx.files.writeKeys('gr', { gone: { id: 'old', lastSeen: '2026-12-01T00:00:00.000Z' } });
+  fx.files.writeKeys('gr', ident(['/opt/gr.sh'], fx.app), {
+    gone: { id: 'old', lastSeen: '2026-12-01T00:00:00.000Z' },
+  });
   const done = fx.go(['intake', 'run', 'gr']);
   await new Promise((resolve) => setImmediate(resolve));
   fx.started[0]?.out(line('k1'));
@@ -381,7 +385,9 @@ test('a clean run succeeds, closes the tasks of keys it no longer lists, and rel
 test('a script that exits non-zero fails the command, and closes nothing', async (context) => {
   const fx = fixture(context);
   register(fx);
-  fx.files.writeKeys('gr', { gone: { id: 'old', lastSeen: '2026-12-01T00:00:00.000Z' } });
+  fx.files.writeKeys('gr', ident(['/opt/gr.sh'], fx.app), {
+    gone: { id: 'old', lastSeen: '2026-12-01T00:00:00.000Z' },
+  });
   const done = fx.go(['intake', 'run', 'gr']);
   await new Promise((resolve) => setImmediate(resolve));
   fx.started[0]?.exit(2);
@@ -429,7 +435,7 @@ test('run --dry-run runs the script and checks its lines, but writes no keys, no
   fx.started[0]?.out(line('k1'));
   fx.started[0]?.exit(0);
   await done;
-  assert.deepEqual(fx.files.readKeys('gr'), {});
+  assert.deepEqual(fx.files.readKeys('gr', ident(['/opt/gr.sh'], fx.app)), {});
   assert.equal(fx.files.readStatus('gr'), undefined);
   assert.match(said(fx), /created /);
 });
@@ -497,4 +503,8 @@ test('run stops a batch script that outlasts its timeout, through the tick of th
   assert.deepEqual(kills, ['SIGTERM']);
   assert.match(said(fx), /timed out after 60 s: sent SIGTERM/);
   assert.equal(fx.files.readStatus('gr')?.timedOut, true);
+});
+
+test('closing the terminal (SIGHUP) stops a foreground run like Ctrl-C does', () => {
+  assert.deepEqual([...interruptSignals], ['SIGINT', 'SIGTERM', 'SIGHUP']);
 });

@@ -404,3 +404,32 @@ test('lines are handled one at a time, in order, and idle resolves when the queu
     [URL1, URL2, URL3].flatMap((key) => [`start ${key}`, `end ${key}`]),
   );
 });
+
+test('keys that are object property names are keys like any other', async () => {
+  const h = harness({ tasks: [todo('t9')] });
+  await h.feed(schedule('__proto__'), schedule('constructor'), JSON.stringify({ keep: 'toString' }));
+  assert.equal(h.pipeline.counts().created, 2);
+  assert.deepEqual(keysOf(h), ['__proto__', 'constructor', 'toString'].filter((key) => key !== 'toString').sort());
+  const again = harness({ known: {}, tasks: [] });
+  await again.feed(JSON.stringify({ close: 'constructor' }), JSON.stringify({ close: '__proto__' }));
+  assert.equal(again.pipeline.counts().failed, 0);
+  assert.match(again.logs[0] ?? '', /no task of this script has that key/);
+});
+
+test("keys written for another command are not this script's: nothing is closed after a replace", async () => {
+  const h = harness({ tasks: [todo('t2')] });
+  h.files.identities.set('gr', 'another command');
+  h.files.keys.set('gr', { [URL2]: { id: 't2', lastSeen: '2026-12-01T00:00:00.000Z' } });
+  const again = createPipeline({
+    name: 'gr',
+    script: { command: ['/bin/true'], mode: 'batch', everyMs: 600_000, timeoutMs: 300_000, dir: DIR, close: true },
+    config: () => ({ ...CONFIG, dirs: [{ path: DIR }] }),
+    backend: h.backend,
+    files: h.files,
+    now: () => NOW,
+    log: () => undefined,
+    isAllowed: () => true,
+  });
+  await again.finish({ exitCode: 0, timedOut: false });
+  assert.deepEqual(h.backend.writes, []);
+});

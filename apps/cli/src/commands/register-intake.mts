@@ -12,7 +12,7 @@ import type { IntakeAddFlags } from './intake.mts';
 import { examples, paragraphs, SETUP } from './help-text.mts';
 import type { ProgramShared } from './program-shared.mts';
 
-const interruptSignals = ['SIGINT', 'SIGTERM'] as const;
+export const interruptSignals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
 export function registerIntakeCommand(shared: ProgramShared): void {
   const { program, options, env, contextOf, dryRunOption, jsonOption, notInRun, writeJson } = shared;

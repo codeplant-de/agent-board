@@ -11,8 +11,8 @@ import type { Config, IntakeScript } from '../config/config.mts';
 import { isAllowedDir } from '../config/dirs.mts';
 import { plainLine } from '../output/terminal.mts';
 import { errorText } from '../output/text.mts';
-import { NO_COUNTS } from './files.mts';
-import type { IntakeFiles, KeyState, RunCounts } from './files.mts';
+import { NO_COUNTS, scriptIdentity } from './files.mts';
+import type { IntakeFiles, KeyEntry, RunCounts } from './files.mts';
 import { parseLine } from './lines.mts';
 import type { Line } from './lines.mts';
 
@@ -63,7 +63,9 @@ export function createPipeline(deps: PipelineDeps): IntakePipeline {
   const { name, script, backend, files, now, log } = deps;
   const isAllowed = deps.isAllowed ?? isAllowedDir;
   const counts: RunCounts = { ...NO_COUNTS };
-  const keys: KeyState = script.close ? files.readKeys(name) : {};
+  // A Map: a key is the script's text, and `__proto__` or `constructor` must be keys like any other.
+  const identity = scriptIdentity(script);
+  const keys = new Map<string, KeyEntry>(Object.entries(script.close ? files.readKeys(name, identity) : {}));
   // The keys this run scheduled, kept or failed to schedule: the snapshot does not close them.
   const seen = new Set<string>();
   let queue: Promise<void> = Promise.resolve();
@@ -75,7 +77,7 @@ export function createPipeline(deps: PipelineDeps): IntakePipeline {
   const persist = (): void => {
     if (!dirty || abandoned || deps.dryRun === true) return;
     dirty = false;
-    files.writeKeys(name, keys);
+    files.writeKeys(name, identity, Object.fromEntries(keys));
   };
 
   const reject = (number: number, reason: string): void => {
@@ -85,12 +87,12 @@ export function createPipeline(deps: PipelineDeps): IntakePipeline {
 
   const remember = (key: string, id: string): void => {
     if (!script.close) return;
-    keys[key] = { id, lastSeen: now().toISOString() };
+    keys.set(key, { id, lastSeen: now().toISOString() });
     dirty = true;
   };
 
   const forget = (key: string): void => {
-    delete keys[key];
+    keys.delete(key);
     dirty = true;
   };
 
@@ -129,7 +131,7 @@ export function createPipeline(deps: PipelineDeps): IntakePipeline {
       log(`close ${keyText(key)} ignored: close is off for this script`);
       return;
     }
-    const entry = keys[key];
+    const entry = keys.get(key);
     if (entry === undefined) {
       log(`close ${keyText(key)} ignored: no task of this script has that key`);
       return;
@@ -203,7 +205,7 @@ export function createPipeline(deps: PipelineDeps): IntakePipeline {
     if (line.kind === 'keep') {
       seen.add(line.key);
       counts.kept += 1;
-      const entry = keys[line.key];
+      const entry = keys.get(line.key);
       if (entry !== undefined) remember(line.key, entry.id);
       log(`kept ${keyText(line.key)}`);
       return;
@@ -237,7 +239,7 @@ export function createPipeline(deps: PipelineDeps): IntakePipeline {
           : counts.rejected > 0
             ? `${counts.rejected} line${counts.rejected === 1 ? ' was' : 's were'} rejected`
             : undefined;
-    const candidates = Object.entries(keys).filter(([key]) => !seen.has(key));
+    const candidates = [...keys].filter(([key]) => !seen.has(key));
     if (unclosable !== undefined) {
       if (candidates.length > 0) log(`nothing closed: ${unclosable}`);
       return;

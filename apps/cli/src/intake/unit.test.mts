@@ -475,3 +475,13 @@ test('runIntakeUnit scans until aborted, then stops the scripts and waits for th
   await done;
   assert.deepEqual([log[0], log.at(-1)], ['intake unit started', 'intake unit stopped']);
 });
+
+test('the lock is refreshed on every scan while a script runs, and not when none does', () => {
+  const r = rig();
+  r.scan(0);
+  assert.equal(r.files.refreshes, 0);
+  r.scan(5000);
+  r.scan(8000);
+  r.scan(11_000);
+  assert.equal(r.files.refreshes, 2);
+});

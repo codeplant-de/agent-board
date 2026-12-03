@@ -2,7 +2,7 @@
 // separate processes and agree through these files alone:
 //   <state dir>/intake/                  mode 700
 //     .heartbeat                         touched by the unit on every scan; its mtime is the heartbeat
-//     <name>.keys.json                   key -> { id, lastSeen }: the tasks the script made, to close them later
+//     <name>.keys.json                   the script's command and dir, and key -> { id, lastSeen }: the tasks it made, to close them later
 //     <name>.status.json                 what the last run (or the running one) did
 //     <name>.lock                        the pid that runs the script now, there from its start to its end
 //   <log dir>/intake/<name>.log          what the unit logged of each run, with one rotated copy <name>.log.1
@@ -26,6 +26,12 @@ import { plainLine } from '../output/terminal.mts';
 
 // The unit touches its heartbeat every few seconds; one older than this says it is not running.
 export const HEARTBEAT_FRESH_MS = 30_000;
+// The holder of a lock touches it every few seconds; one older than this is stale, whatever its pid says (a pid is reused).
+export const LOCK_STALE_MS = 60_000;
+
+/** What the keys of a script belong to: its command and directory. Keys of another command are not this script's. */
+export const scriptIdentity = (script: { command: string[]; dir: string }): string =>
+  JSON.stringify([script.command, script.dir]);
 
 export interface KeyEntry {
   // The task of the key, as the board answered the last schedule call for it.
@@ -79,8 +85,9 @@ export interface RunStatus {
 export type LockResult = { ok: true } | { ok: false; pid: number };
 
 export interface IntakeFiles {
-  readKeys: (name: string) => KeyState;
-  writeKeys: (name: string, keys: KeyState) => void;
+  // The keys stored for the script, or none when they were made by another command or directory (`identity`).
+  readKeys: (name: string, identity: string) => KeyState;
+  writeKeys: (name: string, identity: string, keys: KeyState) => void;
   readStatus: (name: string) => RunStatus | undefined;
   writeStatus: (name: string, status: RunStatus) => void;
   // Forgets the keys and the status of a script (`board intake rm`).
@@ -88,6 +95,8 @@ export interface IntakeFiles {
   // Takes the lock of a script unless a live process other than `pid` holds it.
   acquireLock: (name: string, pid: number, isAlive: (pid: number) => boolean) => LockResult;
   releaseLock: (name: string, pid: number) => void;
+  // Touches the lock the holder has, so it is not taken for stale.
+  refreshLock: (name: string, pid: number) => void;
   touchHeartbeat: (at: Date) => void;
   heartbeatAt: () => Date | undefined;
 }
@@ -156,10 +165,10 @@ function readStatusFile(raw: unknown): RunStatus | undefined {
   };
 }
 
-function readKeysFile(raw: unknown): KeyState {
-  if (!isRecord(raw)) return {};
+function readKeysFile(raw: unknown, identity: string): KeyState {
+  if (!isRecord(raw) || raw['identity'] !== identity || !isRecord(raw['keys'])) return {};
   return Object.fromEntries(
-    Object.entries(raw).flatMap(([key, entry]) =>
+    Object.entries(raw['keys']).flatMap(([key, entry]) =>
       isRecord(entry) && typeof entry['id'] === 'string' && isIso(entry['lastSeen'])
         ? [[key, { id: entry['id'], lastSeen: entry['lastSeen'] }]]
         : [],
@@ -171,10 +180,10 @@ export function createIntakeFiles(dir: string = getPaths().intakeDir): IntakeFil
   const ensure = (): void => void mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = (name: string, suffix: string): string => join(dir, `${name}${suffix}`);
   return {
-    readKeys: (name) => readKeysFile(readJson(file(name, '.keys.json'))),
-    writeKeys(name, keys) {
+    readKeys: (name, identity) => readKeysFile(readJson(file(name, '.keys.json')), identity),
+    writeKeys(name, identity, keys) {
       ensure();
-      atomicWrite(file(name, '.keys.json'), `${JSON.stringify(keys, null, 2)}\n`);
+      atomicWrite(file(name, '.keys.json'), `${JSON.stringify({ identity, keys }, null, 2)}\n`);
     },
     readStatus: (name) => readStatusFile(readJson(file(name, '.status.json'))),
     writeStatus(name, status) {
@@ -201,7 +210,8 @@ export function createIntakeFiles(dir: string = getPaths().intakeDir): IntakeFil
         } catch {
           continue;
         }
-        if (Number.isInteger(holder) && holder > 0 && holder !== pid && isAlive(holder))
+        const age = Date.now() - (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+        if (Number.isInteger(holder) && holder > 0 && holder !== pid && isAlive(holder) && age <= LOCK_STALE_MS)
           return { ok: false, pid: holder };
         rmSync(path, { force: true });
       }
@@ -213,6 +223,14 @@ export function createIntakeFiles(dir: string = getPaths().intakeDir): IntakeFil
         if (Number(readFileSync(path, 'utf8').trim()) === pid) rmSync(path, { force: true });
       } catch {
         // Gone already.
+      }
+    },
+    refreshLock(name, pid) {
+      const path = file(name, '.lock');
+      try {
+        if (Number(readFileSync(path, 'utf8').trim()) === pid) utimesSync(path, new Date(), new Date());
+      } catch {
+        // Gone: the next acquire starts over.
       }
     },
     touchHeartbeat(at) {

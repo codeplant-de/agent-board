@@ -1211,3 +1211,22 @@ test('the intake unit is checked like the listener: missing warns, and a vanishe
   assert.equal(warning?.level, 'warn');
   assert.match(warning?.message ?? '', /registered intake scripts do not run/);
 });
+
+test('a batch run counts as never ended only after its timeout, the kill grace and the margin', async () => {
+  const longTimeout = INTAKE_CONFIG({
+    slow: { command: ['/home/me/.local/bin/gr.sh'], mode: 'batch', every: '1h', timeout: '2h', dir: '/work/app' },
+  });
+  const check = async (startedAt: string): Promise<CheckResult | undefined> =>
+    intakeLines(
+      await runChecks(
+        intakeMachine(longTimeout, {
+          intakeFiles: {
+            readStatus: (name) => (name === 'slow' ? { ...STATUS, running: true, startedAt } : undefined),
+            heartbeatAt: () => BEAT,
+          },
+        }),
+      ),
+    ).find((result) => result.name === 'intake slow last run');
+  assert.equal((await check('2026-11-17T10:30:00.000Z'))?.level, 'ok', '90 minutes into a 2 hour timeout');
+  assert.equal((await check('2026-11-17T09:00:00.000Z'))?.level, 'warn', '3 hours in');
+});

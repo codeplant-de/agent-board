@@ -20,7 +20,8 @@ import {
   REMOVED_INTAKE,
 } from '../config/config.mts';
 import { catalogAgents, replacedFiles } from '../config/board-agents.mts';
-import type { Config } from '../config/config.mts';
+import { DEFAULT_INTAKE_TIMEOUT_MS } from '../config/config.mts';
+import type { Config, IntakeScript } from '../config/config.mts';
 import { plainLine } from '../output/terminal.mts';
 import {
   API_VERSION,
@@ -1015,11 +1016,14 @@ const UNIT_START_HINT = 'run "board setup --enable"';
 // How long after its due time a batch script may be silent, or a stream stay down, before its status counts as stale.
 const STALE_AFTER_MS = 10 * 60_000;
 
-function intakeRunProblem(status: RunStatus, now: Date): string | undefined {
+function intakeRunProblem(status: RunStatus, now: Date, script: IntakeScript): string | undefined {
   const { counts } = status;
   if (status.running) {
     // The unit died in the middle of a run: it would have ended it by now.
-    const limit = status.mode === 'batch' ? STALE_AFTER_MS : undefined;
+    const limit =
+      status.mode === 'batch'
+        ? (script.timeoutMs ?? DEFAULT_INTAKE_TIMEOUT_MS) + KILL_GRACE_MS + STALE_AFTER_MS
+        : undefined;
     return limit !== undefined && now.getTime() - Date.parse(status.startedAt) > limit
       ? `the last run started ${status.startedAt} and never ended`
       : undefined;
@@ -1083,7 +1087,7 @@ const checkIntake: Check = (deps) => {
         ),
       );
     const status = deps.intakeFiles.readStatus(name);
-    const trouble = status === undefined ? undefined : intakeRunProblem(status, now);
+    const trouble = status === undefined ? undefined : intakeRunProblem(status, now, script);
     if (trouble !== undefined)
       results.push(
         problem(`${label} last run`, 'warn', trouble, `board logs intake:${name}; board intake run ${name}`),

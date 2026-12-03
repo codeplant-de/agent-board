@@ -292,7 +292,10 @@ export async function intakeRun(deps: IntakeRunDeps, name: string | undefined): 
         checked,
         status({ startedAt: run.startedAt.toISOString(), running: true, counts: pipeline.counts() }),
       );
-    const untick = deps.every(() => run.tick());
+    const untick = deps.every(() => {
+      deps.files.refreshLock(checked, deps.pid);
+      run.tick();
+    });
     const unhook = deps.onInterrupt(() => run.stop('interrupt'));
     let result: RunResult;
     try {

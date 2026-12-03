@@ -513,7 +513,7 @@ The log of a script (`board logs intake:<name>`) has one line per result: `creat
 
 #### Closing
 
-The unit remembers the task of every key a script scheduled, in `<state dir>/intake/<name>.keys.json`. The board's keys cannot be read back, so that file is how it finds tasks to close.
+The unit remembers the task of every key a script scheduled, in `<state dir>/intake/<name>.keys.json`. The board's keys cannot be read back, so that file is how it finds tasks to close. The file also holds the script's `command` and `dir`. When you replace a script with another command or directory (`board intake add --replace`), the old keys are not used: the new script starts with none, and its tasks are the only ones it closes.
 
 Closing a key moves its task to Done, with `board move <id> done --expect todo`, and only when the task waits in Todo for a fresh start. Otherwise the key is forgotten, and the log says why:
 
@@ -522,7 +522,7 @@ Closing a key moves its task to Done, with `board move <id> done --expect todo`,
 - A task that left Todo between the unit reading it and moving it is left alone (the move refuses).
 - A board that cannot be reached keeps the key and marks the run failed. The next run tries again.
 
-A **batch** run closes by snapshot: when it exited with code 0, did not time out, and had no rejected line, every remembered key that it neither scheduled nor kept is closed. The unit lists the tasks once. If that fails, nothing is closed. A run that exited with another code, timed out, had a rejected line or could not list the tasks closes nothing, and the log says so. A key whose schedule call failed counts as seen.
+A **batch** run closes by snapshot: when it exited with code 0, did not time out, and had no rejected line, every remembered key that it neither scheduled nor kept is closed. The unit lists the tasks once. If that fails, nothing is closed. A run whose output was cut off (a child process kept the pipe open) counts as incomplete too. A run that exited with another code, timed out, had a rejected line or could not list the tasks closes nothing, and the log says so. A key whose schedule call failed counts as seen.
 
 A **stream** run never closes by snapshot. Its script has to print a close line.
 

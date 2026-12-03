@@ -274,8 +274,10 @@ export function createIntakeUnit(deps: UnitDeps): IntakeUnit {
       files.touchHeartbeat(now());
       if (!stopped) reload();
       for (const slot of slots.values()) {
-        if (slot.run !== undefined) slot.run.tick();
-        else if (!stopped && now().getTime() >= slot.dueAt) begin(slot);
+        if (slot.run !== undefined) {
+          files.refreshLock(slot.name, deps.pid);
+          slot.run.tick();
+        } else if (!stopped && now().getTime() >= slot.dueAt) begin(slot);
       }
     },
     async settled() {

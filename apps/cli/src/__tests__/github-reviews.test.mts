@@ -235,3 +235,15 @@ test('without gh on PATH the script says so and exits 2', { skip }, (context) =>
   assert.equal(result.status, 2);
   assert.match(result.stderr, /gh is not installed/);
 });
+
+test('a repository is found whatever case the user typed and GitHub prints', { skip }, (context) => {
+  const fx = fixture(context, [{ n: 1, repo: 'Acme/App' }]);
+  const result = fx.run([`${REPO}=${fx.checkout}`]);
+  assert.equal(result.code, 0, result.err);
+  assert.deepEqual(
+    result.lines.map((line) => [line['key'], line['dir']]),
+    [[url(1, 'Acme/App'), fx.checkout]],
+  );
+  const reverse = fixture(context, [{ n: 1 }]).run([`Acme/App=${fx.checkout}`]);
+  assert.equal(reverse.lines.length, 1);
+});

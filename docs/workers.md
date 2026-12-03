@@ -203,14 +203,14 @@ An intake script is a program that prints one JSON line per item to schedule (se
 - **Time limit.** A batch run that is still going after its `timeout` gets SIGTERM on its process group, and SIGKILL 10 seconds later. The run counts as timed out and closes nothing.
 - **Stream.** The unit keeps the script running. When it exits, it starts again after 5 seconds. Each quick exit doubles the pause up to 5 minutes, and a run that lasted 10 minutes starts the pause over. A stream has no time limit, and the unit kills it when it stops.
 - **How it starts a script.** The `command` list is the argv: no shell. The script leads its own process group, so a kill reaches what it started. Its working directory is the registration's `dir`, its stdin is `/dev/null`, and its environment is the unit's own plus `BOARD_INTAKE_NAME`.
-- **Its lines.** Stdout lines are handled one at a time, in order, one board call at a time per script. A script that prints faster than the board answers is paused when 200 lines wait. The `PATH` of the unit is the one setup wrote (`%h/.local/bin:/usr/local/bin:/usr/bin:/bin`): use full paths or put the tools there.
+- **Its lines.** Stdout lines are handled one at a time, in order, one board call at a time per script. A script that prints faster than the board answers is paused when 200 lines wait, and its exit waits until the lines are read. The `PATH` of the unit is the one setup wrote (`%h/.local/bin:/usr/local/bin:/usr/bin:/bin`): use full paths or put the tools there.
 - **Stop.** Stopping the unit stops every script the same way, and a run that was cut short writes nothing more and closes nothing.
 
 The lines come from a script you wrote, but what it reads may not be yours (PR titles, issue text). Every field is checked before it is used: strings must be strings, the values must pass the checks of `board schedule`, a `dir` must be a directory `board dirs` lists, and what reaches the log has its control characters replaced. A task made from a line is yours, sealed as you, like one from `board schedule --key`: it runs with your full settings unless the line names an `agent`. For text nobody chose to read, name an agent.
 
 ### Locks
 
-Each script has a lock file, `<state dir>/intake/<name>.lock`, with the pid of the process that runs it. The unit takes it for the length of a run, a stream's whole life included, and `board intake run` takes it too, so the two never run one script at once. A lock whose process is dead is stale and is taken over. A script whose lock is held is not started, and the unit asks again within a minute.
+Each script has a lock file, `<state dir>/intake/<name>.lock`, with the pid of the process that runs it. The unit takes it for the length of a run, a stream's whole life included, and `board intake run` takes it too, so the two never run one script at once. The holder touches the file every few seconds. A lock whose process is dead, or that was not touched for a minute (a pid can be reused after a reboot), is stale and is taken over. A script whose lock is held is not started, and the unit asks again within a minute.
 
 ### Files
 

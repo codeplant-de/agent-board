@@ -15,6 +15,8 @@ export interface ScriptExit {
   signal?: string;
   // Why the program could not be started.
   error?: string;
+  // The output pipes were cut before they ended: lines may be missing, so the run is incomplete.
+  truncated?: boolean;
 }
 
 export interface ScriptSink {
@@ -68,24 +70,42 @@ export const startScript: ScriptStarter = (job, sink) => {
   started.stderr.on('data', (chunk: Buffer) => sink.stderr(chunk));
   started.on('error', (error) => exit({ exitCode: null, error: error.message }));
   let ended: { code: number | null; signal: NodeJS.Signals | null } | undefined;
-  const finish = (): void => {
+  let paused = false;
+  const finish = (truncated = false): void => {
     if (ended === undefined) return;
-    exit({ exitCode: ended.code, ...(ended.signal === null ? {} : { signal: ended.signal }) });
+    exit({
+      exitCode: ended.code,
+      ...(ended.signal === null ? {} : { signal: ended.signal }),
+      ...(truncated ? { truncated } : {}),
+    });
   };
-  started.on('exit', (code, signal) => {
-    ended = { code, signal };
+  // Pipes that stay open after the exit belong to a child that kept them. While the output is paused the reader is slow, not the
+  // script, so nothing is cut then.
+  const armDrain = (): void => {
     const timer = setTimeout(() => {
+      if (over) return;
+      if (paused) return armDrain();
       started.stdout.destroy();
       started.stderr.destroy();
       signalGroup('SIGKILL');
-      finish();
+      finish(true);
     }, DRAIN_MS);
     timer.unref();
+  };
+  started.on('exit', (code, signal) => {
+    ended = { code, signal };
+    armDrain();
   });
-  started.on('close', finish);
+  started.on('close', () => finish());
   return {
     kill: signalGroup,
-    pause: () => void started.stdout.pause(),
-    resume: () => void started.stdout.resume(),
+    pause() {
+      paused = true;
+      started.stdout.pause();
+    },
+    resume() {
+      paused = false;
+      started.stdout.resume();
+    },
   };
 };

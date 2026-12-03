@@ -69,13 +69,17 @@ export function startRun(deps: RunDeps): ActiveRun {
     const timedOut = stopping === 'timeout';
     void pipeline
       .finish({
-        exitCode: result.exitCode,
+        // Output that was cut off leaves lines unread: the run is incomplete, whatever the exit code was.
+        exitCode: result.truncated === true ? null : result.exitCode,
         timedOut,
         aborted: stopping !== undefined && stopping !== 'timeout',
       })
       .then((counts) =>
         resolveDone({
           ...result,
+          ...(result.truncated === true && result.error === undefined
+            ? { error: 'the output was cut off before the script finished it' }
+            : {}),
           startedAt,
           endedAt: now(),
           timedOut,

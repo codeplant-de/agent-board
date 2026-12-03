@@ -83,11 +83,11 @@ export GR_AGENT GR_LANE GR_PREFIX GR_SETTLE GR_NOW GR_DIRS
 jq_program='
   (env.GR_NOW | tonumber) as $now
   | (env.GR_SETTLE | tonumber) as $settle
-  | (env.GR_DIRS | split("\n") | map(select(length > 0) | split("\t") | {(.[0]): .[1]}) | add) as $dirs
+  | (env.GR_DIRS | split("\n") | map(select(length > 0) | split("\t") | {(.[0] | ascii_downcase): .[1]}) | add) as $dirs
   | .data.search.nodes[]
   | select(.url != null)
   | (.url | capture("^https://github.com/(?<repo>[^/]+/[^/]+)/pull/[0-9]+$")?) as $pr
-  | select($pr != null and $dirs[$pr.repo] != null)
+  | select($pr != null and $dirs[$pr.repo | ascii_downcase] != null)
   | (env.GR_PREFIX + .url) as $key
   | (try (.commits.nodes[-1].commit.committedDate | fromdateiso8601) catch null) as $committed
   | (.headRefOid // "") as $sha
@@ -101,7 +101,7 @@ jq_program='
         title: ("#" + (.number | tostring) + " " + (((.title // "") | gsub("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"; " ") | gsub(" +"; " "))[0:300]) + " (" + ((.author.login // "ghost") | gsub("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"; " ")) + ")"),
         agent: env.GR_AGENT,
         lane: env.GR_LANE,
-        dir: $dirs[$pr.repo]
+        dir: $dirs[$pr.repo | ascii_downcase]
       }
     end
   | tojson'

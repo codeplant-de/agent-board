@@ -7,6 +7,9 @@ import type { Task } from '@agent-board/shared';
 
 export interface MemoryFiles extends IntakeFiles {
   keys: Map<string, KeyState>;
+  // The identity the keys were written for; keys set directly by a test have none and match any.
+  identities: Map<string, string>;
+  refreshes: number;
   statuses: Map<string, RunStatus>;
   locks: Map<string, number>;
   beat: Date | undefined;
@@ -16,13 +19,19 @@ export interface MemoryFiles extends IntakeFiles {
 export function memoryFiles(): MemoryFiles {
   const files: MemoryFiles = {
     keys: new Map(),
+    identities: new Map(),
+    refreshes: 0,
     statuses: new Map(),
     locks: new Map(),
     beat: undefined,
     keyWrites: 0,
-    readKeys: (name) => structuredClone(files.keys.get(name) ?? {}),
-    writeKeys(name, keys) {
+    readKeys(name, identity) {
+      const stored = files.identities.get(name);
+      return stored !== undefined && stored !== identity ? {} : structuredClone(files.keys.get(name) ?? {});
+    },
+    writeKeys(name, identity, keys) {
       files.keyWrites += 1;
+      files.identities.set(name, identity);
       files.keys.set(name, structuredClone(keys));
     },
     readStatus: (name) => structuredClone(files.statuses.get(name)),
@@ -40,6 +49,7 @@ export function memoryFiles(): MemoryFiles {
     releaseLock(name, pid) {
       if (files.locks.get(name) === pid) files.locks.delete(name);
     },
+    refreshLock: () => void (files.refreshes += 1),
     touchHeartbeat: (at) => void (files.beat = at),
     heartbeatAt: () => files.beat,
   };
