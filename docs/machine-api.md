@@ -145,6 +145,7 @@ Capabilities and vocabulary have names. An additive change then needs no version
 | `task.effort`             | The `effort` key of `add-task`, `add-schedule`, `configure-task` and the `settings` of `edit-schedule`, and the field of a task and a schedule. |          |
 | `task.title`              | The `rename-task` and `set-title` commands, the `titleSet` key of `add-task` and `edit-prompt`, and `titleSet` and `agentTitle` on a task.      |          |
 | `task.supersede`          | The `supersede-task` command, see [`supersede-task`](#supersede-task).                                                                          |          |
+| `run-inbox.superseded`    | The `superseded` field of `run-inbox`.                                                                                                          |          |
 
 - The baseline (`BASELINE_SERVER_FEATURES`) is what the server of contract 9 has. A server that answers no `features` key is taken to have exactly the baseline.
 - A new server capability appends its name to `ADDED_SERVER_FEATURES` in the same commit that implements it.
@@ -677,7 +678,7 @@ A resume prompt is built from the `user` notes after the last `agent` note. Two 
 | `pause`           | `id`, `body`: `{"body", "preview"?}`                                                                                                                                                                                                          | the updated `Task`                                                                                      |
 | `fail`            | `id`, `body`: `{"body", "preview"?}`                                                                                                                                                                                                          | `{"applied": bool, "task": Task}`                                                                       |
 | `stopped`         | `id`, `body`: `{"body", "preview"?}`                                                                                                                                                                                                          | the updated `Task`                                                                                      |
-| `run-inbox`       | `id`                                                                                                                                                                                                                                          | `{"stop": bool, "stopMessage"?: noteId, "messages": [Note]}`                                            |
+| `run-inbox`       | `id`                                                                                                                                                                                                                                          | `{"stop": bool, "stopMessage"?: noteId, "superseded"?: true, "messages": [Note]}`                       |
 | `ack-messages`    | `id`, `body`: `{"ids": [noteId, ...], "stop"?: bool}`                                                                                                                                                                                         | `null`                                                                                                  |
 | `wait`            | `id`, `body`: `{"body", "preview"?, "wakeAt", "check"}`                                                                                                                                                                                       | the updated `Task`                                                                                      |
 | `wake`            | `id`, `body`: `{"body", "preview"?}`                                                                                                                                                                                                          | `{"applied": bool, "task": Task}`                                                                       |
@@ -1123,7 +1124,7 @@ In one step, if the task is still `running` on the token's machine and not close
 
 #### `stopped`
 
-The worker ended the run on the user's request, with nothing to carry on with. It needs the `run-inbox` feature and follows the rule of `run-inbox`.
+The worker ended the run on a stop request (the user's, or a supersede's), with nothing to carry on with. It needs the `run-inbox` feature and follows the rule of `run-inbox`.
 
 It adds the sealed note as a `system` event, moves the task to `needs-me` as the user asked, and clears the stop request. It is exempt from the [redirect for pending messages](#pending-messages-when-a-run-ends).
 
@@ -1139,6 +1140,7 @@ Returns the user's stop request and the messages not yet handed to the agent, ol
 - `stop` is true while the user's stop request stands.
 - With `stopMessage`, the id of one of `messages`, the request is Stop & send. The worker interrupts, hands over all the messages, and the run carries on.
 - Without `stopMessage` the stop is plain. The worker interrupts, ends the run and hands nothing over, so earlier pending messages stay pending.
+- `superseded: true` says the run was superseded (`supersede-task`), so the stop came from a newer version of the task, not from the user. It stays set after `ack-messages` acknowledges the stop, until the task leaves `running`. The worker then writes "Stopped: a newer version superseded this run." with `stopped` instead of "Stopped by you.". The field is absent otherwise and from a server without the `run-inbox.superseded` feature, and a worker treats a missing field as a stop by the user.
 
 The worker reads the inbox on every watch tick and whenever the event stream says tasks changed. It answers with `ack-messages`.
 

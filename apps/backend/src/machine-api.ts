@@ -415,6 +415,7 @@ async function handleMachineCall(
       return {
         stop: inbox.stop,
         ...(inbox.stopMessage === undefined ? {} : { stopMessage: inbox.stopMessage }),
+        ...(inbox.superseded ? { superseded: true } : {}),
         messages: visible.only(inbox.messages.map(toNote)).map(serializeWireNote),
       };
     }

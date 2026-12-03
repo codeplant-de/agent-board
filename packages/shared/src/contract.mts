@@ -277,6 +277,9 @@ export interface RunInbox {
   // With `stop`: the message that belongs to the request (Stop & send), among `messages`. Without it the stop is plain: the
   // run ends, and the pending messages stay pending.
   stopMessage?: string;
+  // The stop comes from a newer version of the keyed task (`board schedule --supersede`), not from the user. Absent from a
+  // server without the `run-inbox.superseded` feature.
+  superseded?: boolean;
   messages: Note[];
 }
 
@@ -676,6 +679,7 @@ export interface WireNote {
 export interface WireRunInbox {
   stop: boolean;
   stopMessage?: string;
+  superseded?: boolean;
   messages: WireNote[];
 }
 
@@ -1622,9 +1626,13 @@ export function parseWireRunInbox(value: unknown): WireRunInbox {
   const stopMessage = obj['stopMessage'];
   if (stopMessage !== undefined && !(typeof stopMessage === 'string' && isSafeNoteId(stopMessage)))
     throw new ContractError('run-inbox result.stopMessage must be a note id');
+  const superseded = obj['superseded'];
+  if (superseded !== undefined && typeof superseded !== 'boolean')
+    throw new ContractError('run-inbox result.superseded must be a boolean');
   return {
     stop: boolean(obj, 'stop', 'run-inbox result'),
     ...(stopMessage === undefined ? {} : { stopMessage }),
+    ...(superseded === true ? { superseded } : {}),
     messages: obj['messages'].map(parseWireNote),
   };
 }
