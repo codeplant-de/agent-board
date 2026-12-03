@@ -98,11 +98,26 @@ describe('supersede-task', () => {
     expect(answer.json.result).toMatchObject({ status: 'running', stopRequested: true });
     expect(await row(id)).toMatchObject({ head: await head('sha2'), requeueOnStop: true });
     const { json } = await ctx.call('run-inbox', { id });
-    expect(json.result).toMatchObject({ stop: true, messages: [] });
+    expect(json.result).toMatchObject({ stop: true, superseded: true, messages: [] });
     const asked = (await row(id)).stopRequestedAt;
     await supersede(id, 'running', 'sha3');
     expect(await row(id)).toMatchObject({ head: await head('sha3'), requeueOnStop: true, stopRequestedAt: asked });
     expect((await supersede(id, 'running', 'sha3')).status).toBe(409);
+  });
+
+  it('keeps superseded in the run inbox after the stop is acknowledged, until the run ends', async () => {
+    const id = await running();
+    await supersede(id, 'running');
+    await ctx.call('ack-messages', { id, body: { ids: [], stop: true } });
+    expect((await ctx.call('run-inbox', { id })).json.result).toMatchObject({ stop: false, superseded: true });
+  });
+
+  it("leaves superseded out of the user's own stop", async () => {
+    const id = await running();
+    await ctx.ui.tasks.stop({ id });
+    const { json } = await ctx.call('run-inbox', { id });
+    expect(json.result).toMatchObject({ stop: true });
+    expect(json.result).not.toHaveProperty('superseded');
   });
 
   it("turns the user's pending Stop & send into a plain stop, so the stale run ends", async () => {

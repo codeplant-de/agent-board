@@ -485,11 +485,12 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
       return { applied, task: await opened(task, openTask) };
     },
     async runInbox(id) {
-      const { stop, stopMessage, messages } = await inner.runInbox(id);
+      const { stop, stopMessage, superseded, messages } = await inner.runInbox(id);
       const resolvedKeys = await getKeys();
       return {
         stop,
         ...(stopMessage === undefined ? {} : { stopMessage }),
+        ...(superseded === true ? { superseded } : {}),
         messages: await Promise.all(messages.map((note) => openThreadNote(resolvedKeys, id, note))),
       };
     },

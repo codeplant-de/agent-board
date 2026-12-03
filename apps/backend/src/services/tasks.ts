@@ -1529,7 +1529,7 @@ export async function runInbox(
   taskId: string,
   machine: string,
   run?: string,
-): Promise<{ stop: boolean; stopMessage?: string; messages: NoteRow[] }> {
+): Promise<{ stop: boolean; stopMessage?: string; superseded: boolean; messages: NoteRow[] }> {
   // Under the task's lock, so a Stop & send is never seen half written; reading it also marks the run as one that hands messages over.
   return db.transaction(async (tx) => {
     const task = await lockTask(tx, taskId);
@@ -1543,6 +1543,8 @@ export async function runInbox(
     return {
       stop: task.stopRequestedAt !== null,
       ...(task.stopRequestedAt !== null && task.stopMessageId !== null ? { stopMessage: task.stopMessageId } : {}),
+      // A newer version asked for the stop; it stays set after the stop is acknowledged, until the run leaves Running.
+      superseded: task.requeueOnStop,
       messages,
     };
   });
