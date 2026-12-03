@@ -31,6 +31,16 @@ test('a valid config gets defaults', () => {
   assert.ok(!config.repos['cosuno/cosuno']?.startsWith('~'));
 });
 
+test('titlePrompt is optional text of bounded length, kept as written', () => {
+  assert.equal(parseConfig(valid).titlePrompt, undefined);
+  assert.equal(parseConfig({ ...valid, titlePrompt: 'Name it in 3 words.' }).titlePrompt, 'Name it in 3 words.');
+  for (const bad of ['', '  ', 5, null, 'x'.repeat(2001)])
+    assert.throws(
+      () => parseConfig({ ...valid, titlePrompt: bad }),
+      /titlePrompt must be text of 1 to 2000 characters/,
+    );
+});
+
 test('invalid configs are refused with a pointed message', () => {
   const cases: [unknown, RegExp][] = [
     ['nope', /top level/],
@@ -342,7 +352,7 @@ test('a misspelt key at any level is a warning naming the nearest known key, not
 
 test('an unknown key close to no known one lists the keys of its level', () => {
   assert.deepEqual(configWarnings({ backend: { command: ['/x'] } }), [
-    'unknown key "backend", ignored; known here: machine, lanes, defaultCwd, pauseAfterMinutes, inactivityMinutes, maxRunHours, autoUpdate, agents, repos, dirs, usageLimits, intakeScripts',
+    'unknown key "backend", ignored; known here: machine, lanes, defaultCwd, pauseAfterMinutes, inactivityMinutes, maxRunHours, autoUpdate, agents, repos, dirs, usageLimits, titlePrompt, intakeScripts',
   ]);
 });
 

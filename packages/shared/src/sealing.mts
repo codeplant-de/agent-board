@@ -4,7 +4,7 @@
 // docs/encryption.md; this module is its one implementation.
 //
 //   field          context
-//   title          <origin>
+//   title          <origin>, or task:<id>:agent for the title the agent wrote (`agentTitleBinding`; never the user's `title`)
 //   input          <origin>:<creator>, then :fork:<parentId> for a fork, then :agent:<name> with an agent
 //   agent          <origin> (the name of the agent the task runs as)
 //   workdir        <origin>, or for a scheduled task also task:<id>:schedule:<scheduleId> (the worker's rewrite)
@@ -52,6 +52,7 @@ import type {
   NoteKind,
   TaskCreator,
   TaskPr,
+  TitleSource,
   UnreadableField,
   WireNoteAuthor,
   WireNoteInput,
@@ -61,7 +62,7 @@ import { blindIndex } from './crypto.mts';
 import type { Field, Keys } from './crypto.mts';
 import { isServerEventText } from './events.mts';
 import { isRecord } from './guards.mts';
-import { isPrUrl } from './prompt.mts';
+import { AGENT_TITLE_RULE, isAgentTitle, isPrUrl } from './prompt.mts';
 import { parseAnswers, parseQuestions, QuestionError } from './questions.mts';
 import type { Answer, Question } from './questions.mts';
 import { parseTaskWatches, taskWatchesJson } from './watches.mts';
@@ -101,6 +102,29 @@ function origin(row: RowRef): string {
 const creatorOf = (row: RowRef): TaskCreator => (row.kind === 'schedule' ? SCHEDULE_CREATOR : row.createdBy);
 
 export const titleBinding = (row: RowRef): Binding => ({ field: 'title', context: origin(row) });
+
+/**
+ * The title an agent wrote for its task: bound to the task and to its agent side, like a reported PR, and never under the
+ * user's `titleBinding`, so what an agent seals cannot pass for what the user named.
+ */
+export const agentTitleBinding = (taskId: string): Binding => ({ field: 'title', context: `task:${taskId}:agent` });
+
+/** Seals the title the agent of `taskId` wrote; refuses anything that is not one trimmed line of at most 100 characters. */
+export async function sealAgentTitle(seal: Sealer, taskId: string, title: string): Promise<string> {
+  if (!isAgentTitle(title)) throw new ContractError(`a title must be ${AGENT_TITLE_RULE}`);
+  return sealChecked(seal, agentTitleBinding(taskId), title, 'the title');
+}
+
+/** The agent's title of a task, or null when there is none or what opens is not a title of that shape. */
+export async function openAgentTitle(
+  open: Opener,
+  taskId: string,
+  wire: string | null | undefined,
+): Promise<string | null> {
+  if (wire === null || wire === undefined) return null;
+  const title = await open(agentTitleBinding(taskId), wire);
+  return title !== undefined && isAgentTitle(title) ? title : null;
+}
 
 /** The agent name a row is sealed with, or null; a name that is not an agent's cannot be sealed. */
 function agentOf(row: RowRef): string | null {
@@ -501,7 +525,11 @@ export async function sealAnswers(
 }
 
 export interface OpenedFields {
+  // The title to show: the agent's when the user left the title unset and an agent title opens, else the stored one.
   title: string;
+  // False only for a task whose user never named it; schedules and servers without `task.title` are always set.
+  titleSet: boolean;
+  titleBy: TitleSource;
   input: string;
   workdir: string | null;
   // The agent the task runs as; null for none, and for an unreadable one (see `unreadable`).
@@ -535,17 +563,30 @@ async function openInput(open: Opener, row: RowRef, value: string): Promise<stri
  * leaves it unreadable too, and an input sealed for an agent the wire no longer names does not open at all. `row.agent` is
  * ignored: the wire is the source. `row.forkOf` is a clear value of the wire, so the caller takes it from there, and the input
  * opens only under exactly that fork link.
+ *
+ * A task with `titleSet` false shows its agent's title (`wire.agentTitle`) when one opens under `agentTitleBinding` and has the
+ * shape of one; otherwise, and for every schedule, the stored title. An agent title that does not open is ignored, never
+ * an unreadable task.
  */
 export async function openFields(
   open: Opener,
   row: RowRef,
-  wire: { title: string; input: string; workdir?: string | null | undefined; agent?: string | null | undefined },
+  wire: {
+    title: string;
+    input: string;
+    workdir?: string | null | undefined;
+    agent?: string | null | undefined;
+    titleSet?: boolean | undefined;
+    agentTitle?: string | null | undefined;
+  },
 ): Promise<OpenedFields> {
   const agentText = wire.agent == null ? null : await open(agentBinding(row), wire.agent);
   const agent = agentText != null && isAgentName(agentText) ? agentText : null;
   const agentReadable = wire.agent == null || agent !== null;
-  const [title, input, workdir] = await Promise.all([
+  const titleSet = row.kind === 'schedule' || wire.titleSet !== false;
+  const [title, agentTitle, input, workdir] = await Promise.all([
     open(titleBinding(row), wire.title),
+    titleSet ? null : openAgentTitle(open, row.id, wire.agentTitle),
     agentReadable ? openInput(open, { ...row, agent }, wire.input) : undefined,
     wire.workdir == null ? null : openFirst(open, workdirOpenBindings(row), wire.workdir),
   ]);
@@ -555,8 +596,11 @@ export async function openFields(
   const validWorkdir = workdir === undefined || workdir === null || isSafeWorkdir(workdir);
   if (!validWorkdir || workdir === undefined) unreadable.push('workdir');
   if (!agentReadable) unreadable.push('agent');
+  const shownTitle = agentTitle ?? title ?? UNREADABLE_TITLE;
   return {
-    title: title ?? UNREADABLE_TITLE,
+    title: shownTitle,
+    titleSet,
+    titleBy: titleSet ? 'user' : agentTitle === null ? 'default' : 'agent',
     input: input ?? '',
     workdir: workdir !== undefined && validWorkdir ? workdir : null,
     agent,

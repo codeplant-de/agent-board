@@ -111,6 +111,10 @@ export const tasks = pgTable(
     owner: owner(),
     /** `title`, `input` and `workdir` hold sealed envelopes (abe1.…); the server never reads them. */
     title: text('title').notNull(),
+    /** Whether `title` came from the user. False: it is the prompt's first line, and the agent may write a better one into `agent_title`. Rows from before count as set. */
+    titleSet: boolean('title_set').notNull().default(true),
+    /** The sealed title the task's agent wrote after its first turn (bound to the agent side, never the user's title); only while `title_set` is false, and written once. */
+    agentTitle: text('agent_title'),
     input: text('input').notNull(),
     status: taskStatus('status').notNull().default('todo'),
     priority: taskPriority('priority').notNull().default('normal'),
@@ -203,6 +207,7 @@ export const tasks = pgTable(
   },
   (t): PgTableExtraConfigValue[] => [
     check('task_title_sealed', isEnvelope(t.title)),
+    check('task_agent_title_sealed', isEnvelope(t.agentTitle)),
     check('task_input_sealed', isEnvelope(t.input)),
     check('task_workdir_sealed', isEnvelope(t.workdir)),
     check('task_home_workdir_sealed', isEnvelope(t.homeWorkdir)),

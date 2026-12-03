@@ -38,8 +38,8 @@ Tasks:
   add                        propose a follow-up task
   polish <task>              post a polished title and prompt for a task
   task <task> [action...]    show a task's settings, or change its priority,
-                             model, effort, lane, auto-done setting, directory
-                             or prompt
+                             model, effort, lane, auto-done setting, directory,
+                             title or prompt
 
 Scheduling:
   schedule <prompt...>       a task from a prompt, run here on this machine
@@ -635,10 +635,10 @@ Examples:
 Usage: board task [options] <task> [set <key> <value> | unset <key>]
 
 Without an action, print a task's settings: status, priority, model, effort, the
-lane it asks for, whether the agent may mark it done, agent, who made it, the
-machine it is pinned to and its directory, when it starts, its schedule, the
-task it was forked from, whether its next run resumes a session, and its PR.
-With --json, print the task as `board tasks --json` does.
+lane it asks for, whether the agent may mark it done, agent, who wrote its
+title, who made it, the machine it is pinned to and its directory, when it
+starts, its schedule, the task it was forked from, whether its next run resumes
+a session, and its PR. With --json, print the task as `board tasks --json` does.
 
 `set priority <urgent|high|normal|low>` and `set model <alias or model id>`
 change the setting, `unset model` goes back to claude's default model. `set
@@ -676,6 +676,15 @@ of a repeating schedule is edited through its schedule (`board schedules edit`),
 and a task a worker started has its prompt in its thread: reply with `board
 comment`. Start a prompt that begins with dashes after `--`.
 
+`set title <text...>` renames a task in any status, running or done included,
+and of any creator; the old title stays in a note on the task. The text is every
+word after `title`, `-` reads it from stdin and `--file <path>` from a regular
+file in /tmp. `unset title` gives the naming back to the agent: the first line
+of the prompt stands in as the title, and the agent writes a better one after
+the first turn of its next run. A task you add with `board schedule` without
+`--title` gets its title from the agent that way too. Both need a board server
+that can rename tasks (`board doctor` lists what it lacks).
+
 On a card of a repeating schedule a change applies to that card only: the next
 occurrence takes its priority, model, effort, auto-done setting, machine and
 directory from the schedule again, which the command says. `set dir` needs this
@@ -683,7 +692,7 @@ machine's config.json, since it pins the task to the machine's name.
 
 `set` and `unset` are not available inside a board run: only you change where a
 task runs, in which lane, with what, and whether its agent may mark it done, and
-what it says. Viewing works there.
+what it says and is called. Viewing works there.
 
 <task> can be the full id, a link to the task on this board (as the CLI prints
 it: `<web.json url>/t/<id>`), or the start of the id (3 to 11 characters, but
@@ -693,13 +702,14 @@ accepted.
 
 Arguments:
   task             the task: its id, a board task link or the start of its id
-  action           set priority|model|effort|lane|auto-done|dir|prompt <value>,
-                   or unset model|effort|lane|auto-done|dir
+  action           set priority|model|effort|lane|auto-done|dir|prompt|title
+                   <value>, or unset model|effort|lane|auto-done|dir|title
 
 Options:
   --title <title>  with set prompt: the new title (default: keep the current
                    one)
-  --file <path>    with set prompt: the prompt from a regular file in /tmp
+  --file <path>    with set prompt or set title: the text from a regular file in
+                   /tmp
   --json           print JSON on stdout instead of text; a value this machine
                    cannot decrypt is null there and named in "unreadable" (text
                    shows "(cannot decrypt: input)" after the task, and "(cannot
@@ -721,6 +731,8 @@ Examples:
   board task Ab3 set dir
   board task Ab3 set dir ~/workspace/agent-board
   board task Ab3 unset dir
+  board task Ab3 set title Slow bidder export
+  board task Ab3 unset title
   board task Ab3 set prompt Find out why the bidder export is slow
   board task Ab3 set prompt --title "Slow export" --file /tmp/prompt.md
   echo "new prompt" | board task Ab3 set prompt -
@@ -805,7 +817,9 @@ Options:
   --agent <name>         run the task as this agent of this machine's
                          config.json (its tools and lists only, never asking);
                          the board keeps the name sealed
-  --title <title>        the task's title (default: the prompt's first line)
+  --title <title>        the task's title (default: the prompt's first line for
+                         a repeating schedule; for a single task the agent
+                         writes one after its first turn)
   --hold                 land it in needs-me instead of Todo
   --backlog              park it in backlog instead of Todo
   --in <duration>        keep it in Todo for this long (30m, 2h, 1d, 1h30m);

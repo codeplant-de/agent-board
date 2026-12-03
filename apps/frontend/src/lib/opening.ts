@@ -38,6 +38,7 @@ import {
   type Question,
   type TaskPr,
   type TaskWatch,
+  type TitleSource,
   type TranscriptEvent,
   type TranscriptEventView,
   type UnreadableField,
@@ -71,9 +72,12 @@ interface SealedFields {
 
 export type BoardTask = Omit<
   WireBoardTask,
-  keyof SealedFields | 'pr' | 'prState' | 'prs' | 'promptPrState' | 'watches' | 'watchStops'
+  keyof SealedFields | 'pr' | 'prState' | 'prs' | 'promptPrState' | 'watches' | 'watchStops' | 'titleSet' | 'agentTitle'
 > &
   SealedFields & {
+    // Whether the title is the user's own; false: the agent names the task, and `title` is the agent's once it wrote one.
+    titleSet: boolean;
+    titleBy: TitleSource;
     // The PRs its agent reported, those that open under their binding as a GitHub PR URL; see `prsOf`.
     prs: TaskPr[];
     promptPrState: PrState | null;
@@ -197,7 +201,15 @@ export async function openBoardTask(keys: Keys, wire: WireBoardTask): Promise<Bo
     openPrs(openerFor(keys), wire.id, wire.prs ?? []),
     openWatches(openerFor(keys), wire.id, wire.watches),
   ]);
-  const { pr: _pr, prState: _prState, prs: _prs, watches: _watches, watchStops, ...rest } = wire;
+  const {
+    pr: _pr,
+    prState: _prState,
+    prs: _prs,
+    watches: _watches,
+    watchStops,
+    agentTitle: _agentTitle,
+    ...rest
+  } = wire;
   return {
     ...rest,
     ...shapes,
@@ -296,7 +308,11 @@ export async function openTaskDetail(keys: Keys, wire: RouterOutputs['tasks']['g
 
 export async function openSchedule(keys: Keys, wire: WireSchedule): Promise<Schedule> {
   const id = safeId(wire.id, 'schedule id');
-  const fields = await openFields(openerFor(keys), { kind: 'schedule', id }, wire);
+  const {
+    titleSet: _titleSet,
+    titleBy: _titleBy,
+    ...fields
+  } = await openFields(openerFor(keys), { kind: 'schedule', id }, wire);
   const remainingOk = wire.remaining === null || isCount(wire.remaining);
   const everyOk = wire.everyMs === null || (isCount(wire.everyMs) && wire.everyMs > 0);
   const moreCrons = (wire.moreCrons ?? []).filter(isCronExpression);

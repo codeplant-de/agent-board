@@ -100,14 +100,15 @@ describe('what the application role can store afterwards', () => {
       workdir?: string | null;
       homeWorkdir?: string | null;
       agent?: string | null;
+      agentTitle?: string | null;
       dedupeKey?: string | null;
       head?: string | null;
       watches?: string | null;
     } = {},
   ) =>
     tx.execute(sql`
-      insert into task (id, title, input, workdir, home_workdir, agent, dedupe_key, head, watches, position)
-      values ('t1', ${o.title ?? ENVELOPE}, ${o.input ?? ENVELOPE}, ${o.workdir ?? null}, ${o.homeWorkdir ?? null}, ${o.agent ?? null}, ${o.dedupeKey ?? null}, ${o.head ?? null}, ${o.watches ?? null}, 0)`);
+      insert into task (id, title, agent_title, input, workdir, home_workdir, agent, dedupe_key, head, watches, position)
+      values ('t1', ${o.title ?? ENVELOPE}, ${o.agentTitle ?? null}, ${o.input ?? ENVELOPE}, ${o.workdir ?? null}, ${o.homeWorkdir ?? null}, ${o.agent ?? null}, ${o.dedupeKey ?? null}, ${o.head ?? null}, ${o.watches ?? null}, 0)`);
   const taskPr = async (tx: Tx, o: { pr?: string } = {}) => {
     await task(tx);
     await tx.execute(sql`insert into task_pr (id, task_id, pr) values ('p1', 't1', ${o.pr ?? ENVELOPE})`);
@@ -169,6 +170,7 @@ describe('what the application role can store afterwards', () => {
 
   const plaintextCases: [string, string, (tx: Tx) => Promise<unknown>][] = [
     ['task_title_sealed', 'a plain task title', (tx) => task(tx, { title: 'plain' })],
+    ['task_agent_title_sealed', 'a plain agent title', (tx) => task(tx, { agentTitle: 'plain' })],
     ['task_input_sealed', 'a plain prompt', (tx) => task(tx, { input: 'plain' })],
     ['task_input_sealed', 'an empty prompt', (tx) => task(tx, { input: '' })],
     ['task_workdir_sealed', 'a plain directory', (tx) => task(tx, { workdir: '/home/a' })],
@@ -247,6 +249,7 @@ describe('what the application role can store afterwards', () => {
         workdir: ENVELOPE,
         homeWorkdir: ENVELOPE,
         agent: ENVELOPE,
+        agentTitle: ENVELOPE,
         dedupeKey: BLIND_INDEX,
         head: BLIND_INDEX,
       });

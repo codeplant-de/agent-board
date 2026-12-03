@@ -112,6 +112,19 @@ The heartbeat, pause flag, lane and working directory of a run live in `$XDG_RUN
 
 If the clock jumps because the machine slept, the worker moves the heartbeat up to the wake, so the sleep does not count as time without a tool call. The dispatcher's sweep does not count quiet time on a tick that follows a gap of more than 10 minutes.
 
+## Titles the agent writes
+
+A task whose user left the title empty has `titleSet: false`, and its title is the prompt's first line until the agent names it. At the end of the **first turn** of a run (the first `result` line of the agent's output) the worker starts one extra `claude -p` call in the background, and never lets it hold the run or its hand-over:
+
+- It is a separate process, not the run's session: model `haiku`, `--tools ""`, `--strict-mcp-config`, `--setting-sources ""`, `--disable-slash-commands` and `--no-session-persistence`, so it loads no board hooks, settings, MCP servers or skills.
+- It runs in a new empty directory under the temp directory, with the environment of the worker minus every `AGENT_BOARD_*` variable (no task, no run, no key).
+- The request goes on stdin: the instructions (the machine's `titlePrompt`, see [Config](setup.md#config)), the task's prompt and the first turn's answer, each cut to 4000 characters.
+- It is killed after 60 seconds.
+
+The reply's first non-empty line is cleaned (markdown, quotes and control characters go, 100 characters at most) and sealed under the agent's binding, then sent with `set-title` and the run's id. The board accepts it once, and only while the user's title is unset. Anything that fails goes in the run's log as `no title: …` and nothing else happens. A task that is resumed later, still without an agent title, is tried again at the end of the first turn of that run. The worker waits up to 70 seconds at the end of the run for a call that is still going.
+
+The worker never starts the call for a task with a title of the user's, for one the agent has named already, or against a board without `task.title`.
+
 ## Talking to a running agent
 
 The worker starts `claude -p` with `--input-format stream-json` and keeps its stdin open for the whole run. The prompt is the first user message, written as a JSON line. The worker writes three more things to stdin:

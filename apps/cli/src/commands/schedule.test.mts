@@ -613,6 +613,24 @@ test('--polish parks the task in Backlog; it cannot be combined with what keeps 
   assert.throws(() => parseScheduleArgs(['--polish', '--until', '2099-01-01', 'x']), /--polish .* --until/);
 });
 
+test('a single task without --title is left to the agent to name, and a title of the user’s is kept; a repeat is not', async () => {
+  const { deps, backend } = setup(undefined);
+  const drafts: TaskDraft[] = [];
+  const addTask = backend.addTask.bind(backend);
+  backend.addTask = async (draft) => {
+    drafts.push(draft);
+    return addTask(draft);
+  };
+  await schedule(deps, parseScheduleArgs(['export', 'postal', 'codes']));
+  await schedule(deps, parseScheduleArgs(['--title', 'Postal codes', 'export', 'postal', 'codes']));
+  await schedule(deps, parseScheduleArgs(['--key', 'k1', 'export', 'codes']));
+  assert.deepEqual(
+    drafts.map((draft) => draft.titleSet),
+    [false, undefined, false],
+  );
+  assert.equal(drafts[0]?.title, 'export postal codes');
+});
+
 test('--polish creates the task in Backlog and a polish task for it, placed in the same machine and directory', async () => {
   const { deps, backend, printed } = setup(undefined);
   const drafts: TaskDraft[] = [];

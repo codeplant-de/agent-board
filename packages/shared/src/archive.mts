@@ -28,6 +28,7 @@ import { parseKeyId, parseKeySlots } from './keys.mts';
 import type { KeySlot } from './keys.mts';
 import {
   agentBinding,
+  agentTitleBinding,
   inputBinding,
   machineCatalogBinding,
   machineDirsBinding,
@@ -180,7 +181,7 @@ type Plan = Record<string, Binding[]>;
 
 /** The sealed (envelope) columns of each table, which a re-seal opens; the server's `SEALED_COLUMNS` must list the same ones. */
 export const SEALED_ROW_COLUMNS: Record<ExportTable, readonly string[]> = {
-  task: ['title', 'input', 'workdir', 'homeWorkdir', 'agent', 'watches'],
+  task: ['title', 'agentTitle', 'input', 'workdir', 'homeWorkdir', 'agent', 'watches'],
   schedule: ['title', 'input', 'workdir', 'agent'],
   note: ['body', 'preview', 'suggestion', 'questions', 'answers'],
   task_pr: ['pr'],
@@ -265,7 +266,10 @@ async function planOf(ctx: ResealContext, table: ExportTable, row: Record<string
     case 'task': {
       const ref = taskRef(row);
       const plan = await contentPlan(ctx, row, ref);
-      return { ...plan, ...(ref === undefined ? {} : { watches: [watchesBinding(ref.id)] }) };
+      return {
+        ...plan,
+        ...(ref === undefined ? {} : { watches: [watchesBinding(ref.id)], agentTitle: [agentTitleBinding(ref.id)] }),
+      };
     }
     case 'schedule': {
       const { id } = row;
