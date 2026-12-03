@@ -111,3 +111,11 @@ pnpm typecheck && pnpm lint && pnpm format:check && pnpm test
 | [machine-api.md](docs/machine-api.md) | The contract between CLI and server. |
 | [operations.md](docs/operations.md) | Server deployment, environment, sign-in setup, the encryption cutover. |
 | [development.md](docs/development.md) | Local setup, tests, migrations, releases. |
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Contributors sign the [Contributor License Agreement](CLA.md) once, on their first pull request.
+
+## License
+
+[AGPL-3.0](LICENSE). For other licensing terms, contact the maintainer.
