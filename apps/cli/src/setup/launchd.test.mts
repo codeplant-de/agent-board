@@ -25,15 +25,16 @@ const input: LaunchdRenderInput = {
   command: (name) => ['/Users/me/.local/bin/board', 'internal', name],
 };
 
-const [dispatch, listen, watch] = renderAgents(input);
+const [dispatch, listen, watch, intakeScripts] = renderAgents(input);
 
-test('there are three agents, dispatch, listen and watch, and none for intake', () => {
+test('there are four agents: dispatch, listen, watch and intake-scripts, and none for the removed intake', () => {
   assert.deepEqual(
-    [dispatch?.file, listen?.file, watch?.file],
+    [dispatch?.file, listen?.file, watch?.file, intakeScripts?.file],
     [
       'de.codeplant.agent-board.dispatch.plist',
       'de.codeplant.agent-board.listen.plist',
       'de.codeplant.agent-board.watch.plist',
+      'de.codeplant.agent-board.intake-scripts.plist',
     ],
   );
 });
@@ -101,6 +102,16 @@ test("the watch agent is kept alive and restarted every 5 s, with the listener's
   assert.doesNotMatch(text, /StartInterval|ExitTimeOut/);
 });
 
+test('the intake agent is kept alive, restarted every 5 s, and given 30 s to end its scripts', () => {
+  const text = intakeScripts?.text ?? '';
+  assert.match(text, /<key>KeepAlive<\/key>\n\t<true\/>/);
+  assert.match(text, /<key>ThrottleInterval<\/key>\n\t<integer>5<\/integer>/);
+  assert.match(text, /<key>ExitTimeOut<\/key>\n\t<integer>30<\/integer>/);
+  assert.match(text, /<key>AbandonProcessGroup<\/key>\n\t<true\/>/);
+  assert.deepEqual(parseProgramArguments(text), ['/Users/me/.local/bin/board', 'internal', 'intake-scripts']);
+  assert.match(text, /launchd\.intake-scripts\.log/);
+});
+
 test('the PATH is written out, and the variables that move the CLI files are passed on', () => {
   assert.equal(
     agentPath('/Users/me'),
@@ -125,7 +136,7 @@ test('every string is XML-escaped and a control character is refused', () => {
 });
 
 test('the launchd logs cannot be taken for the log of a task', () => {
-  for (const name of ['dispatch', 'listen', 'watch'] as const) {
+  for (const name of ['dispatch', 'listen', 'watch', 'intake-scripts'] as const) {
     const file = agentLog('/logs', name).split('/').pop() ?? '';
     assert.ok(file.endsWith('.log'));
     assert.equal(isSafeTaskId(file.slice(0, -'.log'.length)), false, file);

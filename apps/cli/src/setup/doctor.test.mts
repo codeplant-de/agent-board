@@ -5,6 +5,7 @@ import { DATA_KEY, fakeCatalogStore, KEYS, OWNER, SERVER_API, SERVER_HAS } from 
 import { BackendError } from '../backend/backend.mts';
 import { formatResult, hasFailure, runChecks } from './doctor.mts';
 import type { CheckResult, DoctorDeps } from './doctor.mts';
+import type { RunStatus } from '../intake/files.mts';
 import { renderAgents } from './launchd.mts';
 import { renderUnits } from './setup.mts';
 
@@ -44,6 +45,7 @@ function machine(
     verifyServer: async () => ({ owner: OWNER, keyId: KEYS.keyId, api: SERVER_API, features: SERVER_HAS }),
     catalogStore: fakeCatalogStore(),
     usageStore: { read: () => ({}) },
+    intakeFiles: { readStatus: () => undefined, heartbeatAt: () => undefined },
     now: () => new Date('2026-11-17T12:00:00Z'),
     ...overrides,
   };
@@ -72,7 +74,7 @@ test('a worker machine in order passes every check', async () => {
     machine(
       { ...GOOD, ...unitFiles(['/usr/bin/node', '/opt/board/main.mts', 'internal', 'dispatch']) },
       {
-        exists: (path) => !path.includes('intake'),
+        exists: (path) => !path.includes('agent-board-intake.'),
       },
     ),
   );
@@ -508,9 +510,9 @@ test('installed units of the removed intake warn that board setup deletes them, 
     results.every((result) => !result.name.includes('intake.timer') && !result.name.includes('intake.service')),
   );
   const clean = await runChecks(
-    machine({ ...GOOD, ...unitFiles(WORKER) }, { exists: (path) => !path.includes('intake') }),
+    machine({ ...GOOD, ...unitFiles(WORKER) }, { exists: (path) => !path.includes('agent-board-intake.') }),
   );
-  assert.ok(clean.every((result) => !result.name.includes('intake')));
+  assert.ok(clean.every((result) => !result.name.includes('agent-board-intake.')));
 });
 
 test('an intake key in config.json fails the check and names the replacement, whatever it holds', async () => {
@@ -522,7 +524,7 @@ test('an intake key in config.json fails the check and names the replacement, wh
     assert.equal(failed.length, 1, JSON.stringify(intake));
     assert.equal(
       failed[0]?.message,
-      "the built-in intake was removed: run the github-reviews script (board example github-reviews.sh) with your own timer; move intake's lists to agents.<name>",
+      "the built-in intake was removed: register the github-reviews script (board example github-reviews.sh) with board intake add; move intake's lists to agents.<name>",
     );
     assert.match(failed[0]?.hint ?? '', /delete the intake key/);
     assert.ok(hasFailure(results));
@@ -802,6 +804,7 @@ const RUN_DIR = `${MAC_HOME}/.local/state/agent-board/run`;
 const DISPATCH_PLIST = 'de.codeplant.agent-board.dispatch.plist';
 const LISTEN_PLIST = 'de.codeplant.agent-board.listen.plist';
 const WATCH_PLIST = 'de.codeplant.agent-board.watch.plist';
+const INTAKE_PLIST = 'de.codeplant.agent-board.intake-scripts.plist';
 
 function agentFiles(): Record<string, { text: string }> {
   return Object.fromEntries(
@@ -869,6 +872,9 @@ test('a macOS worker machine in order passes every check', async () => {
       `launchd ${WATCH_PLIST}`,
       `${WATCH_PLIST} command`,
       'de.codeplant.agent-board.watch state',
+      `launchd ${INTAKE_PLIST}`,
+      `${INTAKE_PLIST} command`,
+      'de.codeplant.agent-board.intake-scripts state',
     ],
   );
   assert.ok(
@@ -993,4 +999,215 @@ test('doctor warns, and does not fail, when this machine applied an older versio
     behind.map(({ level, message }) => [level, message]),
     [['warn', 'the board holds agents v3, this machine applied none']],
   );
+});
+
+const INTAKE_CONFIG = (extra: Record<string, unknown> = {}): { text: string } => ({
+  text: JSON.stringify({
+    machine: 'box',
+    dirs: { '/work/app': {} },
+    intakeScripts: {
+      gr: {
+        command: ['/home/me/.local/bin/gr.sh', 'acme/app=/work/app'],
+        mode: 'batch',
+        every: '10m',
+        dir: '/work/app',
+      },
+      ...extra,
+    },
+  }),
+});
+
+function intakeMachine(
+  config: { text: string },
+  overrides: Partial<DoctorDeps> = {},
+  files: Record<string, { text: string; mode?: number }> = {},
+): DoctorDeps {
+  return machine(
+    {
+      ...GOOD,
+      [`${CONFIG_DIR}/config.json`]: config,
+      '/home/me/.local/bin/gr.sh': { text: '#!/bin/sh', mode: 0o100755 },
+      ...files,
+    },
+    {
+      isDirectory: (path) => [CONFIG_DIR, UNIT_DIR, '/work/app'].includes(path),
+      realpath: (path) => path,
+      ...overrides,
+    },
+  );
+}
+
+const intakeLines = (results: CheckResult[]): CheckResult[] =>
+  results.filter((result) => result.name.startsWith('intake'));
+
+const STATUS: RunStatus = {
+  mode: 'batch',
+  startedAt: '2026-11-17T11:50:00.000Z',
+  endedAt: '2026-11-17T11:50:05.000Z',
+  running: false,
+  exitCode: 0,
+  timedOut: false,
+  counts: { created: 0, requeued: 0, rescheduled: 0, exists: 3, kept: 0, closed: 0, rejected: 0, failed: 0 },
+  restarts: 0,
+  nextRunAt: '2026-11-17T12:00:00.000Z',
+};
+const BEAT = new Date('2026-11-17T11:59:50Z');
+
+test('a machine without intake scripts has no intake lines', async () => {
+  assert.deepEqual(intakeLines(await runChecks(machine({ ...GOOD }))), []);
+});
+
+test('a script that can run, whose last run worked, and a unit with a fresh heartbeat all pass', async () => {
+  const results = await runChecks(
+    intakeMachine(INTAKE_CONFIG(), { intakeFiles: { readStatus: () => STATUS, heartbeatAt: () => BEAT } }),
+  );
+  const found = intakeLines(results);
+  assert.deepEqual(
+    found.map((result) => [result.name, result.level]),
+    [
+      ['intake gr', 'ok'],
+      ['intake gr last run', 'ok'],
+      ['intake unit', 'ok'],
+    ],
+  );
+  assert.match(found[0]?.message ?? '', /every 10m, runs \/home\/me\/\.local\/bin\/gr\.sh/);
+});
+
+test('a script that never ran is fine; the unit without a heartbeat warns with the way to start it', async () => {
+  const found = intakeLines(await runChecks(intakeMachine(INTAKE_CONFIG())));
+  assert.equal(found.find((result) => result.name === 'intake gr last run')?.message, 'not run yet');
+  const unit = found.find((result) => result.name === 'intake unit');
+  assert.equal(unit?.level, 'warn');
+  assert.match(unit?.hint ?? '', /board setup --enable/);
+  const stale = intakeLines(
+    await runChecks(
+      intakeMachine(INTAKE_CONFIG(), {
+        intakeFiles: { readStatus: () => undefined, heartbeatAt: () => new Date('2026-11-17T11:59:00Z') },
+      }),
+    ),
+  ).find((result) => result.name === 'intake unit');
+  assert.equal(stale?.level, 'warn', 'a heartbeat of a minute ago is stale');
+});
+
+test('on a system that cannot run the unit there is no unit line', async () => {
+  const found = intakeLines(await runChecks(intakeMachine(INTAKE_CONFIG(), { platform: 'freebsd' })));
+  assert.ok(found.every((result) => result.name !== 'intake unit'));
+});
+
+test('a command that is missing, not executable, or not on the units PATH fails', async () => {
+  const missing = intakeLines(
+    await runChecks(intakeMachine(INTAKE_CONFIG({ a: { command: ['/nope/x.sh'], mode: 'stream', dir: '/work/app' } }))),
+  ).find((result) => result.name === 'intake a');
+  assert.equal(missing?.level, 'fail');
+  assert.match(missing?.message ?? '', /\/nope\/x\.sh does not exist or is not executable/);
+  const plain = intakeLines(
+    await runChecks(
+      intakeMachine(
+        INTAKE_CONFIG({ a: { command: ['/home/me/notexec.sh'], mode: 'stream', dir: '/work/app' } }),
+        {},
+        {
+          '/home/me/notexec.sh': { text: '', mode: 0o100644 },
+        },
+      ),
+    ),
+  ).find((result) => result.name === 'intake a');
+  assert.equal(plain?.level, 'fail');
+  const bare = intakeLines(
+    await runChecks(
+      intakeMachine(INTAKE_CONFIG({ a: { command: ['gr-tool'], mode: 'stream', dir: '/work/app' } }), {
+        whichInUnits: (program) => (program === 'gr-tool' ? undefined : `/usr/bin/${program}`),
+      }),
+    ),
+  ).find((result) => result.name === 'intake a');
+  assert.equal(bare?.level, 'fail');
+  assert.match(bare?.message ?? '', /gr-tool is not on the units' PATH/);
+  const onPath = intakeLines(
+    await runChecks(intakeMachine(INTAKE_CONFIG({ a: { command: ['gr-tool'], mode: 'stream', dir: '/work/app' } }))),
+  ).find((result) => result.name === 'intake a');
+  assert.equal(onPath?.level, 'ok');
+});
+
+test('a directory that is not listed, or gone, fails and names the fix', async () => {
+  const unlisted = intakeLines(
+    await runChecks(
+      intakeMachine(
+        INTAKE_CONFIG({ a: { command: ['/home/me/.local/bin/gr.sh'], mode: 'stream', dir: '/work/unlisted' } }),
+      ),
+    ),
+  ).find((result) => result.name === 'intake a dir');
+  assert.equal(unlisted?.level, 'fail');
+  assert.match(unlisted?.hint ?? '', /board dirs add \/work\/unlisted/);
+});
+
+test('the last run warns when it failed, timed out, was rejected, could not start, or never ended', async () => {
+  const warnFor = async (status: RunStatus): Promise<CheckResult | undefined> =>
+    intakeLines(
+      await runChecks(
+        intakeMachine(INTAKE_CONFIG(), { intakeFiles: { readStatus: () => status, heartbeatAt: () => BEAT } }),
+      ),
+    ).find((result) => result.name === 'intake gr last run');
+  const cases: [Partial<RunStatus>, RegExp][] = [
+    [{ exitCode: 1 }, /exited with code 1/],
+    [{ exitCode: null, signal: 'SIGKILL' }, /killed by SIGKILL/],
+    [{ timedOut: true, exitCode: null }, /timed out/],
+    [{ error: 'spawn ENOENT', exitCode: null }, /could not be started: spawn ENOENT/],
+    [{ counts: { ...STATUS.counts, failed: 2 } }, /2 failed board calls/],
+    [{ counts: { ...STATUS.counts, rejected: 1 } }, /1 rejected line/],
+    [{ running: true, startedAt: '2026-11-17T11:00:00.000Z' }, /never ended/],
+    [{ nextRunAt: '2026-11-17T11:00:00.000Z' }, /was due .* and has not run since/],
+  ];
+  for (const [change, message] of cases) {
+    const found = await warnFor({ ...STATUS, ...change });
+    assert.equal(found?.level, 'warn', JSON.stringify(change));
+    assert.match(found?.message ?? '', message, JSON.stringify(change));
+    assert.match(found?.hint ?? '', /board logs intake:gr|board setup --enable/);
+  }
+  assert.equal((await warnFor({ ...STATUS, running: true, startedAt: '2026-11-17T11:58:00.000Z' }))?.level, 'ok');
+});
+
+test('a stream in its pause, or one that ended long ago, warns; a running one does not', async () => {
+  const streamConfig = INTAKE_CONFIG({
+    s: { command: ['/home/me/.local/bin/gr.sh'], mode: 'stream', dir: '/work/app' },
+  });
+  const lastRun = async (status: RunStatus): Promise<CheckResult | undefined> =>
+    intakeLines(
+      await runChecks(
+        intakeMachine(streamConfig, {
+          intakeFiles: { readStatus: (name) => (name === 's' ? status : undefined), heartbeatAt: () => BEAT },
+        }),
+      ),
+    ).find((result) => result.name === 'intake s last run');
+  const base: RunStatus = {
+    ...STATUS,
+    mode: 'stream',
+    exitCode: 1,
+    restarts: 3,
+    backoff: true,
+    nextRunAt: '2026-11-17T12:00:20.000Z',
+  };
+  const paused = await lastRun(base);
+  assert.equal(paused?.level, 'warn');
+  assert.match(paused?.message ?? '', /in its pause before it starts again/);
+  const gone = await lastRun({ ...STATUS, mode: 'stream', exitCode: 0, endedAt: '2026-11-17T10:00:00.000Z' });
+  assert.equal(gone?.level, 'warn');
+  assert.match(gone?.message ?? '', /was not started again/);
+  assert.equal(
+    (await lastRun({ ...STATUS, mode: 'stream', running: true, startedAt: '2026-11-17T01:00:00.000Z' }))?.level,
+    'ok',
+  );
+});
+
+test('the intake unit is checked like the listener: missing warns, and a vanished program fails', async () => {
+  const files = { ...GOOD, ...unitFiles(WORKER) };
+  const results = await runChecks(machine(files, { exists: (path) => !path.includes('agent-board-intake.') }));
+  const found = results.find((result) => result.name === 'unit agent-board-intake-scripts.service');
+  assert.equal(found?.level, 'ok');
+  const missing = await runChecks(
+    machine(files, {
+      exists: (path) => !path.includes('agent-board-intake.') && !path.endsWith('agent-board-intake-scripts.service'),
+    }),
+  );
+  const warning = missing.find((result) => result.name === 'unit agent-board-intake-scripts.service');
+  assert.equal(warning?.level, 'warn');
+  assert.match(warning?.message ?? '', /registered intake scripts do not run/);
 });
