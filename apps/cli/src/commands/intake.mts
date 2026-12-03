@@ -1,8 +1,8 @@
 // `board intake [list | add | rm | run]`: the intake scripts of this machine's config.json (see intake/). `add` and `rm` rewrite the
 // `intakeScripts` key and nothing else; `run` runs one script once in the foreground through the pipeline the intake unit uses.
 import { resolve } from 'node:path';
-import { formatDuration } from '@agent-board/shared';
-import type { Backend } from '@agent-board/shared';
+import { formatDuration, INTAKE_CLOSE_MODES } from '@agent-board/shared';
+import type { Backend, IntakeClose } from '@agent-board/shared';
 import { ReportedFailure, UsageError } from '../cli.mts';
 import { expandHome, INTAKE_NAME_RULE, isIntakeName, MAX_INTAKE_SCRIPTS, parseConfig } from '../config/config.mts';
 import type { Config, IntakeScript } from '../config/config.mts';
@@ -49,8 +49,8 @@ export interface IntakeAddFlags {
   stream?: boolean;
   timeout?: string;
   dir?: string;
-  // `--no-close` is false.
-  close?: boolean;
+  // `--close <mode>`, or false for `--no-close`.
+  close?: string | false;
   replace?: boolean;
 }
 
@@ -60,7 +60,7 @@ export interface IntakeRow {
   every: string | null;
   timeout: string | null;
   dir: string;
-  close: boolean;
+  close: IntakeClose;
   command: string[];
   last: RunStatus | null;
   next: string | null;
@@ -89,6 +89,11 @@ export function intakeRows(deps: Pick<IntakeDeps, 'configFile' | 'files'>): Inta
     };
   });
 }
+
+const closeNote = (close: IntakeClose): string => {
+  if (close === false) return '  no close';
+  return close === 'open' ? '  close open' : '';
+};
 
 function countsText(counts: RunCounts): string {
   const parts = Object.entries(counts)
@@ -129,7 +134,7 @@ export function intakeList(deps: IntakeDeps, bold: (text: string) => string = (t
             : '-'
           : 'next -';
     deps.print(
-      `  ${row.name}  ${row.mode === 'stream' ? 'stream' : `every ${row.every}`}  ${plainLine(row.dir)}  last ${lastText(row.last)}  ${next}${row.close ? '' : '  no close'}`,
+      `  ${row.name}  ${row.mode === 'stream' ? 'stream' : `every ${row.every}`}  ${plainLine(row.dir)}  last ${lastText(row.last)}  ${next}${closeNote(row.close)}`,
     );
     deps.print(`    ${shownCommand(row.command)}`);
   }
@@ -158,6 +163,7 @@ export function intakeAdd(deps: IntakeDeps, name: string | undefined, command: s
     throw new UsageError('give exactly one of --every <duration> and --stream');
   if (flags.timeout !== undefined && flags.stream === true)
     throw new UsageError('--timeout belongs to a batch script (--every); a stream runs without a pause');
+  const close = checkedClose(flags.close);
   const every = flags.every === undefined ? undefined : checkedDuration(flags.every, '--every');
   const timeout = flags.timeout === undefined ? undefined : checkedDuration(flags.timeout, '--timeout');
   const { raw } = readConfigFile(deps.configFile, 'fix it first');
@@ -180,7 +186,7 @@ export function intakeAdd(deps: IntakeDeps, name: string | undefined, command: s
     ...(every === undefined ? {} : { every }),
     ...(timeout === undefined ? {} : { timeout }),
     dir: real,
-    ...(flags.close === false ? { close: false } : {}),
+    ...(close === 'todo' ? {} : { close }),
   };
   const rawScripts =
     typeof raw['intakeScripts'] === 'object' && raw['intakeScripts'] !== null ? raw['intakeScripts'] : {};
@@ -193,6 +199,15 @@ export function intakeAdd(deps: IntakeDeps, name: string | undefined, command: s
     deps.print(what);
     unitNote(deps);
   }
+}
+
+function checkedClose(flag: string | false | undefined): IntakeClose {
+  if (flag === undefined) return 'todo';
+  if (flag === false) return false;
+  const mode = INTAKE_CLOSE_MODES.find((candidate) => candidate === flag);
+  if (mode === undefined)
+    throw new UsageError(`--close takes ${INTAKE_CLOSE_MODES.join(' or ')}, not "${plainLine(flag).slice(0, 40)}"`);
+  return mode;
 }
 
 function checkedDuration(text: string, flag: string): string {

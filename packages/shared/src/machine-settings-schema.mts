@@ -16,13 +16,18 @@ function stringConstraints(setting: MachineSetting): JsonSchema {
   };
 }
 
+function typeOf(setting: MachineSetting): JsonValue {
+  const types = [setting.type, ...(setting.alsoTypes ?? []), ...(setting.nullable === true ? ['null'] : [])];
+  return types.length === 1 ? setting.type : types;
+}
+
 function nodeOf(setting: MachineSetting): JsonSchema {
   const children = childSettings(setting.path);
   const named = children.find((child) => isNamedEntry(child.path));
   const fixed = children.filter((child) => !isNamedEntry(child.path));
   const required = fixed.filter((child) => child.required === true).map((child) => lastSegment(child.path));
   return {
-    type: setting.nullable === true ? [setting.type, 'null'] : setting.type,
+    type: typeOf(setting),
     description: setting.description,
     ...(setting.default === undefined ? {} : { default: setting.default }),
     ...(setting.enum === undefined ? {} : { enum: [...setting.enum] }),

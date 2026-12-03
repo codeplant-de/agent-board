@@ -159,6 +159,7 @@ test('checks still running, an unreadable lookup and an unknown merge state keep
     [1, 2, 3, 4, 5, 6].map((n) => `keep ${'merge-ready:' + url(n)}`),
   );
   assert.match(result.err, /cannot read the checks of .*\/pull\/2: HTTP 500/);
+  assert.match(result.err, new RegExp(`${url(3)} has more than 100 checks.*kept`));
 });
 
 test('a green rollup, no checks at all and a ready PR print nothing', { skip }, (context) => {
@@ -280,4 +281,42 @@ test('a bad argument is refused before gh runs', { skip }, (context) => {
     assert.match(result.err, message);
   }
   assert.throws(() => fx.ghLog(), /ENOENT/);
+});
+
+test('a cancelled, timed out or action-required check is failed; a stale one is still running', { skip }, (context) => {
+  const fx = exampleFixture(
+    context,
+    'github-merge-ready.sh',
+    pullRequests([{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }, { n: 5 }]),
+    {
+      1: checks([{ run: 'COMPLETED', conclusion: 'ACTION_REQUIRED', required: true }]),
+      2: checks([{ run: 'COMPLETED', conclusion: 'CANCELLED', required: true }]),
+      3: checks([{ run: 'COMPLETED', conclusion: 'TIMED_OUT', required: true }]),
+      4: checks([{ run: 'COMPLETED', conclusion: 'STALE', required: true }]),
+      5: checks([{ status: 'ERROR', state: 'ERROR', required: true }]),
+    },
+  );
+  const result = fx.run();
+  assert.equal(result.code, 0, result.err);
+  assert.deepEqual(summary(result.lines), [
+    `schedule merge-ready:${url(1)}`,
+    `schedule merge-ready:${url(2)}`,
+    `schedule merge-ready:${url(3)}`,
+    `keep merge-ready:${url(4)}`,
+    `schedule merge-ready:${url(5)}`,
+  ]);
+});
+
+test('a base branch name that is not plain is not put in the prompt', { skip }, (context) => {
+  const fx = exampleFixture(
+    context,
+    'github-merge-ready.sh',
+    pullRequests([
+      { n: 1, mergeable: 'CONFLICTING', base: 'a"b\nc' },
+      { n: 2, mergeable: 'CONFLICTING', base: 'release/1.0' },
+    ]),
+  );
+  const result = fx.run();
+  assert.match(String(result.lines[0]?.['prompt']), /targets its base branch\./);
+  assert.match(String(result.lines[1]?.['prompt']), /targets release\/1\.0\./);
 });

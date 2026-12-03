@@ -39,6 +39,7 @@ import {
   parseWireScheduleEdit,
   parseWireTaskConfig,
   parseWireTaskDraft,
+  parseWireClose,
   parseWireSupersede,
   parseWireTaskPatch,
   parseWireTranscriptBatch,
@@ -108,6 +109,7 @@ import {
   setPrStates,
   setWatches,
   stopped,
+  closeTask,
   supersedeTask,
   toNote,
   toTask,
@@ -266,6 +268,14 @@ async function handleMachineCall(
       const { head, expect, notBefore } = parsed(() => parseWireSupersede(body['body']));
       return task(await supersedeTask(db, idOf(body, 'task'), { head, expect, notBefore }));
     }
+    case 'close-task':
+      return task(
+        await closeTask(
+          db,
+          idOf(body, 'task'),
+          parsed(() => parseWireClose(body['body'])),
+        ),
+      );
     case 'configure-task': {
       const { place, ...config } = parsed(() => parseWireTaskConfig(body['body']));
       // A machine pins a task to itself only: the token names the machine, never the body.
@@ -416,6 +426,7 @@ async function handleMachineCall(
         stop: inbox.stop,
         ...(inbox.stopMessage === undefined ? {} : { stopMessage: inbox.stopMessage }),
         ...(inbox.superseded ? { superseded: true } : {}),
+        ...(inbox.closing ? { closing: true } : {}),
         messages: visible.only(inbox.messages.map(toNote)).map(serializeWireNote),
       };
     }
@@ -483,6 +494,7 @@ const DISPATCH_WRITES = new Set([
   'add-task',
   'update-task',
   'supersede-task',
+  'close-task',
   'configure-task',
   'edit-prompt',
   'rename-task',

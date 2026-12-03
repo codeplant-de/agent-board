@@ -557,10 +557,16 @@ test('intakeScripts is undefined without the key, and a script is read with its 
       everyMs: 600_000,
       timeoutMs: 300_000,
       dir: '/work/app',
-      close: true,
+      close: 'todo',
     },
-    inbox: { command: ['x'], mode: 'stream', dir: `${homedir()}/work`, close: true },
+    inbox: { command: ['x'], mode: 'stream', dir: `${homedir()}/work`, close: 'todo' },
   });
+});
+
+test('close takes true (the same as "todo"), false, "todo" and "open"', () => {
+  const closeOf = (close: unknown): unknown =>
+    parseConfig({ intakeScripts: { a: { ...SCRIPT, close } } }).intakeScripts?.['a']?.close;
+  assert.deepEqual([true, false, 'todo', 'open', null].map(closeOf), ['todo', false, 'todo', 'open', 'todo']);
 });
 
 test('a batch script takes its own timeout and close:false; durations read as the flags do', () => {
@@ -600,7 +606,7 @@ test('a bad intakeScripts entry is refused with a pointed message', () => {
   refused({ a: { ...SCRIPT, every: 10 } }, /a\.every must be a duration such as "10m"/);
   refused({ a: { ...SCRIPT, every: '0m' } }, /a\.every: a duration must be longer than zero/);
   refused({ a: { ...SCRIPT, timeout: 'soon' } }, /a\.timeout: "soon" is not a duration/);
-  refused({ a: { ...SCRIPT, close: 'yes' } }, /a\.close must be true or false/);
+  refused({ a: { ...SCRIPT, close: 'yes' } }, /a\.close must be true, false, "todo" or "open"/);
   refused({ a: { command: ['x'], mode: 'stream', dir: '/w', every: '10m' } }, /a\.every belongs to a batch script/);
   refused({ a: { command: ['x'], mode: 'stream', dir: '/w', timeout: '10m' } }, /a\.timeout belongs to a batch script/);
   refused(

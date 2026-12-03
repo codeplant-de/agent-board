@@ -9,7 +9,8 @@
 #
 #   board intake add github-reviews --every 10m --close open -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app
 #
-# For every open, non-draft PR in those repositories that asks for your review (review-requested:@me), it checks the request live:
+# For every open, non-draft PR in those repositories that asks for your review (review-requested:@me), it checks live that the
+# PR is still open and not a draft, and that the request still stands:
 # the PR's reviewRequests must still name you, or a team you are a member of (when the membership cannot be read, any team request
 # counts as yours). A PR without such a request prints nothing, which is how a request that GitHub's search index still shows,
 # or one that moved to a teammate, loses its task. A PR whose newest review-request change (a request made or withdrawn) is less
@@ -121,8 +122,8 @@ GR_TEAMS=$teams
 GR_NO_TEAMS=$no_teams
 export GR_AGENT GR_LANE GR_PREFIX GR_SETTLE GR_NOW GR_DIRS GR_TEAMS GR_NO_TEAMS
 
-# The jq program: one line per PR, as a string (gh prints strings as they are). A PR that no longer requests you, or a team of yours,
-# prints nothing. One whose head is not a sha, whose commit or request-change time cannot be read, or that is younger than
+# The jq program: one line per PR, as a string (gh prints strings as they are). A PR that is not open, is a draft, or no longer requests you,
+# or a team of yours, prints nothing. One whose head is not a sha, whose commit or request-change time cannot be read, or that is younger than
 # GR_SETTLE in either, gets a keep line. Control characters leave the title as spaces.
 # shellcheck disable=SC2016 # the program's $variables are jq's
 jq_program='
@@ -152,7 +153,7 @@ jq_program='
   | (if $change == null then 0 else (try ($change.createdAt | fromdateiso8601) catch null) end) as $changed
   | if $me == "" then
       {keep: $key}
-    elif requested | not then
+    elif .state != "OPEN" or .isDraft != false or (requested | not) then
       empty
     elif ($sha | test("^[0-9a-f]{7,64}$") | not) or $committed == null or ($now - $committed) < $settle
       or $changed == null or ($now - $changed) < $settle then
@@ -180,7 +181,7 @@ if ! gh api graphql --paginate \
     search(query: $q, type: ISSUE, first: 100, after: $endCursor) {
       pageInfo { hasNextPage endCursor }
       nodes { ... on PullRequest {
-        url number headRefOid title author { login }
+        url number state isDraft headRefOid title author { login }
         commits(last: 1) { nodes { commit { committedDate } } }
         reviewRequests(first: 100) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug organization { login } } } } }
         timelineItems(last: 1, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]) {

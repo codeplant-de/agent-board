@@ -147,6 +147,7 @@ Capabilities and vocabulary have names. An additive change then needs no version
 | `task.supersede`          | The `supersede-task` command, see [`supersede-task`](#supersede-task).                                                                          |          |
 | `run-inbox.superseded`    | The `superseded` field of `run-inbox`.                                                                                                          |          |
 | `task.group`              | The `group` key of `add-task` and `update-task`, and the `group` and `heldBy` fields of a task, see [Concurrency groups](#concurrency-groups).  |          |
+| `task.close`              | The `close-task` command and the `closing` field of `run-inbox`, see [`close-task`](#close-task).                                               |          |
 
 - The baseline (`BASELINE_SERVER_FEATURES`) is what the server of contract 9 has. A server that answers no `features` key is taken to have exactly the baseline.
 - A new server capability appends its name to `ADDED_SERVER_FEATURES` in the same commit that implements it.
@@ -667,6 +668,7 @@ A resume prompt is built from the `user` notes after the last `agent` note. Two 
 | `add-task`        | `body`: `{"id", "title", "titleSet"?, "input", "status"?, "priority"?, "model"?, "effort"?, "lane"?, "autoDone"?, "dedupeKey"?, "parentId"?, "createdBy"?, "machine"?, "workdir"?, "agent"?, "head"?, "group"?, "notBefore"?}`                | `{"task": Task, "created": bool}`                                                                       |
 | `update-task`     | `id`, `body`: `{"status"?, "priority"?, "input"?, "sessionId"?, "workdir"?, "next"?, "head"?, "notBefore"?, "expect"?}`                                                                                                                       | the updated `Task`, or 409                                                                              |
 | `supersede-task`  | `id`, `body`: `{"head", "expect", "notBefore"?}`                                                                                                                                                                                              |
+| `close-task`      | `id`, `body`: `{"expect"}`                                                                                                                                                                                                                    | the `Task`, or 409                                                                                      |
 | `configure-task`  | `id`, `body`: `{"priority"?, "model"?, "effort"?, "lane"?, "autoDone"?, "place"?}`                                                                                                                                                            | the updated `Task`, or 409                                                                              |
 | `edit-prompt`     | `id`, `body`: `{"title", "titleSet"?, "input", "previous"}`                                                                                                                                                                                   | the updated `Task`, or 403 or 409                                                                       |
 | `rename-task`     | `id`, `body`: `{"title", "titleSet", "note"}`                                                                                                                                                                                                 | the updated `Task`, or 409                                                                              |
@@ -691,7 +693,7 @@ A resume prompt is built from the `user` notes after the last `agent` note. Two 
 | `pause`           | `id`, `body`: `{"body", "preview"?}`                                                                                                                                                                                                          | the updated `Task`                                                                                      |
 | `fail`            | `id`, `body`: `{"body", "preview"?}`                                                                                                                                                                                                          | `{"applied": bool, "task": Task}`                                                                       |
 | `stopped`         | `id`, `body`: `{"body", "preview"?}`                                                                                                                                                                                                          | the updated `Task`                                                                                      |
-| `run-inbox`       | `id`                                                                                                                                                                                                                                          | `{"stop": bool, "stopMessage"?: noteId, "superseded"?: true, "messages": [Note]}`                       |
+| `run-inbox`       | `id`                                                                                                                                                                                                                                          | `{"stop": bool, "stopMessage"?: noteId, "superseded"?: true, "closing"?: true, "messages": [Note]}`     |
 | `ack-messages`    | `id`, `body`: `{"ids": [noteId, ...], "stop"?: bool}`                                                                                                                                                                                         | `null`                                                                                                  |
 | `wait`            | `id`, `body`: `{"body", "preview"?, "wakeAt", "check"}`                                                                                                                                                                                       | the updated `Task`                                                                                      |
 | `wake`            | `id`, `body`: `{"body", "preview"?}`                                                                                                                                                                                                          | `{"applied": bool, "task": Task}`                                                                       |
@@ -721,7 +723,7 @@ A leaked token, with the data key from the same `env` file, controls the whole b
 
 **Leaving `waiting`.** A task that leaves `waiting` for `todo` by a drag or a reply is woken: `woken: true`, and `next` as for `wake`. One that leaves it for another status just loses its wait.
 
-**Leaving `running`.** The task loses `runStartedAt`, `run`, the lane details, the stop request and the mark of a superseded run.
+**Leaving `running`.** The task loses `runStartedAt`, `run`, the lane details, the stop request and the marks of a superseded or closing run.
 
 #### Pending messages when a run ends
 
@@ -735,6 +737,8 @@ A run can end while the user's messages are still pending, because the worker ne
 This redirect applies only to a run whose worker has read `run-inbox`. The server remembers that for the run, and the worker reads the inbox once right after the process starts. A worker that never reads the inbox would not put the message into a resume prompt.
 
 **A superseded run.** A run that `supersede-task` marked goes to Todo with `next: fresh` however it ends. The server handles it in the same place, for every way out of Running, and it wins over the redirect above: `update-task` to `needs-me` or `done`, `ask`, `wait`, `pause`, `fail`, `stopped` and the user's Take back. The open question, the wait, the pause, the watches and the stop request go, and the task takes the start time the call gave. Pending messages become replies, and no "reached the agent after its run ended" event is written. The task is not put at the top of Todo. A task leaving Running for Backlog, or closed, would clear the mark and stay where it was put, but neither is possible while a task runs: the browser refuses both. So the mark holds for every exit that exists.
+
+**A closing run.** A run that `close-task` marked goes to Done however it ends, `movedBy: machine`, by the same code and for the same exits as a superseded run: `update-task` to `needs-me` or `done`, `ask`, `wait`, `pause`, `fail`, `stopped` and Take back. The open question, the wait, the pause, the watches and the stop request go. Pending messages become replies, and no "reached the agent after its run ended" event is written. A supersede wins: `supersede-task` on a closing run clears the closing, and `close-task` on a superseded run changes nothing.
 
 For any other run, and for the user's own stops (`stopped`, Take back), the pending notes become plain replies and the task goes where it was going. The next Send & continue carries them.
 
@@ -821,6 +825,23 @@ The answer is the task. What happens depends on the status under the lock:
 409 and nothing written when the status differs from `expect`, the task is closed, or it already has this head. The CLI turns a 409 into `exists (changed)`.
 
 The call writes no note. The CLI adds the system note "Superseded by version <v>." with `add-note`, which carries the version text and so must be sealed there.
+
+#### `close-task`
+
+Intake no longer lists the task, and its registration closes whatever the task is doing (`close: "open"`, see [Closing](usage.md#closing)). It needs the `task.close` feature. The CLI falls back to `update-task` for a task in Todo without it.
+
+| Key      | Rule                                 |
+| -------- | ------------------------------------ |
+| `expect` | The status the caller saw. Required. |
+
+The answer is the task. What happens depends on the status under the lock:
+
+- **`todo`, `waiting`, `needs-me`.** The task moves to Done, `movedBy: machine`. The wait, the open question, the pause, `watches` and `watchStops` go.
+- **`running`.** The task stays running. The server sets a stop request as the user's plain Stop does (`stopRequested: true`, no message) and marks the run as closing. When the run ends, it goes to Done, see [the closing run](#pending-messages-when-a-run-ends). The same call again changes nothing. On a run that a newer version superseded it changes nothing at all.
+- **A closed task, or `done`.** The task is returned as it is.
+- **`backlog`.** 409: Backlog is the user's hold.
+
+409 and nothing written when the status differs from `expect`, and for Backlog. The call writes no note. The CLI adds the system note "Closed: no longer listed by intake <name>." with `add-note`, once per task.
 
 #### `configure-task`
 
@@ -1156,6 +1177,7 @@ Returns the user's stop request and the messages not yet handed to the agent, ol
 - With `stopMessage`, the id of one of `messages`, the request is Stop & send. The worker interrupts, hands over all the messages, and the run carries on.
 - Without `stopMessage` the stop is plain. The worker interrupts, ends the run and hands nothing over, so earlier pending messages stay pending.
 - `superseded: true` says the run was superseded (`supersede-task`), so the stop came from a newer version of the task, not from the user. It stays set after `ack-messages` acknowledges the stop, until the task leaves `running`. The worker then writes "Stopped: a newer version superseded this run." with `stopped` instead of "Stopped by you.". The field is absent otherwise and from a server without the `run-inbox.superseded` feature, and a worker treats a missing field as a stop by the user.
+- `closing: true` says `close-task` closed the task while it runs, so the stop came from the task being closed, not from the user. It stays set after `ack-messages` acknowledges the stop, until the task leaves `running`, and is absent while a newer version superseded the run. The worker then writes "Stopped: the task was closed (its intake item went away)." with `stopped`. A server without `task.close` never sends it, and a worker that does not know it says "Stopped by you.".
 
 The worker reads the inbox on every watch tick and whenever the event stream says tasks changed. It answers with `ack-messages`.
 

@@ -24,7 +24,8 @@
 # The script keeps no state. Needs: gh (logged in), a POSIX sh.
 #
 # Environment:
-#   FEEDBACK_COMMAND        the command the task runs, such as a skill invocation. The prompt is then `<command> <PR URL>`.
+#   FEEDBACK_COMMAND        the command the task runs, such as a skill invocation. The prompt is then `<command> <PR URL>`,
+#                           followed by the same two guards as the default: work in a worktree, and ask with `board ask` before acting.
 #                           Default: a plain prompt that asks the agent to go through the feedback and ask before it acts.
 #   FEEDBACK_DELAY_MINUTES  how long after the newest feedback the task starts (default: 30)
 #   FEEDBACK_MAX_AGE_DAYS   feedback older than this many days is not acted on (default: 7), so old PRs make no tasks
@@ -144,11 +145,12 @@ jq_program='
           group: ("pr:" + .url),
           priority: "high",
           title: ("Feedback #" + (.number | tostring) + " " + (((.title // "") | clean)[0:300])),
-          prompt: (if env.GF_COMMAND != "" then env.GF_COMMAND + " " + .url
-            else "Address the review feedback on my PR " + .url
-              + (if ($branch | test("^[A-Za-z0-9_./+-]+$")) then " (branch " + $branch + ")" else "" end)
-              + ".\n\nWork in a worktree for that PR, never in this checkout: use the repository'"'"'s own worktree tooling as its CLAUDE.md describes, or `git worktree add` if it has none."
-              + "\nIn the worktree, find the unresolved feedback on the PR (reviews, comments and the notes of my unsubmitted draft review), propose fixes, and ask me with `board ask` before you apply, commit, push or reply to anything." end),
+          prompt: ((if env.GF_COMMAND != "" then env.GF_COMMAND + " " + .url
+              else "Address the review feedback on my PR " + .url
+                + (if ($branch | test("^[A-Za-z0-9_./+-]+$")) then " (branch " + $branch + ")" else "" end) + "." end)
+            + "\n\nWork in a worktree for that PR, never in this checkout: use the repository'"'"'s own worktree tooling as its CLAUDE.md describes, or `git worktree add` if it has none."
+            + (if env.GF_COMMAND != "" then "\nAsk me with `board ask` before you apply, commit, push or reply to anything."
+              else "\nIn the worktree, find the unresolved feedback on the PR (reviews, comments and the notes of my unsubmitted draft review), propose fixes, and ask me with `board ask` before you apply, commit, push or reply to anything." end)),
           dir: $dirs[$pr.repo | ascii_downcase]
         }
     end

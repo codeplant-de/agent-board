@@ -501,7 +501,7 @@ function describeLines(setting: MachineSetting): string[] {
   return [
     setting.path,
     `  ${setting.description}`,
-    `  type     ${setting.type}${setting.required === true ? ' (required)' : ''}`,
+    `  type     ${[setting.type, ...(setting.alsoTypes ?? [])].join(' or ')}${setting.required === true ? ' (required)' : ''}`,
     `  default  ${setting.defaultText ?? fallback}`,
     ...(limits.length === 0 ? [] : [`  limits   ${limits.join('; ')}`]),
     `  docs     ${docsLink(setting)}`,

@@ -6,6 +6,7 @@ import { CONFIG, task } from '../__tests__/helpers/fakes.mts';
 import { boardDown, keyedBackend, memoryFiles } from '../__tests__/helpers/intake.mts';
 import type { KeyedBackend, MemoryFiles } from '../__tests__/helpers/intake.mts';
 import type { IntakeScript } from '../config/config.mts';
+import type { RunCounts } from './files.mts';
 import { createPipeline } from './pipeline.mts';
 import type { IntakePipeline, RunEnd } from './pipeline.mts';
 
@@ -43,7 +44,7 @@ function harness(
     everyMs: 600_000,
     timeoutMs: 300_000,
     dir: DIR,
-    close: true,
+    close: 'todo',
     ...options.script,
   };
   const backend = keyedBackend(options.tasks ?? []);
@@ -363,6 +364,145 @@ test('an explicit close works in a stream script, and a stream never closes by s
   assert.deepEqual(keysOf(h), [URL2]);
 });
 
+const OPEN = { close: 'open' } as const;
+const notes = (h: Harness): string[] => h.backend.writes.filter((w) => w.startsWith('note'));
+
+test('with close open a clean batch run closes whatever the task is doing, with an expectation of its status', async () => {
+  const known = { a: 'todo1', b: 'resume', c: 'wait', d: 'needs', e: 'run' };
+  const h = harness({
+    script: OPEN,
+    known,
+    tasks: [
+      todo('todo1'),
+      todo('resume', { next: 'resume' }),
+      task({ id: 'wait', status: 'waiting' }),
+      task({ id: 'needs', status: 'needs-me' }),
+      task({ id: 'run', status: 'running' }),
+    ],
+  });
+  const counts = await h.finish();
+  assert.deepEqual(
+    h.backend.writes.filter((w) => w.startsWith('close')),
+    ['close todo1', 'close resume', 'close wait', 'close needs', 'close run (stopping)'],
+  );
+  assert.equal(counts.closed, 4);
+  assert.equal(notes(h).length, 5);
+  assert.match(notes(h)[0] ?? '', /Closed: no longer listed by intake gr\./);
+  assert.deepEqual(keysOf(h), ['e'], 'the running task stays remembered');
+  assert.deepEqual(h.files.keys.get('gr')?.['e'], { id: 'run', lastSeen: '2026-12-01T00:00:00.000Z', closing: true });
+  const said = h.logs.join('\n');
+  assert.match(said, /closed todo1 "a"/);
+  assert.match(said, /closed needs "d"/);
+  assert.match(said, /closing run "e" \(stopping the run\)/);
+});
+
+test('with close open a running task is asked again until it is Done, noted once, and then forgotten', async () => {
+  const h = harness({ script: OPEN, known: { a: 'run' }, tasks: [task({ id: 'run', status: 'running' })] });
+  await h.finish();
+  assert.equal(notes(h).length, 1);
+  const nextRun = (): Promise<RunCounts> =>
+    createPipeline({
+      name: 'gr',
+      script: { command: ['/bin/true'], mode: 'batch', everyMs: 600_000, timeoutMs: 300_000, dir: DIR, close: 'open' },
+      config: () => CONFIG,
+      backend: h.backend,
+      files: h.files,
+      now: () => NOW,
+      log: (line) => h.logs.push(line),
+    }).finish({ exitCode: 0, timedOut: false });
+  await nextRun();
+  assert.equal(notes(h).length, 1, 'no second note');
+  assert.deepEqual(keysOf(h), ['a']);
+  const found = h.backend.tasks[0];
+  assert.ok(found);
+  found.status = 'done';
+  assert.equal((await nextRun()).closed, 1);
+  assert.deepEqual(keysOf(h), []);
+  assert.match(h.logs.at(-1) ?? '', /closed run "a" \(the run ended\)/);
+});
+
+test('with close open Backlog and Done are forgotten like before, and nothing is written', async () => {
+  const h = harness({
+    script: OPEN,
+    known: { a: 'back', b: 'done', c: 'gone' },
+    tasks: [task({ id: 'back', status: 'backlog' }), task({ id: 'done', status: 'done' })],
+  });
+  const counts = await h.finish();
+  assert.equal(counts.closed, 0);
+  assert.deepEqual(h.backend.writes, []);
+  assert.deepEqual(keysOf(h), []);
+  assert.match(h.logs.join('\n'), /not closed back .*it is backlog/);
+});
+
+test('with close open an explicit close line closes a task in Needs me, and a running one keeps its key', async () => {
+  const h = harness({
+    script: OPEN,
+    known: { [URL1]: 't1', [URL2]: 't2' },
+    tasks: [task({ id: 't1', status: 'needs-me' }), task({ id: 't2', status: 'running' })],
+  });
+  await h.feed(JSON.stringify({ close: URL1 }), JSON.stringify({ close: URL2 }));
+  assert.deepEqual(
+    h.backend.writes.filter((w) => w.startsWith('close')),
+    ['close t1', 'close t2 (stopping)'],
+  );
+  assert.deepEqual(keysOf(h), [URL2]);
+});
+
+test('with close open a stream forgets the key of a running task at once: nothing would ever forget it later', async () => {
+  const h = harness({
+    script: { close: 'open', mode: 'stream' },
+    known: { [URL1]: 't1' },
+    tasks: [task({ id: 't1', status: 'running' })],
+  });
+  await h.feed(JSON.stringify({ close: URL1 }));
+  assert.deepEqual(
+    h.backend.writes.filter((w) => w.startsWith('close')),
+    ['close t1 (stopping)'],
+  );
+  assert.deepEqual(keysOf(h), []);
+  assert.match(h.logs.at(-1) ?? '', /^closing t1 .*\(stopping the run\)$/);
+});
+
+test('with close open a task that changed since the listing (409) keeps its key for the next run', async () => {
+  const h = harness({ script: OPEN, known: { a: 't1' }, tasks: [todo('t1')] });
+  h.backend.closeTask = async () => {
+    throw new BackendError('the task is running, not todo', 409);
+  };
+  const counts = await h.finish();
+  assert.equal(counts.failed, 0);
+  assert.deepEqual(keysOf(h), ['a']);
+  assert.match(h.logs.at(-1) ?? '', /changed since the listing; the key stays/);
+});
+
+test('with close open a server without task.close falls back to the Todo-only closing, and says so once', async () => {
+  const h = harness({
+    script: OPEN,
+    known: { a: 't1', b: 't2', c: 't3' },
+    tasks: [todo('t1'), task({ id: 't2', status: 'needs-me' }), todo('t3')],
+  });
+  h.backend.closeTask = async () => {
+    throw Object.assign(new BackendError('the board server does not support closing a task yet'), {
+      missingFeature: 'task.close',
+    });
+  };
+  const counts = await h.finish();
+  assert.equal(counts.closed, 2);
+  assert.deepEqual(
+    h.backend.writes.filter((w) => w.startsWith('status')),
+    ['status t1 -> done', 'status t3 -> done'],
+  );
+  assert.equal(h.logs.filter((line) => line.includes('cannot close a task whatever it is doing')).length, 1);
+  assert.match(h.logs.join('\n'), /not closed t2 .*it is needs-me/);
+  assert.deepEqual(keysOf(h), []);
+});
+
+test('a close line in mode todo still leaves a running task alone', async () => {
+  const h = harness({ known: { [URL1]: 't1' }, tasks: [task({ id: 't1', status: 'running' })] });
+  await h.feed(JSON.stringify({ close: URL1 }));
+  assert.deepEqual(h.backend.writes, []);
+  assert.deepEqual(keysOf(h), []);
+});
+
 test('an explicit close line fails the run when the board cannot be read, and keeps the key', async () => {
   const h = harness({ known: { [URL1]: 't1' }, tasks: [todo('t1')] });
   h.backend.failing.set('getTask', boardDown());
@@ -437,7 +577,7 @@ test("keys written for another command are not this script's: nothing is closed 
   h.files.keys.set('gr', { [URL2]: { id: 't2', lastSeen: '2026-12-01T00:00:00.000Z' } });
   const again = createPipeline({
     name: 'gr',
-    script: { command: ['/bin/true'], mode: 'batch', everyMs: 600_000, timeoutMs: 300_000, dir: DIR, close: true },
+    script: { command: ['/bin/true'], mode: 'batch', everyMs: 600_000, timeoutMs: 300_000, dir: DIR, close: 'todo' },
     config: () => ({ ...CONFIG, dirs: [{ path: DIR }] }),
     backend: h.backend,
     files: h.files,

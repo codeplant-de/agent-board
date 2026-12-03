@@ -214,14 +214,21 @@ test('feedback older than FEEDBACK_MAX_AGE_DAYS makes no task', { skip }, (conte
   assert.deepEqual(summary(lines(context, prs, { FEEDBACK_MAX_AGE_DAYS: '1' }).result.lines), []);
 });
 
-test('FEEDBACK_COMMAND makes the prompt the command and the URL; KEY_PREFIX changes the key', { skip }, (context) => {
-  const { result } = lines(context, [{ n: 1, comments: [{ by: 'bob', ago: 5 }] }], {
-    FEEDBACK_COMMAND: '/my-plugin:check-review-feedback',
-    KEY_PREFIX: 'fb:',
-  });
-  assert.equal(result.lines[0]?.['prompt'], `/my-plugin:check-review-feedback ${url(1)}`);
-  assert.equal(result.lines[0]?.['key'], `fb:${url(1)}`);
-});
+test(
+  'FEEDBACK_COMMAND makes the prompt the command and the URL, then the guards; KEY_PREFIX changes the key',
+  { skip },
+  (context) => {
+    const { result } = lines(context, [{ n: 1, comments: [{ by: 'bob', ago: 5 }] }], {
+      FEEDBACK_COMMAND: '/my-plugin:check-review-feedback',
+      KEY_PREFIX: 'fb:',
+    });
+    const prompt = String(result.lines[0]?.['prompt']);
+    assert.equal(prompt.startsWith(`/my-plugin:check-review-feedback ${url(1)}\n`), true, prompt);
+    assert.match(prompt, /worktree/);
+    assert.match(prompt, /Ask me with `board ask` before you apply, commit, push or reply to anything/);
+    assert.equal(result.lines[0]?.['key'], `fb:${url(1)}`);
+  },
+);
 
 test('every line is one the intake pipeline accepts, whatever the title and branch hold', { skip }, (context) => {
   const { result } = lines(context, [

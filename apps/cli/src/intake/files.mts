@@ -2,7 +2,7 @@
 // separate processes and agree through these files alone:
 //   <state dir>/intake/                  mode 700
 //     .heartbeat                         touched by the unit on every scan; its mtime is the heartbeat
-//     <name>.keys.json                   the script's command and dir, and key -> { id, lastSeen }: the tasks it made, to close them later
+//     <name>.keys.json                   the script's command and dir, and key -> { id, lastSeen, closing? }: the tasks it made, to close them later
 //     <name>.status.json                 what the last run (or the running one) did
 //     <name>.lock                        the pid that runs the script now, there from its start to its end
 //   <log dir>/intake/<name>.log          what the unit logged of each run, with one rotated copy <name>.log.1
@@ -38,6 +38,8 @@ export interface KeyEntry {
   id: string;
   // The last run that listed the key (scheduled it or kept it).
   lastSeen: string;
+  // Closing mode "open": the task was asked to close while it ran, and is Done once its run ends. The key stays until then.
+  closing?: true;
 }
 
 export type KeyState = Record<string, KeyEntry>;
@@ -172,7 +174,12 @@ function readKeysFile(raw: unknown, identity: string): KeyState {
   return Object.fromEntries(
     Object.entries(raw['keys']).flatMap(([key, entry]) =>
       isRecord(entry) && typeof entry['id'] === 'string' && isIso(entry['lastSeen'])
-        ? [[key, { id: entry['id'], lastSeen: entry['lastSeen'] }]]
+        ? [
+            [
+              key,
+              { id: entry['id'], lastSeen: entry['lastSeen'], ...(entry['closing'] === true ? { closing: true } : {}) },
+            ],
+          ]
         : [],
     ),
   );

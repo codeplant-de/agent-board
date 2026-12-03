@@ -27,6 +27,8 @@ interface FakePr {
   requests?: FakeRequest[];
   // How long ago the newest review-request change was; null: the PR has no such event.
   changedMinutesAgo?: number | null;
+  state?: string;
+  isDraft?: boolean;
 }
 
 type FakeRequest = { user: string } | { team: string; org?: string } | { bot: string };
@@ -54,8 +56,12 @@ function searchAnswer(prs: FakePr[]): string {
       author = 'alice',
       requests = [{ user: ME }],
       changedMinutesAgo = 60,
+      state = 'OPEN',
+      isDraft = false,
     }) => ({
       url: url(n, repo),
+      state,
+      isDraft,
       reviewRequests: { nodes: requests.map((request) => ({ requestedReviewer: reviewer(request, repo) })) },
       timelineItems: { nodes: changedMinutesAgo === null ? [] : [{ createdAt: ago(changedMinutesAgo) }] },
       number: n,
@@ -376,3 +382,19 @@ test('every owner is asked for your teams once', { skip }, (context) => {
   assert.equal(asked.match(/org=acme/g)?.length, 1);
   assert.equal(asked.match(/org=other/g)?.length, 1);
 });
+
+test(
+  'a PR that is merged, closed or a draft by now prints nothing, whatever the search index says',
+  { skip },
+  (context) => {
+    const fx = fixture(context, [
+      { n: 1, state: 'MERGED' },
+      { n: 2, state: 'CLOSED' },
+      { n: 3, isDraft: true },
+      { n: 4 },
+    ]);
+    const result = fx.run();
+    assert.equal(result.code, 0, result.err);
+    assert.deepEqual(summary(result.lines), [`schedule ${url(4)}`]);
+  },
+);

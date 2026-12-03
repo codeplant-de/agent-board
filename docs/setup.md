@@ -218,24 +218,30 @@ The CLI alone changes. `board config schema --write` saves `config.schema.json` 
 
 ### Intake examples for your own PRs, and a stricter github-reviews
 
-The CLI alone changes, and no version number is raised. Two new examples, `github-merge-ready.sh` and `github-feedback.sh`, turn your own PRs into intake lines (see [Merge-ready and feedback on your own PRs](usage.md#merge-ready-and-feedback-on-your-own-prs)). They need the `group` field of a script line (`task.group`, see below) and are meant for `--close todo`, the default. `github-reviews.sh` now checks the review request live (it must still name you or a team of yours, and be at least 10 minutes old), and is meant for `--close open`.
+Two new examples, `github-merge-ready.sh` and `github-feedback.sh`, turn your own PRs into intake lines (see [Merge-ready and feedback on your own PRs](usage.md#merge-ready-and-feedback-on-your-own-prs)). They need the `group` field of a script line (server feature `task.group`, see below) and are meant for `--close todo`, the default. `github-reviews.sh` now checks the review request live (it must still name you or a team of yours, and be at least 10 minutes old), and is meant for `--close open`, which needs the server feature `task.close` and a CLI that has `board intake add --close` (see [Closing modes of intake](#closing-modes-of-intake-cli-0360) below). Update the server first. No version number is raised by the examples themselves.
 
 **Moving from the timer scripts that scheduled themselves.** If you ran `github-merge-ready.sh` or `github-feedback.sh` from a timer of your own, do this on each machine:
 
 1. Disable the old timer: `systemctl --user disable --now <name>.timer`, then delete its unit files and run `systemctl --user daemon-reload`.
 2. Replace each script with the new one: `board example github-merge-ready.sh > ~/.local/bin/github-merge-ready.sh`, and the same for `github-feedback.sh`.
-3. Register them as in [Merge-ready and feedback on your own PRs](usage.md#merge-ready-and-feedback-on-your-own-prs), with the arguments the timers gave. The old scripts' own settings carry over as environment: set `FEEDBACK_COMMAND` and `MERGE_READY_COMMAND` to the skill invocations they had hard-wired (give the timer's environment to `systemctl --user edit agent-board-intake-scripts`, or wrap the script in a small shell file that exports them).
+3. Register them as in [Merge-ready and feedback on your own PRs](usage.md#merge-ready-and-feedback-on-your-own-prs), with the arguments the timers gave. The old scripts' own settings carry over as environment: set `FEEDBACK_COMMAND` and `MERGE_READY_COMMAND` to the skill invocations they had hard-wired (the feedback prompt then keeps the worktree and `board ask` sentences after the command) (give the timer's environment to `systemctl --user edit agent-board-intake-scripts`, or wrap the script in a small shell file that exports them).
 4. Delete the old state files in `~/.local/state/agent-board`: `github-merge-ready.tsv` and `github-feedback.tsv`.
 
 The keys keep their prefixes, `merge-ready:` and `pr-feedback:`, so the tasks that exist keep deduping. The intake unit starts with no remembered tasks, though: it learns a task's id only when it schedules the key again. A Todo task of a PR that stops needing work before the first intake run is not closed by it. Close such a task by hand (`board move <task> done`).
 
-To move an existing `github-reviews` registration to the stricter closing, run `board intake add github-reviews --replace --every 10m --close open -- <the same command>`. `--replace` forgets the remembered keys (see [Closing](usage.md#closing)), so close a Todo review of a PR that is gone by hand.
+To move an existing `github-reviews` registration to the stricter closing, run `board intake add github-reviews --replace --every 10m --close open -- <the same command>`. With the same command and directory the remembered keys stay.
 
 ### Concurrency groups (CLI 0.36.0)
 
 A new server feature, `task.group`, and a new migration (`task.group_index`). Tasks that name the same group never run at the same time; see [Groups](usage.md#groups). Update the server first. A server without `task.group` makes `board schedule --group` and `board add --group` refuse with "the board server does not support concurrency groups yet; update the board server", and a script line with a `group` field fails for that line alone (counted and logged as `failed`).
 
 An older CLI keeps working. It does not know `group`, but it reads `held` and skips a held task, so its dispatcher respects the groups of tasks made by newer CLIs. It cannot show why: it says "waits for a free slot of its schedule" even for a hold by a group.
+
+### Closing modes of intake (CLI 0.36.0)
+
+A new server feature, `task.close`, a new `close` value for intake scripts and the flag `board intake add --close <todo|open>`. In `config.json`, `intakeScripts.<name>.close` takes `true` (the same as `"todo"`, today's behaviour), `false`, `"todo"` or `"open"`. A migration adds a column to `task`. Nothing changes for the scripts and tasks you have, and `MIN_CLIENT` stays where it is.
+
+Update the server first. A server without `task.close` makes mode `open` close only what mode `todo` closes, and the unit says so once per run. An older CLI refuses a config with `"close": "open"`, so set it only after every CLI that reads the file is updated. `board intake list` and `board intake list --json` show the mode (`"close": "todo"` where it said `true`).
 
 ### Titles you can rename, and agent-written titles (CLI 0.35.0)
 

@@ -15,7 +15,7 @@ const script: IntakeScript = {
   everyMs: 600_000,
   timeoutMs: 60_000,
   dir: '/work',
-  close: true,
+  close: 'todo',
 };
 
 function setup(overrides: Partial<IntakeScript> = {}) {

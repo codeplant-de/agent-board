@@ -25,7 +25,8 @@
 # `Merge-ready #<n> <title> (<reason>)`, and `dir`, the repository's checkout on this machine (`~` is expanded, and the directory
 # must be one that `board dirs` lists). When the script ends with exit code 0, the intake unit closes the Todo task of every key it
 # did not print. When the search fails the script exits 1, and nothing is closed. A check lookup that fails for one PR only logs to
-# stderr and keeps that PR.
+# stderr and keeps that PR, as does a PR with more than 100 checks (only the first 100 can be read). A cancelled, timed out or
+# action-required check counts as failed, a stale one as still running.
 # The script keeps no state. Needs: gh (logged in), a POSIX sh.
 #
 # Environment:
@@ -142,16 +143,16 @@ checks_query='query($owner: String!, $name: String!, $n: Int!) {
 # shellcheck disable=SC2016 # the program's $variables are jq's
 checks_jq='
   .data.repository.pullRequest.commits.nodes[-1].commit.statusCheckRollup.contexts as $contexts
-  | if $contexts.pageInfo.hasNextPage then "unknown"
+  | if $contexts.pageInfo.hasNextPage then "toomany"
     else
       ([$contexts.nodes[] | select(. != null)]) as $all
       | ([$all[] | select(.isRequired == true)]) as $required
       | (if ($required | length) > 0 then $required else $all end) as $set
       | def failed: if .__typename == "CheckRun"
-          then (.conclusion // "") | IN("FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE")
+          then (.conclusion // "") | IN("FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED")
           else (.state // "") | IN("FAILURE", "ERROR") end;
         def running: if .__typename == "CheckRun"
-          then (.status // "") != "COMPLETED" or (.conclusion // "") == "ACTION_REQUIRED"
+          then (.status // "") != "COMPLETED" or (.conclusion // "") == "STALE"
           else (.state // "") | IN("PENDING", "EXPECTED") end;
         if ($set | length) == 0 then "pending"
         elif ($set | any(failed)) then "fail"
@@ -162,7 +163,8 @@ checks=
 while IFS="$tab" read -r number owner name sha pr_url; do
   [ -n "$number" ] || continue
   if word=$(gh api graphql -f query="$checks_query" -f owner="$owner" -f name="$name" -F n="$number" --jq "$checks_jq" 2>&1) &&
-    case $word in fail | pending | pass | unknown) true ;; *) false ;; esac; then
+    case $word in fail | pending | pass | toomany) true ;; *) false ;; esac; then
+    [ "$word" = toomany ] && echo "github-merge-ready: $pr_url has more than 100 checks, so its state is not read; the PR is kept" >&2
     checks="$checks$pr_url$tab$sha$tab$word$newline"
   else
     echo "github-merge-ready: cannot read the checks of $pr_url: $(printf '%s' "$word" | head -n 1)" >&2
@@ -200,7 +202,7 @@ if ! gh api graphql --paginate -f query="$search_query" -f q="$search" --jq "$jq
           autoDone: true,
           title: ("Merge-ready #" + (.number | tostring) + " " + (((.title // "") | clean)[0:300]) + " (" + $why + ")"),
           prompt: (if $command != "" then $command + " " + .url + " --trigger " + $trigger
-            else "Make my PR " + .url + " merge-ready. It targets " + ((.baseRefName // "its base branch") | clean) + ". Trigger: head " + $sha + ", reason: "
+            else "Make my PR " + .url + " merge-ready. It targets " + (if ((.baseRefName // "") | test("^[A-Za-z0-9_./+-]+$")) then .baseRefName else "its base branch" end) + ". Trigger: head " + $sha + ", reason: "
               + (if $why == "conflict" then "it has merge conflicts with its base."
                 else "a required check failed (all checks when its base requires none)." end)
               + "\n\nWork in a worktree for that PR, never in this checkout: use the repository'"'"'s own worktree tooling as its CLAUDE.md describes, or `git worktree add` if it has none."
