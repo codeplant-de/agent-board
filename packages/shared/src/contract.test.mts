@@ -1256,6 +1256,9 @@ test('the run inbox answer and the acknowledgement are checked', () => {
   assert.equal(parseWireRunInbox({ stop: true, superseded: true, messages: [] }).superseded, true);
   assert.equal('superseded' in parseWireRunInbox({ stop: true, superseded: false, messages: [] }), false);
   assert.throws(() => parseWireRunInbox({ stop: true, superseded: 'yes', messages: [] }), ContractError);
+  assert.equal(parseWireRunInbox({ stop: true, closing: true, messages: [] }).closing, true);
+  assert.equal('closing' in parseWireRunInbox({ stop: true, closing: false, messages: [] }), false);
+  assert.throws(() => parseWireRunInbox({ stop: true, closing: 'yes', messages: [] }), ContractError);
   assert.equal(parseWireNote({ ...note, queued: true }).queued, true);
   assert.throws(() => parseWireNote({ ...note, queued: 1 }), ContractError);
   assert.throws(() => parseWireRunInbox({ stop: 'yes', messages: [] }), ContractError);

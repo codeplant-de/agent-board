@@ -597,6 +597,7 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
         ...(ack.stop === true || inbox.stopMessage === undefined ? {} : { stopMessage: inbox.stopMessage }),
         // As on the server: the supersede mark stays until the run leaves Running.
         ...(inbox.superseded === true ? { superseded: true } : {}),
+        ...(inbox.closing === true ? { closing: true } : {}),
         messages: inbox.messages.filter((message) => !ack.ids.includes(message.id)),
       });
     },

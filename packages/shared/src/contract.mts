@@ -280,6 +280,9 @@ export interface RunInbox {
   // The stop comes from a newer version of the keyed task (`board schedule --supersede`), not from the user. Absent from a
   // server without the `run-inbox.superseded` feature.
   superseded?: boolean;
+  // The stop comes from `close-task` (the task was closed while it ran), not from the user. Absent from a server without the
+  // `task.close` feature, and while a newer version superseded the run.
+  closing?: boolean;
   messages: Note[];
 }
 
@@ -689,6 +692,7 @@ export interface WireRunInbox {
   stop: boolean;
   stopMessage?: string;
   superseded?: boolean;
+  closing?: boolean;
   messages: WireNote[];
 }
 
@@ -1641,10 +1645,14 @@ export function parseWireRunInbox(value: unknown): WireRunInbox {
   const superseded = obj['superseded'];
   if (superseded !== undefined && typeof superseded !== 'boolean')
     throw new ContractError('run-inbox result.superseded must be a boolean');
+  const closing = obj['closing'];
+  if (closing !== undefined && typeof closing !== 'boolean')
+    throw new ContractError('run-inbox result.closing must be a boolean');
   return {
     stop: boolean(obj, 'stop', 'run-inbox result'),
     ...(stopMessage === undefined ? {} : { stopMessage }),
     ...(superseded === true ? { superseded } : {}),
+    ...(closing === true ? { closing } : {}),
     messages: obj['messages'].map(parseWireNote),
   };
 }

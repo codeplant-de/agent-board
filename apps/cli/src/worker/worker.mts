@@ -464,6 +464,8 @@ async function runTask(
   let endedByStop = false;
   // The stop came from a newer version of the keyed task (`board schedule --supersede`), not from the user.
   let endedBySupersede = false;
+  // The stop came from `close-task`: the task was closed while it ran.
+  let endedByClose = false;
   let pauseTold = false;
   const logFailure = (what: string, error: unknown): void => {
     deps.appendLog(taskId, `${what}: ${errorText(error)}`);
@@ -517,7 +519,9 @@ async function runTask(
         taskId,
         inbox.superseded === true
           ? 'a newer version superseded the run: interrupted the agent'
-          : 'the user asked to stop: interrupted the agent',
+          : inbox.closing === true
+            ? 'the task was closed: interrupted the agent'
+            : 'the user asked to stop: interrupted the agent',
       );
     }
     const ids = plainStop ? [] : await handOver(live, inbox);
@@ -526,6 +530,7 @@ async function runTask(
       live.stop();
       endedByStop = true;
       if (inbox.superseded === true) endedBySupersede = true;
+      else if (inbox.closing === true) endedByClose = true;
     }
     if (ids.length === 0 && !inbox.stop) return;
     try {
@@ -769,7 +774,11 @@ async function runTask(
       if (after.status === 'running')
         await backend.stopped(
           task.id,
-          endedBySupersede ? 'Stopped: a newer version superseded this run.' : 'Stopped by you.',
+          endedBySupersede
+            ? 'Stopped: a newer version superseded this run.'
+            : endedByClose
+              ? 'Stopped: the task was closed (its intake item went away).'
+              : 'Stopped by you.',
         );
       return;
     }

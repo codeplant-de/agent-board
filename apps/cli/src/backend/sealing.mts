@@ -488,12 +488,13 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
       return { applied, task: await opened(task, openTask) };
     },
     async runInbox(id) {
-      const { stop, stopMessage, superseded, messages } = await inner.runInbox(id);
+      const { stop, stopMessage, superseded, closing, messages } = await inner.runInbox(id);
       const resolvedKeys = await getKeys();
       return {
         stop,
         ...(stopMessage === undefined ? {} : { stopMessage }),
         ...(superseded === true ? { superseded } : {}),
+        ...(closing === true ? { closing } : {}),
         messages: await Promise.all(messages.map((note) => openThreadNote(resolvedKeys, id, note))),
       };
     },

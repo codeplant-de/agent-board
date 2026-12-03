@@ -96,10 +96,13 @@ describe('close-task', () => {
     expect(await row(id)).toMatchObject({ closeOnStop: true, requeueOnStop: false });
     const { json } = await ctx.call('run-inbox', { id });
     expect(json.result).toMatchObject({ stop: true, messages: [] });
+    expect(json.result).toMatchObject({ closing: true });
     expect(json.result).not.toHaveProperty('superseded');
     const asked = (await row(id)).stopRequestedAt;
     await close(id, 'running');
     expect((await row(id)).stopRequestedAt).toEqual(asked);
+    await ctx.call('ack-messages', { id, body: { ids: [], stop: true } });
+    expect((await ctx.call('run-inbox', { id })).json.result).toMatchObject({ stop: false, closing: true });
   });
 
   it("turns the user's pending Stop & send into a plain stop", async () => {
@@ -173,6 +176,8 @@ describe('close-task', () => {
     const id = await running();
     await close(id, 'running');
     await ctx.call('supersede-task', { id, body: { head: 'sha2', expect: 'running' } });
+    expect((await ctx.call('run-inbox', { id })).json.result).toMatchObject({ superseded: true });
+    expect((await ctx.call('run-inbox', { id })).json.result).not.toHaveProperty('closing');
     await ctx.call('ack-messages', { id, body: { ids: [], stop: true } });
     await ctx.call('stopped', { id, body: 'Stopped.' });
     expect(await row(id)).toMatchObject({ status: 'todo', next: 'fresh', closeOnStop: false, requeueOnStop: false });
@@ -184,6 +189,7 @@ describe('close-task', () => {
     const answer = await close(id, 'running');
     expect(answer.status).toBe(200);
     expect(await row(id)).toMatchObject({ closeOnStop: false, requeueOnStop: true });
+    expect((await ctx.call('run-inbox', { id })).json.result).not.toHaveProperty('closing');
     await ctx.call('stopped', { id, body: 'Stopped.' });
     expect(await row(id)).toMatchObject({ status: 'todo', next: 'fresh' });
   });
