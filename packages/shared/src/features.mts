@@ -36,6 +36,7 @@ export const ADDED_SERVER_FEATURES = [
   'schedule.update',
   'agents.shared',
   'task.effort',
+  'task.title',
   'task.supersede',
 ] as const;
 
@@ -74,6 +75,7 @@ export const SERVER_FEATURE_LABELS: Record<ServerFeature, string> = {
   'schedule.update': 'changing every setting of a schedule',
   'agents.shared': 'agent definitions held on the board',
   'task.effort': 'choosing an effort level',
+  'task.title': 'renaming a task and agent-written titles',
   'task.supersede': 'superseding',
   wait: 'waiting',
 };

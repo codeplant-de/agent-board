@@ -118,13 +118,23 @@ export type UnreadableField = 'title' | 'input' | 'workdir' | 'agent' | 'watches
 // What a client shows where it could not open a title or a text. Never used as data: an unreadable input is empty, and
 // the task's `unreadable` list says so.
 export const UNREADABLE_TITLE = '(cannot decrypt this title)';
+
+// Where the title a task shows came from: the user typed or renamed it, the agent wrote it after its first turn, or it is
+// the first line of the prompt because nobody named the task.
+export type TitleSource = 'user' | 'agent' | 'default';
 export const UNREADABLE_TEXT = '(cannot decrypt this text)';
 
 export interface Task {
   id: string;
   // The readable fields below hold a placeholder (title), an empty string (input) or null (workdir) when the client could
   // not open them; `unreadable` names those fields. A task whose input or workdir is unreadable must never be run.
+  // The effective title: the agent's while the user left the title unset and the agent wrote one, else the stored title.
   title: string;
+  // Whether the title came from the user. False: the stored title is the prompt's first line and an agent may write a better one.
+  // Absent from a server without `task.title`, which reads as true.
+  titleSet: boolean;
+  // Where `title` came from.
+  titleBy: TitleSource;
   input: string;
   // Derived from the prompt and the creator by `taskLabels`; the board does not store them.
   labels: string[];
@@ -281,6 +291,9 @@ export interface TaskDraft {
   // The task's id, chosen by the client because its sealed fields are bound to it; the sealing backend makes one when it is absent.
   id?: string;
   title: string;
+  // False when the title is only the prompt's first line, so that the agent names the task after its first turn. Default: true.
+  // The server refuses it without the `task.title` feature, which a client checks first.
+  titleSet?: boolean;
   input: string;
   // Default: todo. A task an agent proposes is always created in backlog, whatever it names.
   status?: DraftStatus;
@@ -486,6 +499,12 @@ export interface Backend {
   // The user's new title and prompt for a task of theirs that has not started (the board refuses with 409 otherwise); the
   // old text stays in a note of the user's on the task. Only the user's own CLI calls this, never a run.
   editPrompt(id: string, edit: PromptEdit): Promise<Task>;
+  // The user's new title for a task in any status: the old one stays in a note of the user's. A string is the user's own title;
+  // null gives the title back to the agent (the prompt's first line stands until it writes one). Only the user's own CLI calls
+  // this, never a run.
+  renameTask(id: string, rename: TitleRename): Promise<Task>;
+  // The agent's title for its own task, once, after its first turn; refused (409) when the user set a title or one is there already.
+  setAgentTitle(id: string, title: string): Promise<void>;
   // The user's new title and prompt for a schedule, and with `settings` every other setting too: every later run takes them,
   // and the pending card too while it has not started.
   editSchedule(id: string, edit: ScheduleEdit): Promise<EditScheduleResult>;
@@ -587,7 +606,7 @@ export type UsageOnBoard = DirsOnBoard;
 // returns may also be legacy plain text from before encryption; only what a client sends is checked to be sealed.
 
 type SealedTaskFields = 'title' | 'input' | 'workdir' | 'agent' | 'labels' | 'unreadable';
-type OpenedTaskFields = 'prs' | 'promptPrState' | 'watches' | 'watchEvents' | 'watchStops';
+type OpenedTaskFields = 'prs' | 'promptPrState' | 'watches' | 'watchEvents' | 'watchStops' | 'titleSet' | 'titleBy';
 
 /** What the states of `set-pr-states` and `setPrStates` name: the prompt's PR, and reported PRs by the id of their row. */
 export interface PrStates {
@@ -607,6 +626,8 @@ export interface WireTaskPr {
 // null, and `prState` the state of the newest one, or of the prompt's PR while there is none. A server without `task.pr` leaves
 // out `pr`, and without `task.pr-state` `prState`. `agent` is the sealed "agent"; the server leaves it out of a task without one.
 // A server with `task.watches` answers `watches` (the sealed "watches", null for none) and `watchStops`; one without leaves both out.
+// A server with `task.title` answers `titleSet` (false: the stored `title` is the prompt's first line) and `agentTitle` (the sealed
+// agent title, null for none); one without leaves both out, which reads as a title the user set.
 export type WireTask = Omit<Task, SealedTaskFields | OpenedTaskFields> & {
   title: string;
   input: string;
@@ -618,6 +639,8 @@ export type WireTask = Omit<Task, SealedTaskFields | OpenedTaskFields> & {
   promptPrState?: PrState | null;
   watches?: string | null;
   watchStops?: string[];
+  titleSet?: boolean;
+  agentTitle?: string | null;
 };
 
 export type WireSchedule = Omit<Schedule, 'title' | 'input' | 'workdir' | 'agent' | 'unreadable'> & {
@@ -680,9 +703,17 @@ export interface TaskConfigChange {
   seal?: PatchSealing;
 }
 
+// A new title, as the user wrote it; null leaves the naming to the agent.
+export interface TitleRename {
+  title: string | null;
+}
+
 // A new title and prompt, as the user wrote them.
 export interface PromptEdit {
   title: string;
+  // False keeps the title unset: it is the prompt's first line, and the agent may name the task after its first turn. Absent
+  // means true, which a server without `task.title` also reads; a client sends false only to a server that has the feature.
+  titleSet?: boolean;
   input: string;
 }
 
@@ -738,9 +769,23 @@ export interface EditScheduleResult {
   pending: PendingCardOutcome;
 }
 
+// The body of rename-task: the title sealed under the task's row as the user's, whether it is the user's own (`titleSet`; false is
+// the prompt's first line, which hands the naming back to the agent), and `note` the user's note with the old title.
+export interface WireRename {
+  title: string;
+  titleSet: boolean;
+  note: WireNoteInput;
+}
+
+// The body of set-title: the title sealed under the task's agent binding.
+export interface WireAgentTitle {
+  title: string;
+}
+
 // The body of edit-prompt: the title and prompt sealed under the task's row, and `previous` the user's note with the old text.
 export interface WirePromptEdit {
   title: string;
+  titleSet?: boolean;
   input: string;
   previous: WireNoteInput;
 }
@@ -907,6 +952,8 @@ export interface WireBackend {
   supersedeTask(id: string, body: WireSupersede): Promise<WireTask>;
   configureTask(id: string, body: WireTaskConfig): Promise<WireTask>;
   editPrompt(id: string, body: WirePromptEdit): Promise<WireTask>;
+  renameTask(id: string, body: WireRename): Promise<WireTask>;
+  setAgentTitle(id: string, body: WireAgentTitle): Promise<void>;
   editSchedule(id: string, body: WireScheduleEdit): Promise<WireEditScheduleResult>;
   claimTask(id: string, machine: string): Promise<WireTask | undefined>;
   addNote(
@@ -1357,6 +1404,8 @@ export function parseWireTask(value: unknown): WireTask {
       : { promptPrState: PR_STATES.find((state) => state === obj['promptPrState']) ?? null }),
     ...(obj['watches'] === undefined ? {} : { watches: nullableString(obj, 'watches', 'task') }),
     ...(obj['watchStops'] === undefined ? {} : { watchStops: wireWatchStops(obj['watchStops']) }),
+    ...(obj['titleSet'] === undefined ? {} : { titleSet: boolean(obj, 'titleSet', 'task') }),
+    ...(obj['agentTitle'] === undefined ? {} : { agentTitle: nullableString(obj, 'agentTitle', 'task') }),
     next: member(obj, 'next', 'task', NEXT_RUNS),
     head: obj['head'] === null ? null : head(obj['head'], 'task'),
     openQuestion: boolean(obj, 'openQuestion', 'task'),
@@ -1828,6 +1877,7 @@ export function parseWireTaskDraft(value: unknown): WireTaskDraft {
     [
       'id',
       'title',
+      'titleSet',
       'input',
       'status',
       'priority',
@@ -1856,6 +1906,7 @@ export function parseWireTaskDraft(value: unknown): WireTaskDraft {
   if ('model' in obj) draft.model = modelName(obj, 'draft');
   if ('effort' in obj) draft.effort = effortLevel(obj, 'draft');
   if ('lane' in obj) draft.lane = laneName(obj, 'draft');
+  if ('titleSet' in obj) draft.titleSet = boolean(obj, 'titleSet', 'draft');
   if ('autoDone' in obj) draft.autoDone = boolean(obj, 'autoDone', 'draft');
   if ('dedupeKey' in obj) draft.dedupeKey = parseBlindIndex(obj['dedupeKey'], 'draft.dedupeKey');
   if ('parentId' in obj) draft.parentId = safeId(string(obj, 'parentId', 'draft'), 'draft.parentId');
@@ -2032,12 +2083,31 @@ export function parseWireTaskConfig(value: unknown): WireTaskConfig {
 // Body of edit-prompt: the sealed title and prompt, and the user's note that keeps the old ones.
 export function parseWirePromptEdit(value: unknown): WirePromptEdit {
   const obj = record(value, 'prompt edit');
-  rejectUnknownKeys(obj, ['title', 'input', 'previous'], 'prompt edit');
+  rejectUnknownKeys(obj, ['title', 'titleSet', 'input', 'previous'], 'prompt edit');
   return {
     title: sealedField(obj, 'title', 'prompt edit', 'title'),
+    ...('titleSet' in obj ? { titleSet: boolean(obj, 'titleSet', 'prompt edit') } : {}),
     input: sealedField(obj, 'input', 'prompt edit', 'input'),
     previous: parseWireNoteInput(obj['previous'], 'prompt edit.previous'),
   };
+}
+
+// Body of rename-task: the sealed title, whether it is the user's own, and the user's note that keeps the old one.
+export function parseWireRename(value: unknown): WireRename {
+  const obj = record(value, 'rename');
+  rejectUnknownKeys(obj, ['title', 'titleSet', 'note'], 'rename');
+  return {
+    title: sealedField(obj, 'title', 'rename', 'title'),
+    titleSet: boolean(obj, 'titleSet', 'rename'),
+    note: parseWireNoteInput(obj['note'], 'rename.note'),
+  };
+}
+
+// Body of set-title: the agent's sealed title.
+export function parseWireAgentTitle(value: unknown): WireAgentTitle {
+  const obj = record(value, 'agent title');
+  rejectUnknownKeys(obj, ['title'], 'agent title');
+  return { title: sealedField(obj, 'title', 'agent title', 'title') };
 }
 
 function parseScheduleRepeat(value: unknown, what: string): ScheduleRepeat {

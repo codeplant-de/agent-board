@@ -493,6 +493,9 @@ function nextWaitDue({ config, waits, watches, now }: DispatchDeps, tasks: Task[
   return times;
 }
 
+/** How soon dispatch looks again while a worker is still alive for a task that no longer runs. */
+const LINGERING_LOOK_MS = 5_000;
+
 function earliest(times: Date[]): Date | undefined {
   return times.reduce<Date | undefined>((first, at) => (first === undefined || at < first ? at : first), undefined);
 }
@@ -739,12 +742,15 @@ export async function runDispatch(given: DispatchDeps): Promise<void> {
     now: deps.now(),
   });
   const usageReset = held.length > 0 ? earliestReset(reached) : undefined;
+  // A worker that outlives its task's run (it still writes a title) holds its slot and blocks a quick restart: look again soon.
+  const lingering = activeWorkers.some((id) => listed.find((task) => task.id === id)?.status !== 'running');
   const next = earliest([
     ...delayed,
     ...nextWaitDue(deps, tasks),
     ...(polled ? nextWatchDue(deps.watches.all()) : []),
     ...(pauseAt === undefined ? [] : [pauseAt]),
     ...(usageReset === undefined ? [] : [usageReset]),
+    ...(lingering ? [new Date(deps.now().getTime() + LINGERING_LOOK_MS)] : []),
   ]);
   if (!deps.dryRun) files.writeNextDue(next);
   log(

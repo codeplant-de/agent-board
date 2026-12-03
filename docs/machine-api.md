@@ -143,6 +143,7 @@ Capabilities and vocabulary have names. An additive change then needs no version
 | `schedule.update`         | The `settings` key of `edit-schedule`, see [`edit-schedule`](#edit-schedule).                                                                   |          |
 | `agents.shared`           | The `get-agents` and `set-agents` commands and `agentsVersion` in the `version` answer, see [Shared agents](#shared-agents).                    |          |
 | `task.effort`             | The `effort` key of `add-task`, `add-schedule`, `configure-task` and the `settings` of `edit-schedule`, and the field of a task and a schedule. |          |
+| `task.title`              | The `rename-task` and `set-title` commands, the `titleSet` key of `add-task` and `edit-prompt`, and `titleSet` and `agentTitle` on a task.      |          |
 | `task.supersede`          | The `supersede-task` command, see [`supersede-task`](#supersede-task).                                                                          |          |
 
 - The baseline (`BASELINE_SERVER_FEATURES`) is what the server of contract 9 has. A server that answers no `features` key is taken to have exactly the baseline.
@@ -223,7 +224,7 @@ The stream says "look at the board again" and carries no data. The CLI then read
 
 **What sends an event.** `event: tasks` with an empty `data:` follows a committed change to a task or a schedule:
 
-- these commands: `add-task`, `update-task`, `configure-task`, `claim-task`, `add-note`, `add-pr`, `remove-pr`, `set-pr`, `ask`, `pause`, `stopped`, `fail`, `wait`, `wake`, `edit-prompt`, `add-schedule`, `update-schedule`, `edit-schedule` and `remove-schedule`;
+- these commands: `add-task`, `update-task`, `configure-task`, `claim-task`, `add-note`, `add-pr`, `remove-pr`, `set-pr`, `ask`, `pause`, `stopped`, `fail`, `wait`, `wake`, `edit-prompt`, `rename-task`, `set-title`, `add-schedule`, `update-schedule`, `edit-schedule` and `remove-schedule`;
 - `set-agents`, so that every machine's listener ticks and applies the new version at once;
 - any change to a task or schedule from the UI.
 
@@ -353,24 +354,28 @@ The fields of the example are required, with these exceptions:
 | `watches`              | the task has none, or no `task.watches`     | `null`                          |
 | `watchStops`           | the server lacks `task.watches`             | `[]`                            |
 | `forkOf`               | the task is no fork, or no `task.fork`      | not a fork                      |
+| `titleSet`             | the server lacks `task.title`               | `true`                          |
+| `agentTitle`           | the server lacks `task.title`               | `null`                          |
 
 The CLI's plaintext `Task` adds `labels` and `unreadable`.
 
 ### Identity and content
 
-| Field           | Meaning                                                                                                                                                     |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`            | Opaque and stable for the life of the task. The client that makes the task chooses it: 12 random characters.                                                |
-| `title`         | Sealed for the task, or for its schedule on an occurrence. One line, shown in lists.                                                                        |
-| `input`         | Sealed for the task and its creator, or for its schedule and `user` on an occurrence. What to work on.                                                      |
-| `createdBy`     | `user`, `agent` or `intake`. Part of the context of `input`, so a changed value makes the task unreadable.                                                  |
-| `agent`         | Sealed, or absent. The name of the agent the task runs as. Needs `task.agent`.                                                                              |
-| `model`         | The Claude model of the task's runs, or `null` for claude's default. Clear, not sealed: it is a choice, not content.                                        |
-| `effort`        | The effort level of the task's runs, or `null` for claude's default. Clear, not sealed: it is a choice, not content. Needs `task.effort`.                   |
-| `requestedLane` | The lane the user asked for, or `null` for the default lane. Clear, not sealed: it is routing. Needs `task.lane`. Not the lane it runs in, which is `lane`. |
-| `head`          | The blind index (`abh1.…`) of `head:<sha>` for the version a task was made for (`board schedule --version`), or `null`.                                     |
-| `autoDone`      | Whether the task's agent may move it to Done itself. Clear, not sealed: it is a choice, not content. Needs `task.auto-done`.                                |
-| `forkOf`        | The id of the task this one was forked from, or absent. Clear. Needs `task.fork`.                                                                           |
+| Field           | Meaning                                                                                                                                                                                          |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`            | Opaque and stable for the life of the task. The client that makes the task chooses it: 12 random characters.                                                                                     |
+| `title`         | Sealed for the task, or for its schedule on an occurrence. One line, shown in lists. Under `titleSet: false` it is the prompt's first line, and the title shown is `agentTitle` when that opens. |
+| `titleSet`      | Whether `title` is the user's own. `false`: the user left it unset, and the agent may write `agentTitle` once. Clear, not sealed. Needs `task.title`; absent counts as `true`.                   |
+| `agentTitle`    | The sealed title the task's agent wrote, or `null`. Bound to `task:<id>:agent`, never to the user's `title` binding. Only while `titleSet` is `false`. Needs `task.title`.                       |
+| `input`         | Sealed for the task and its creator, or for its schedule and `user` on an occurrence. What to work on.                                                                                           |
+| `createdBy`     | `user`, `agent` or `intake`. Part of the context of `input`, so a changed value makes the task unreadable.                                                                                       |
+| `agent`         | Sealed, or absent. The name of the agent the task runs as. Needs `task.agent`.                                                                                                                   |
+| `model`         | The Claude model of the task's runs, or `null` for claude's default. Clear, not sealed: it is a choice, not content.                                                                             |
+| `effort`        | The effort level of the task's runs, or `null` for claude's default. Clear, not sealed: it is a choice, not content. Needs `task.effort`.                                                        |
+| `requestedLane` | The lane the user asked for, or `null` for the default lane. Clear, not sealed: it is routing. Needs `task.lane`. Not the lane it runs in, which is `lane`.                                      |
+| `head`          | The blind index (`abh1.…`) of `head:<sha>` for the version a task was made for (`board schedule --version`), or `null`.                                                                          |
+| `autoDone`      | Whether the task's agent may move it to Done itself. Clear, not sealed: it is a choice, not content. Needs `task.auto-done`.                                                                     |
+| `forkOf`        | The id of the task this one was forked from, or absent. Clear. Needs `task.fork`.                                                                                                                |
 
 - **`id`.** The client chooses it because the sealed fields are bound to it. It ends up in a systemd unit name, a log file name and argv. So the core refuses any id that does not match `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`, and the ids `dispatch` and `intake`.
 - **`createdBy`.** `agent` is a proposal the user has not started. No worker runs it, and starting it changes it to `user` with the prompt sealed again. `intake` is only on the tasks of the removed built-in intake: with an agent they run as it, and without one no worker runs them.
@@ -645,11 +650,13 @@ A resume prompt is built from the `user` notes after the last `agent` note. Two 
 | `list-tasks`      | `all?`                                                                                                                                                                                                                                        | `[Task, ...]` in pickup order                                                                           |
 | `get-task`        | `id`                                                                                                                                                                                                                                          | `Task`                                                                                                  |
 | `attach-session`  | `id`                                                                                                                                                                                                                                          | `Task`                                                                                                  |
-| `add-task`        | `body`: `{"id", "title", "input", "status"?, "priority"?, "model"?, "effort"?, "lane"?, "autoDone"?, "dedupeKey"?, "parentId"?, "createdBy"?, "machine"?, "workdir"?, "agent"?, "head"?, "notBefore"?}`                                       | `{"task": Task, "created": bool}`                                                                       |
+| `add-task`        | `body`: `{"id", "title", "titleSet"?, "input", "status"?, "priority"?, "model"?, "effort"?, "lane"?, "autoDone"?, "dedupeKey"?, "parentId"?, "createdBy"?, "machine"?, "workdir"?, "agent"?, "head"?, "notBefore"?}`                          | `{"task": Task, "created": bool}`                                                                       |
 | `update-task`     | `id`, `body`: `{"status"?, "priority"?, "input"?, "sessionId"?, "workdir"?, "next"?, "head"?, "notBefore"?, "expect"?}`                                                                                                                       | the updated `Task`, or 409                                                                              |
 | `supersede-task`  | `id`, `body`: `{"head", "expect", "notBefore"?}`                                                                                                                                                                                              |
 | `configure-task`  | `id`, `body`: `{"priority"?, "model"?, "effort"?, "lane"?, "autoDone"?, "place"?}`                                                                                                                                                            | the updated `Task`, or 409                                                                              |
-| `edit-prompt`     | `id`, `body`: `{"title", "input", "previous"}`                                                                                                                                                                                                | the updated `Task`, or 403 or 409                                                                       |
+| `edit-prompt`     | `id`, `body`: `{"title", "titleSet"?, "input", "previous"}`                                                                                                                                                                                   | the updated `Task`, or 403 or 409                                                                       |
+| `rename-task`     | `id`, `body`: `{"title", "titleSet", "note"}`                                                                                                                                                                                                 | the updated `Task`, or 409                                                                              |
+| `set-title`       | `id`, `run?`, `body`: `{"title"}`, the sealed agent title                                                                                                                                                                                     | `null`, or 409                                                                                          |
 | `claim-task`      | `id`, `machine`                                                                                                                                                                                                                               | the claimed `Task`, or 409                                                                              |
 | `add-note`        | `id`, `author?`, `kind?`, `body`: `{"body", "preview"?, "suggestion"?}`                                                                                                                                                                       | `null`                                                                                                  |
 | `read-notes`      | `id`                                                                                                                                                                                                                                          | `[Note, ...]`, oldest first                                                                             |
@@ -735,23 +742,24 @@ For any other run, and for the user's own stops (`stopped`, Take back), the pend
 
 Creates a task at the bottom of its status.
 
-| Key                  | Rule                                                                                                                                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                 | The client's, of the safe shape. A taken id is 409, whoever holds it, with the same message.                                                                              |
-| `title`, `input`     | Sealed. An empty input is sealed too.                                                                                                                                     |
-| `status`             | `backlog`, `todo` (the default) or `needs-me`. Anything else is 400: a task gets into `running`, `waiting` and `done` only through `claim-task`, `wait` and a close.      |
-| `priority`           | Defaults to the parent's with a `parentId`, and to `normal` without.                                                                                                      |
-| `model`              | A model name. Defaults to none, which is claude's default. Only for a server that lists `task.model`.                                                                     |
-| `effort`             | `low`, `medium`, `high`, `xhigh` or `max`. Defaults to none, which is claude's default. Only for a server that lists `task.effort`; the CLI refuses to send it otherwise. |
-| `lane`               | A lane name of the shape of a machine name. Defaults to none. Only for a server that lists `task.lane`; the CLI refuses to send it otherwise.                             |
-| `autoDone`           | A boolean, default `false`. Only for a server that lists `task.auto-done`.                                                                                                |
-| `createdBy`          | `intake`, `user` or `agent`. Defaults to `user`.                                                                                                                          |
-| `machine`, `workdir` | Come together and pin the task there. `workdir` is sealed.                                                                                                                |
-| `agent`              | Sealed. Only for a server that lists `task.agent`. The CLI refuses to send it otherwise.                                                                                  |
-| `dedupeKey`          | The blind index of the key (`abh1.…`).                                                                                                                                    |
-| `head`               | The blind index of the sha (`abh1.…`).                                                                                                                                    |
-| `notBefore`          | ISO 8601. Accepted only with status `todo`.                                                                                                                               |
-| `parentId`           | The task this one follows up on.                                                                                                                                          |
+| Key                  | Rule                                                                                                                                                                                                                                              |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                 | The client's, of the safe shape. A taken id is 409, whoever holds it, with the same message.                                                                                                                                                      |
+| `title`, `input`     | Sealed. An empty input is sealed too.                                                                                                                                                                                                             |
+| `titleSet`           | A boolean, default `true`. `false` says `title` is only the prompt's first line, and the agent names the task after its first turn. Only for a server that lists `task.title`; the CLI drops it otherwise. A card of a schedule is always `true`. |
+| `status`             | `backlog`, `todo` (the default) or `needs-me`. Anything else is 400: a task gets into `running`, `waiting` and `done` only through `claim-task`, `wait` and a close.                                                                              |
+| `priority`           | Defaults to the parent's with a `parentId`, and to `normal` without.                                                                                                                                                                              |
+| `model`              | A model name. Defaults to none, which is claude's default. Only for a server that lists `task.model`.                                                                                                                                             |
+| `effort`             | `low`, `medium`, `high`, `xhigh` or `max`. Defaults to none, which is claude's default. Only for a server that lists `task.effort`; the CLI refuses to send it otherwise.                                                                         |
+| `lane`               | A lane name of the shape of a machine name. Defaults to none. Only for a server that lists `task.lane`; the CLI refuses to send it otherwise.                                                                                                     |
+| `autoDone`           | A boolean, default `false`. Only for a server that lists `task.auto-done`.                                                                                                                                                                        |
+| `createdBy`          | `intake`, `user` or `agent`. Defaults to `user`.                                                                                                                                                                                                  |
+| `machine`, `workdir` | Come together and pin the task there. `workdir` is sealed.                                                                                                                                                                                        |
+| `agent`              | Sealed. Only for a server that lists `task.agent`. The CLI refuses to send it otherwise.                                                                                                                                                          |
+| `dedupeKey`          | The blind index of the key (`abh1.…`).                                                                                                                                                                                                            |
+| `head`               | The blind index of the sha (`abh1.…`).                                                                                                                                                                                                            |
+| `notBefore`          | ISO 8601. Accepted only with status `todo`.                                                                                                                                                                                                       |
+| `parentId`           | The task this one follows up on.                                                                                                                                                                                                                  |
 
 - **Deduplication.** With a `dedupeKey` that a task already has, nothing is created. The answer is that task with `created: false`.
 - **Proposals.** `createdBy: agent` makes the task a proposal. It lands in `backlog` whatever `status` the draft names. A draft with both `agent` and `createdBy: agent` is 400.
@@ -845,7 +853,38 @@ On success the server stores the `previous` note and replaces `title` and `input
 
 This is the one command where a machine stores a note of the user's. `add-note` still refuses `author: "user"`. The server cannot tell the user from an agent that holds the token, so the CLI is what keeps an agent out: it refuses `board task set prompt` inside a board run. See [Encryption](encryption.md#what-the-bindings-stop), "Editing a prompt".
 
-The browser makes the same change with `tasks.edit`.
+The browser makes the same change with `tasks.edit`. `titleSet` is whether the new title is the user's own; absent counts as `true`, which is what a client without `task.title` means. It clears `agentTitle`.
+
+#### `rename-task`
+
+The user's new title for a task in any status, in one atomic step. It needs the `task.title` feature, and the CLI refuses without it.
+
+| Key        | Rule                                                                                                                                          |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `title`    | Sealed under the task's own row as the user's (`<origin>`, which is the schedule for a card of one).                                          |
+| `titleSet` | `true` for a title the user wrote, `false` to hand the naming back to the agent: `title` is then the prompt's first line, made by the client. |
+| `note`     | A `{"body", "preview"?}` note input: the old title as a note of the `user`'s, kind `event`, which runs never receive.                         |
+
+It works in every status, running and closed included, for a task of any creator, a proposal and a card of a schedule too. The status, position, session and prompt stay. It sets `titleSet` as asked and clears `agentTitle`. A `titleSet: false` on a card of a schedule is 409: the schedule owns its title.
+
+This is the second place where a machine stores a note of the user's. The CLI refuses `board task set title` inside a board run. The browser makes the same change with `tasks.rename`.
+
+#### `set-title`
+
+The title the agent wrote for its task. It needs the `task.title` feature.
+
+| Key     | Rule                                                                                                            |
+| ------- | --------------------------------------------------------------------------------------------------------------- |
+| `title` | Sealed under `task:<id>:agent`, field `title`. The client checks that it is one line of at most 100 characters. |
+| `run`   | The run that wrote it, as in other calls of a run.                                                              |
+
+The server stores it once. It is refused with 409 when:
+
+- the task's `titleSet` is `true`,
+- `agentTitle` is set already (a rename clears it, so the agent may write another one then),
+- the task is running in another run than `run`.
+
+The call must also come from the machine that last ran the task (409 otherwise). The agent usually ends its status before the turn that the title is written after, so a task that no longer runs accepts the title: no run id is left to check then. The worker sends it from a background call after the first turn of a run, see [Workers](workers.md#titles-the-agent-writes).
 
 #### `claim-task`
 

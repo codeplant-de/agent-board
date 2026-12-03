@@ -14,7 +14,6 @@ import {
   Spoiler,
   Stack,
   Text,
-  Title,
 } from '@mantine/core';
 import { modals } from '@mantine/modals';
 import { IconCornerDownRight, IconGitFork, IconLockOff, IconTerminal2, IconX } from '@tabler/icons-react';
@@ -24,6 +23,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ActionPanel } from '../components/ActionPanel';
 import { ForkModal } from '../components/ForkModal';
 import { EditTaskPrompt } from '../components/EditPrompt';
+import { RenameTitle } from '../components/RenameTitle';
 import { WatchList } from '../components/WatchList';
 import { Markdown } from '../components/Markdown';
 import { PriorityPicker } from '../components/PriorityPicker';
@@ -126,9 +126,7 @@ function TaskView({ id }: { id: string }) {
         </Breadcrumbs>
 
         <Stack gap="xs">
-          <Title order={3} className="wrap-anywhere">
-            {task.title}
-          </Title>
+          <RenameTitle task={task} />
           <Group gap="xs">
             <Badge color={STATUS_COLOR[task.status]}>{task.closed ? 'Closed' : STATUS_LABEL[task.status]}</Badge>
             <PriorityPicker

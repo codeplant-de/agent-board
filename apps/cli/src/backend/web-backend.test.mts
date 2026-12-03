@@ -1132,3 +1132,65 @@ test('a run names itself in the calls for its own task that the server checks ag
   await exercise(older.backend, 'abc');
   assert.ok(older.seen.every((request) => !('run' in request.body)));
 });
+
+test('rename-task and set-title go only to a server that names task.title; set-title names the run', async () => {
+  const note = { body: 'abe1.note' };
+  const without = boardWith(['task.configure'], {});
+  await assert.rejects(
+    without.backend.renameTask('abc', { title: 'abe1.t', titleSet: true, note }),
+    (error: unknown) =>
+      error instanceof BackendError &&
+      error.missingFeature === 'task.title' &&
+      error.message ===
+        'the board server does not support renaming a task and agent-written titles yet; update the board server',
+  );
+  await assert.rejects(without.backend.setAgentTitle('abc', { title: 'abe1.t' }), /does not support renaming a task/);
+  assert.deepEqual(
+    without.seen.map((request) => request.command),
+    ['version'],
+  );
+  const RUN = 'r'.repeat(22);
+  const seen: Seen[] = [];
+  const fetcher: Fetch = async (url, init) => {
+    const command = url.slice(`${config.url}/api/machine/`.length);
+    seen.push({
+      command,
+      body: JSON.parse(String(init.body)) as Record<string, unknown>,
+      headers: new Headers(init.headers),
+    });
+    const result =
+      command === 'version'
+        ? { ...VERSION_ANSWER, features: [...SERVER_FEATURES] }
+        : command === 'rename-task'
+          ? await taskJson('abc')
+          : null;
+    return new Response(JSON.stringify({ result }), { status: 200 });
+  };
+  const backend = createWebBackend({
+    loadConfig: () => config,
+    fetch: fetcher,
+    run: () => ({ task: 'abc', run: RUN }),
+  });
+  await backend.setAgentTitle('abc', { title: 'abe1.t' });
+  await backend.renameTask('abc', { title: 'abe1.t', titleSet: false, note });
+  assert.deepEqual(
+    seen.slice(1).map(({ command, body }) => [command, body]),
+    [
+      ['set-title', { id: 'abc', body: { title: 'abe1.t' }, run: RUN }],
+      ['rename-task', { id: 'abc', body: { title: 'abe1.t', titleSet: false, note } }],
+    ],
+  );
+});
+
+test('a draft that leaves the title to the agent goes to an older server as an ordinary task', async () => {
+  const draft = { id: 'abc', title: 'abe1.t', input: 'abe1.i', titleSet: false };
+  const answers = async () => ({ 'add-task': { body: { result: { task: await taskJson('abc'), created: true } } } });
+  const older = boardWith(['task.configure'], await answers());
+  await older.backend.addTask(draft);
+  assert.deepEqual(older.seen[1]?.body, { body: { id: 'abc', title: 'abe1.t', input: 'abe1.i' } });
+  const current = boardWith(['task.configure', 'task.title'], await answers());
+  await current.backend.addTask(draft);
+  assert.deepEqual(current.seen[1]?.body, { body: draft });
+  await current.backend.addTask({ ...draft, titleSet: true });
+  assert.deepEqual(current.seen[2]?.body, { body: { ...draft, titleSet: true } });
+});

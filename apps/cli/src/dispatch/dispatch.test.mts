@@ -713,6 +713,17 @@ test('the next due time is the first delayed Todo task this machine could serve'
   assert.ok(logs.includes(`TICK started=0 general=0/2 next=${at(3 * MIN).toISOString()}`), logs.join('\n'));
 });
 
+test('a worker that outlives its task’s run (writing a title) makes dispatch look again in 5 s, not at all for a running one', async () => {
+  const done = task({ id: 'w1', input: '/selftest go', status: 'needs-me', machine: 'here', workdir: '/x' });
+  const lingering = setup([done], ['agent-board-w1']);
+  await runDispatch(lingering.deps);
+  assert.equal(lingering.files.next?.getTime(), lingering.deps.now().getTime() + 5000);
+  const running = task({ id: 'w2', input: '/selftest go', status: 'running', machine: 'here', workdir: '/x' });
+  const busy = setup([running], ['agent-board-w2']);
+  await runDispatch(busy.deps);
+  assert.equal(busy.files.next, undefined);
+});
+
 test('the next due time counts the end of a wait here, not one on another machine', async () => {
   const { deps, files } = setup([
     waitingTask('w1', { wakeAt: at(10 * MIN) }),

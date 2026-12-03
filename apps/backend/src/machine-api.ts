@@ -21,6 +21,7 @@ import {
   parseClientVersion,
   parseHeartbeat,
   parseSchedulePatch,
+  parseWireAgentTitle,
   parseWireAsk,
   parseWireCatalog,
   parseWireDirs,
@@ -32,6 +33,7 @@ import {
   parseWireWatches,
   parseWireWatchStopAck,
   parseWirePromptEdit,
+  parseWireRename,
   parseWireScheduleDraft,
   parseWireSetAgents,
   parseWireScheduleEdit,
@@ -87,6 +89,7 @@ import {
   claimTask,
   configureTask,
   editPrompt,
+  renameTask,
   failTask,
   getTask,
   heartbeat,
@@ -99,6 +102,7 @@ import {
   removePr,
   countTaskNotes,
   listTaskPrs,
+  setAgentTitle,
   setPr,
   setPrState,
   setPrStates,
@@ -268,10 +272,19 @@ async function handleMachineCall(
       const pinned = place === undefined ? {} : { place: place === null ? null : { machine, workdir: place.workdir } };
       return task(await configureTask(db, idOf(body, 'task'), { ...config, ...pinned }, machine));
     }
-    // The one place a machine stores a note of the user's: the user's own CLI edits a prompt, and refuses to inside a run.
+    // The only places a machine stores a note of the user's: the user's own CLI edits a prompt or renames, and refuses to inside a run.
     case 'edit-prompt': {
       const edit = parsed(() => parseWirePromptEdit(body['body']));
       return task(await editPrompt(db, { taskId: idOf(body, 'task'), ...edit, by: machine }));
+    }
+    case 'rename-task': {
+      const rename = parsed(() => parseWireRename(body['body']));
+      return task(await renameTask(db, { taskId: idOf(body, 'task'), ...rename, by: machine }));
+    }
+    case 'set-title': {
+      const { title } = parsed(() => parseWireAgentTitle(body['body']));
+      await setAgentTitle(db, { taskId: idOf(body, 'task'), title, machine, run: runOf(body) });
+      return null;
     }
     case 'claim-task': {
       const id = idOf(body, 'task');
@@ -471,6 +484,8 @@ const DISPATCH_WRITES = new Set([
   'supersede-task',
   'configure-task',
   'edit-prompt',
+  'rename-task',
+  'set-title',
   'claim-task',
   'add-note',
   'set-pr',

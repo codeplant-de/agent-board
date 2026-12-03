@@ -33,6 +33,7 @@ import {
   sealLinks,
   sealEdit,
   sealNewTask,
+  sealRename,
   sealReply,
   sealScheduleUpdate,
   sealStart,
@@ -41,6 +42,7 @@ import {
   type ConfigureTarget,
   type ForkSource,
   type EditTarget,
+  type RenameTarget,
   type NewTask,
   type ScheduleUpdate,
   type PolishTarget,
@@ -100,6 +102,13 @@ export interface EditVariables {
   target: EditTarget;
   title: string;
   input: string;
+}
+
+export interface RenameVariables {
+  // The task as the page shows it; its title now is kept in a note.
+  target: RenameTarget;
+  // Empty hands the naming back to the agent.
+  title: string;
 }
 
 export interface SetLinksVariables {
@@ -297,6 +306,14 @@ export function createPlainTRPC(raw: RawTRPC, client: RawClient, keys: Keys | nu
             mutationKey: raw.tasks.edit.mutationKey(),
             mutationFn: async (variables: EditVariables) =>
               openBoardTask(need(), await client.tasks.edit.mutate(await sealEdit(need(), variables))),
+          }),
+      },
+      rename: {
+        mutationOptions: () =>
+          mutationOptions({
+            mutationKey: raw.tasks.rename.mutationKey(),
+            mutationFn: async (variables: RenameVariables) =>
+              openBoardTask(need(), await client.tasks.rename.mutate(await sealRename(need(), variables))),
           }),
       },
       reply: {

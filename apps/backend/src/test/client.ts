@@ -2,10 +2,12 @@ import {
   defaultTitle,
   newTaskId,
   noteBinding,
+  openAgentTitle,
   openFields,
   openNote,
   runsLeft,
   openPreview,
+  sealAgentTitle,
   sealAnswers,
   sealFields,
   sealInput,
@@ -13,6 +15,7 @@ import {
   sealQuestions,
   sealTitle,
   sealWorkdir,
+  textBeforeRename,
   transcriptBinding,
   type Answer,
   type Effort,
@@ -68,12 +71,18 @@ async function openRow<T extends Json>(row: T, ref: RowRef, sealing: Sealing): P
     input: row['input'],
     workdir: row['workdir'],
     agent: row['agent'],
+    titleSet: row['titleSet'],
+    agentTitle: row['agentTitle'],
   });
   if (fields.unreadable.length > 0)
     throw new Error(`${ref.kind} ${ref.id}: cannot open ${fields.unreadable.join(', ')}`);
   return {
     ...row,
     title: fields.title,
+    ...(ref.kind === 'task' ? { titleSet: fields.titleSet, titleBy: fields.titleBy } : {}),
+    ...(typeof row['agentTitle'] === 'string'
+      ? { agentTitle: await openAgentTitle(sealing.open, ref.id, row['agentTitle']) }
+      : {}),
     input: fields.input,
     workdir: fields.workdir,
     ...(fields.agent === null ? {} : { agent: fields.agent }),
@@ -185,6 +194,31 @@ async function sealRequest(command: string, request: Json, sealing: Sealing, raw
         },
       };
     }
+    case 'rename-task': {
+      // The user's rename, sealed as the CLI does it: the title under the task's row, the old title as a note of the user's.
+      if (typeof body?.title !== 'string') return request;
+      const wire = (await raw('get-task', { id })).json.result;
+      if (wire === undefined) return request;
+      const before = await openFields(sealing.open, taskRowOf(wire), wire);
+      const row = { ...taskRowOf(wire), agent: before.agent };
+      return {
+        ...request,
+        body: {
+          title: await sealTitle(sealing.seal, row, body.title),
+          titleSet: body.titleSet ?? true,
+          note: await sealNote(
+            sealing.seal,
+            { taskId: id, author: 'user', kind: 'event' },
+            body.note ?? textBeforeRename(before.title),
+          ),
+        },
+      };
+    }
+    case 'set-title':
+      // The agent's title, sealed on the agent's side; an object is sent as it is.
+      return typeof body?.title === 'string'
+        ? { ...request, body: { title: await sealAgentTitle(sealing.seal, id, body.title) } }
+        : request;
     case 'edit-schedule': {
       if (typeof body?.input !== 'string') return request;
       const schedule = (await raw('list-schedules')).json.result?.find((found: Json) => found['id'] === id);
@@ -393,11 +427,13 @@ export function plainUi(db: Db, owner = 'jascha') {
         id: chosen,
         parentId,
         title,
+        titleSet,
         input,
       }: {
         id?: string;
         parentId: string;
         title: string;
+        titleSet?: boolean;
         input: string;
       }) => {
         const id = chosen ?? newTaskId();
@@ -413,7 +449,9 @@ export function plainUi(db: Db, owner = 'jascha') {
         if (parent.workdir === null) throw new Error(`task ${parentId} has no directory to fork in`);
         const { workdir, ...fields } = await sealFields(sealing.seal, row, { title, input, workdir: parent.workdir });
         if (workdir === undefined) throw new Error('the directory was not sealed');
-        return openTask(await raw.tasks.fork({ id, parentId, ...fields, workdir }));
+        return openTask(
+          await raw.tasks.fork({ id, parentId, ...fields, workdir, ...(titleSet === undefined ? {} : { titleSet }) }),
+        );
       },
       answer: async (input: { id: string; questionNoteId: string; answers: Answer[]; message?: string }) => {
         const { thread } = await raw.tasks.get({ id: input.id });
@@ -484,7 +522,7 @@ export function plainUi(db: Db, owner = 'jascha') {
         );
       },
       // As the browser does: the new title and prompt sealed under the row they land on, the old text as a note.
-      edit: async (input: { id: string; title: string; input: string; previous: string }) => {
+      edit: async (input: { id: string; title: string; titleSet?: boolean; input: string; previous: string }) => {
         const { task } = await raw.tasks.get({ id: input.id });
         const row = { ...taskRowOf(task), agent: (await openFields(sealing.open, taskRowOf(task), task)).agent };
         const fields = await sealFields(sealing.seal, row, { title: input.title, input: input.input });
@@ -492,8 +530,27 @@ export function plainUi(db: Db, owner = 'jascha') {
           await raw.tasks.edit({
             id: input.id,
             title: fields.title,
+            ...(input.titleSet === undefined ? {} : { titleSet: input.titleSet }),
             input: fields.input,
             previous: await sealNote(sealing.seal, { taskId: input.id, author: 'user', kind: 'event' }, input.previous),
+          }),
+        );
+      },
+      // As the browser does: the title sealed under the row it lands on, the old title as a note. `titleSet` false keeps the naming with the agent.
+      rename: async (input: { id: string; title: string; titleSet?: boolean; note?: string }) => {
+        const { task } = await raw.tasks.get({ id: input.id });
+        const row = { ...taskRowOf(task), agent: (await openFields(sealing.open, taskRowOf(task), task)).agent };
+        const before = await openFields(sealing.open, taskRowOf(task), task);
+        return openTask(
+          await raw.tasks.rename({
+            id: input.id,
+            title: await sealTitle(sealing.seal, row, input.title),
+            titleSet: input.titleSet ?? true,
+            note: await sealNote(
+              sealing.seal,
+              { taskId: input.id, author: 'user', kind: 'event' },
+              input.note ?? textBeforeRename(before.title),
+            ),
           }),
         );
       },

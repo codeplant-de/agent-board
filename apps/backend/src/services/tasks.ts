@@ -78,6 +78,8 @@ export function toTask(
   return {
     id: row.id,
     title: row.title,
+    titleSet: row.titleSet,
+    agentTitle: row.agentTitle,
     input: row.input,
     status: row.status,
     priority: row.priority,
@@ -216,6 +218,8 @@ export interface ForkRequest {
   id: string;
   parentId: string;
   title: string;
+  /** False when the title is only the prompt's first line; default true. */
+  titleSet?: boolean | undefined;
   input: string;
   /** The parent's directory, sealed for the new task. */
   workdir: string;
@@ -248,6 +252,7 @@ export async function forkTask(db: DbOrTx, request: ForkRequest): Promise<TaskRo
       {
         id: request.id,
         title: request.title,
+        ...(request.titleSet === undefined ? {} : { titleSet: request.titleSet }),
         input: request.input,
         status: 'todo',
         createdBy: 'user',
@@ -1010,7 +1015,7 @@ export async function applyPolish(
     if (polish.status !== 'running' && polish.status !== 'done') await markDone(tx, polish.id, input.by);
     const [row] = await tx
       .update(tasks)
-      .set({ title: input.title, input: input.input, updatedAt: new Date() })
+      .set({ title: input.title, titleSet: true, agentTitle: null, input: input.input, updatedAt: new Date() })
       .where(eq(tasks.id, task.id))
       .returning();
     return row!;
@@ -1024,7 +1029,15 @@ export async function applyPolish(
  */
 export async function editPrompt(
   db: DbOrTx,
-  input: { taskId: string; title: string; input: string; previous: WireNoteInput; by: string },
+  input: {
+    taskId: string;
+    title: string;
+    /** Whether the title is the user's own; absent counts as true, what a client without `task.title` means. */
+    titleSet?: boolean | undefined;
+    input: string;
+    previous: WireNoteInput;
+    by: string;
+  },
 ): Promise<TaskRow> {
   requireSealed(input.title, 'the title');
   requireSealed(input.input, 'the prompt');
@@ -1050,10 +1063,69 @@ export async function editPrompt(
     });
     const [row] = await tx
       .update(tasks)
-      .set({ title: input.title, input: input.input, updatedAt: new Date() })
+      .set({
+        title: input.title,
+        titleSet: input.titleSet ?? true,
+        agentTitle: null,
+        input: input.input,
+        updatedAt: new Date(),
+      })
       .where(eq(tasks.id, task.id))
       .returning();
     return row!;
+  });
+}
+
+/**
+ * A new title, sealed in the browser or the CLI as the user's, for a task in any status and of any creator: a title is not
+ * the prompt, so a run in progress and a task that has started are no reason to refuse. `titleSet` false hands the naming back
+ * to the agent (the sealed title is then the prompt's first line, which the client makes). The agent's earlier title goes, so
+ * the new one is the only one. The old title stays in a note of the user's (`note`), which runs never receive.
+ */
+export async function renameTask(
+  db: DbOrTx,
+  input: { taskId: string; title: string; titleSet: boolean; note: WireNoteInput; by: string },
+): Promise<TaskRow> {
+  requireSealed(input.title, 'the title');
+  return db.transaction(async (tx) => {
+    const task = await lockTask(tx, input.taskId);
+    if (task.scheduleId !== null && !input.titleSet)
+      throw new AppError('CONFLICT', 'A card of a schedule keeps the title you give it; the agent does not name it.');
+    await addNote(tx, task.id, {
+      author: 'user',
+      kind: 'event',
+      body: input.note.body,
+      preview: input.note.preview ?? null,
+      by: input.by,
+    });
+    const [row] = await tx
+      .update(tasks)
+      .set({ title: input.title, titleSet: input.titleSet, agentTitle: null, updatedAt: new Date() })
+      .where(eq(tasks.id, task.id))
+      .returning();
+    return row!;
+  });
+}
+
+/**
+ * The title the agent wrote for its task after the first turn of a run, sealed on the agent's side. Accepted once, and only
+ * while the user left the title unset. It comes from the machine that last ran the task, and while the task still runs it must
+ * be from the run that holds it: the agent often reports its status before its first turn ends, so a title may arrive after
+ * the run's end, and then no run id is left to check.
+ */
+export async function setAgentTitle(
+  db: DbOrTx,
+  input: { taskId: string; title: string; machine: string; run?: string | undefined },
+): Promise<void> {
+  requireSealed(input.title, 'the title');
+  await db.transaction(async (tx) => {
+    const task = await lockTask(tx, input.taskId);
+    requireMachineOf(task, input.machine);
+    if (task.status === 'running' && input.run !== undefined && task.runId !== input.run)
+      throw new AppError('CONFLICT', 'the task is running in a later run, not in this one');
+    if (task.titleSet) throw new AppError('CONFLICT', 'The title is the user’s own; the agent does not replace it.');
+    if (task.agentTitle !== null) throw new AppError('CONFLICT', 'The agent has already written this task’s title.');
+    await tx.update(tasks).set({ agentTitle: input.title, updatedAt: new Date() }).where(eq(tasks.id, task.id));
   });
 }
 

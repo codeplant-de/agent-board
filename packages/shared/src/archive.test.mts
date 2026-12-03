@@ -39,6 +39,8 @@ import {
   sealWorkdir,
   titleBinding,
   transcriptBinding,
+  agentTitleBinding,
+  sealAgentTitle,
   watchesBinding,
   workdirOpenBindings,
 } from './sealing.mts';
@@ -199,6 +201,8 @@ test('a plain task is sealed again, and its clear columns, blind indexes and oth
     ...sealed,
     homeWorkdir: sealed.workdir,
     watches,
+    titleSet: false,
+    agentTitle: await sealAgentTitle(sealA, TASK, 'Fix the build'),
     agent: null,
     dedupeKey: 'abh1.' + 'A'.repeat(43),
     head: null,
@@ -212,9 +216,10 @@ test('a plain task is sealed again, and its clear columns, blind indexes and oth
   await assertMoved(row, out, 'workdir', workdirOpenBindings(task)[0]!, '/home/a/repo');
   await assertMoved(row, out, 'homeWorkdir', workdirOpenBindings(task)[0]!, '/home/a/repo');
   await assertMoved(row, out, 'watches', watchesBinding(TASK), '{"watches":[],"pendingEvents":0}');
+  await assertMoved(row, out, 'agentTitle', agentTitleBinding(TASK), 'Fix the build');
   assert.deepEqual(
-    { ...out, title: 0, input: 0, workdir: 0, homeWorkdir: 0, watches: 0 },
-    { ...row, title: 0, input: 0, workdir: 0, homeWorkdir: 0, watches: 0 },
+    { ...out, title: 0, input: 0, workdir: 0, homeWorkdir: 0, watches: 0, agentTitle: 0 },
+    { ...row, title: 0, input: 0, workdir: 0, homeWorkdir: 0, watches: 0, agentTitle: 0 },
   );
 });
 

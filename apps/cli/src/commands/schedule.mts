@@ -128,7 +128,10 @@ export function addScheduleOptions(command: Command): Command {
       '--agent <name>',
       "run the task as this agent of this machine's config.json (its tools and lists only, never asking); the board keeps the name sealed",
     )
-    .option('--title <title>', "the task's title (default: the prompt's first line)")
+    .option(
+      '--title <title>',
+      "the task's title (default: the prompt's first line for a repeating schedule; for a single task the agent writes one after its first turn)",
+    )
     .option('--hold', 'land it in needs-me instead of Todo')
     .option('--backlog', 'park it in backlog instead of Todo')
     .option('--in <duration>', 'keep it in Todo for this long (30m, 2h, 1d, 1h30m); with a repeat, the first run')
@@ -587,6 +590,7 @@ async function scheduleKeyed(deps: ScheduleDeps, args: ScheduleArgs, key: string
   const { backend } = deps;
   const { task, created } = await backend.addTask({
     title: args.title || defaultTitle(args.prompt),
+    ...(args.title ? {} : { titleSet: false }),
     input: args.prompt,
     status: 'todo',
     dedupeKey: key,
@@ -763,6 +767,7 @@ export async function schedule(deps: ScheduleDeps, args: ScheduleArgs): Promise<
   }
   const { task } = await backend.addTask({
     title: args.title || defaultTitle(args.prompt),
+    ...(args.title ? {} : { titleSet: false }),
     input: args.prompt,
     status: startStatus(args),
     ...(args.notBefore ? { notBefore: args.notBefore } : {}),
