@@ -56,6 +56,7 @@ test("the board's flags come first; the rest is the prompt, its own flags includ
     polish: false,
     key: undefined,
     version: undefined,
+    supersede: false,
   });
   assert.deepEqual(parseScheduleArgs(['--hold', '--new', '--title', 'Export', 'Find', 'out', 'why']), {
     prompt: 'Find out why',
@@ -81,6 +82,7 @@ test("the board's flags come first; the rest is the prompt, its own flags includ
     polish: false,
     key: undefined,
     version: undefined,
+    supersede: false,
   });
   assert.equal(parseScheduleArgs(['--', '--weird', 'prompt']).prompt, '--weird prompt');
   assert.throws(() => parseScheduleArgs(['--priority', 'asap', 'x']), /unknown priority/);
@@ -727,6 +729,7 @@ test('--key finds the task of the same key: the same version, no version, or a t
   });
 
   for (const status of ['todo', 'running', 'waiting', 'backlog'] as const) {
+    // Without --supersede, a task in any of these is busy with the old version.
     const busy = keyedSetup({ status });
     assert.deepEqual((await schedule(busy.deps, parseScheduleArgs(KEYED)))?.keyed, {
       result: 'exists',
@@ -803,6 +806,109 @@ test('another failure of the requeue is not swallowed', async () => {
     throw new BackendError('update-task: the server answered 500', 500);
   };
   await assert.rejects(schedule(deps, parseScheduleArgs(KEYED)), /answered 500/);
+});
+
+const SUPERSEDE = ['--supersede', ...KEYED];
+
+test('--supersede sends a task in Todo or Waiting back to Todo fresh with the new version', async () => {
+  for (const existing of [
+    { status: 'todo' as const, next: 'fresh' as const },
+    { status: 'todo' as const, next: 'resume' as const, sessionId: 's1' },
+    { status: 'waiting' as const, next: 'resume' as const, sessionId: 's1' },
+  ]) {
+    const { deps, backend, printed } = keyedSetup(existing);
+    const outcome = await schedule(deps, parseScheduleArgs(SUPERSEDE));
+    assert.deepEqual(outcome?.keyed, { result: 'superseded' });
+    assert.deepEqual(
+      [backend.tasks[0]?.status, backend.tasks[0]?.head, backend.tasks[0]?.next],
+      ['todo', 'sha2', 'fresh'],
+    );
+    assert.deepEqual(
+      backend.writes.filter((w) => w.startsWith('supersede') || w.startsWith('note')),
+      ['supersede old: sha2', 'note old (system): Superseded by version sha2.'],
+    );
+    assert.deepEqual(printed, ['superseded old https://board.test/t/old']);
+  }
+});
+
+test('--supersede on a running task stops the run, takes the head now and says so', async () => {
+  const { deps, backend, printed } = keyedSetup({ status: 'running' });
+  const outcome = await schedule(deps, parseScheduleArgs(SUPERSEDE));
+  assert.deepEqual(outcome?.keyed, { result: 'superseded' });
+  assert.equal(outcome?.task.status, 'running');
+  assert.equal(backend.tasks[0]?.head, 'sha2');
+  assert.deepEqual(printed, ['superseded old https://board.test/t/old, stopping the run']);
+  assert.deepEqual(
+    backend.writes.filter((w) => w.startsWith('note')),
+    ['note old (system): Superseded by version sha2. The run is being stopped and starts again with the new version.'],
+  );
+  const again = await schedule(deps, parseScheduleArgs(SUPERSEDE));
+  assert.deepEqual(again?.keyed, { result: 'exists', reason: 'same-version' });
+});
+
+test('--supersede with --in starts the superseded task then, and a start in the note', async () => {
+  const { deps, backend } = keyedSetup({ status: 'waiting' });
+  await schedule(deps, parseScheduleArgs(['--in', '10m', ...SUPERSEDE], NOW));
+  assert.equal(backend.tasks[0]?.notBefore?.getTime(), NOW.getTime() + 600_000);
+  assert.match(backend.writes.at(-1) ?? '', /Superseded by version sha2\. Starts /);
+});
+
+test('--supersede leaves Backlog, a closed task, the same version and another agent alone, and requeues as before', async () => {
+  const backlog = keyedSetup({ status: 'backlog' });
+  assert.deepEqual((await schedule(backlog.deps, parseScheduleArgs(SUPERSEDE)))?.keyed, {
+    result: 'exists',
+    reason: 'busy',
+  });
+  const closed = keyedSetup({ status: 'todo', closed: true });
+  assert.deepEqual((await schedule(closed.deps, parseScheduleArgs(SUPERSEDE)))?.keyed, {
+    result: 'exists',
+    reason: 'closed',
+  });
+  const same = keyedSetup({ status: 'running', head: 'sha2' });
+  assert.deepEqual((await schedule(same.deps, parseScheduleArgs(SUPERSEDE)))?.keyed, {
+    result: 'exists',
+    reason: 'same-version',
+  });
+  for (const status of ['todo', 'running', 'waiting'] as const) {
+    const other = keyedSetup({ status, agent: 'other' });
+    assert.deepEqual((await schedule(other.deps, parseScheduleArgs(SUPERSEDE)))?.keyed, {
+      result: 'exists',
+      reason: 'other-agent',
+    });
+    assert.ok(!other.backend.writes.some((w) => w.startsWith('supersede') || w.startsWith('note')));
+  }
+  for (const status of ['needs-me', 'done'] as const) {
+    const waiting = keyedSetup({ status });
+    assert.deepEqual((await schedule(waiting.deps, parseScheduleArgs(SUPERSEDE)))?.keyed, { result: 'requeued' });
+  }
+});
+
+test('--supersede on a task that moved since it was read is exists (changed), and a server without the feature writes nothing', async () => {
+  const moved = keyedSetup({ status: 'running' });
+  const addTask = moved.backend.addTask.bind(moved.backend);
+  moved.backend.addTask = async (draft) => {
+    const found = await addTask(draft);
+    moved.backend.tasks[0]!.status = 'needs-me';
+    return found;
+  };
+  assert.deepEqual((await schedule(moved.deps, parseScheduleArgs(SUPERSEDE)))?.keyed, {
+    result: 'exists',
+    reason: 'changed',
+  });
+  assert.ok(!moved.backend.writes.some((w) => w.startsWith('note')));
+
+  const old = keyedSetup({ status: 'todo' });
+  old.backend.supersedeTask = async () => {
+    throw new BackendError('the board server does not support superseding yet; update the board server');
+  };
+  await assert.rejects(schedule(old.deps, parseScheduleArgs(SUPERSEDE)), /does not support superseding yet/);
+  assert.ok(!old.backend.writes.some((w) => w.startsWith('note')));
+});
+
+test('--supersede needs --key and --version', () => {
+  assert.equal(parseScheduleArgs(SUPERSEDE).supersede, true);
+  assert.throws(() => parseScheduleArgs(['--supersede', 'x']), /--supersede belongs to --key/);
+  assert.throws(() => parseScheduleArgs(['--supersede', '--key', PR, 'x']), /--supersede compares versions/);
 });
 
 test('--key and --version are checked, and refuse what they cannot go with', () => {

@@ -467,13 +467,14 @@ A run already going keeps the settings it started with, except `maxRunHours`, `i
 A script that creates tasks runs `board schedule` again and again. It needs a call that is safe to repeat: no Haiku check, no terminal, and a result it can read.
 
 ```text
-board schedule --key <key> [--version <v>] [--in d | --at t] [--agent a] [--title t] [--json] [--] <prompt...>
+board schedule --key <key> [--version <v> [--supersede]] [--in d | --at t] [--agent a] [--title t] [--json] [--] <prompt...>
 ```
 
 This makes the task of the key once. The board keeps one task per key, whoever made it and on whichever machine. The CLI hashes the key with your data key before it leaves the machine, so the board never sees it.
 
 - `--version` is what the task is made for, such as a PR's head sha for a review. The board holds only a hash of it too. It needs `--key`.
 - The key and the version are used as given. They hold at most 500 and 200 characters and no control characters.
+- `--supersede` also replaces the work of a task that is queued, waiting or running when its version differs (see `superseded` below). It needs `--key` and `--version`, and a board server that lists `task.supersede`.
 - `--key` skips the duplicate check.
 - `--key` cannot be combined with `--every`, `--cron`, `--polish`, `--hold` or `--backlog`. It makes or finds a task in Todo, and it requeues into Todo.
 - `--in` or `--at` makes the task wait in Todo until then, and a call with the same key moves the wait to the new time (see `rescheduled` below).
@@ -484,23 +485,31 @@ The line the command prints says what happened. `--json` prints the same as `"re
 
 Every outcome exits 0, so a script tells them apart by the result. A usage error exits 2 and any other failure 1.
 
-| Line                                    | Meaning                                                                                                         |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `created <id> <url>`                    | The board had no task of this key. This one is made, with the version if `--version` was given.                 |
-| `requeued <id> <url>`                   | The task was in Needs me or Done and its version differs. It is back in Todo.                                   |
-| `rescheduled <id> <url>, starts <time>` | The call gave `--in` or `--at` and the task waits in Todo for a fresh start. Its start time is now the new one. |
-| `exists <id> <url> (closed)`            | The task was closed. A closed task is never made again, whatever the version.                                   |
-| `exists <id> <url> (same-version)`      | It already holds this version.                                                                                  |
-| `exists <id> <url> (no-version)`        | The call gave no `--version`, so there is nothing to compare.                                                   |
-| `exists <id> <url> (busy)`              | The version differs, but the task is in Todo, Running, Waiting or Backlog.                                      |
-| `exists <id> <url> (other-agent)`       | The version differs, but the task runs as another agent than `--agent` names, or as none.                       |
-| `exists <id> <url> (changed)`           | The task moved between the call reading it and writing it. Nothing was written.                                 |
+| Line                                    | Meaning                                                                                                                  |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `created <id> <url>`                    | The board had no task of this key. This one is made, with the version if `--version` was given.                          |
+| `requeued <id> <url>`                   | The task was in Needs me or Done and its version differs. It is back in Todo.                                            |
+| `superseded <id> <url>`                 | Needs `--supersede`. The task was in Todo, Waiting or Running and its version differs. It starts again with the new one. |
+| `rescheduled <id> <url>, starts <time>` | The call gave `--in` or `--at` and the task waits in Todo for a fresh start. Its start time is now the new one.          |
+| `exists <id> <url> (closed)`            | The task was closed. A closed task is never made again, whatever the version.                                            |
+| `exists <id> <url> (same-version)`      | It already holds this version.                                                                                           |
+| `exists <id> <url> (no-version)`        | The call gave no `--version`, so there is nothing to compare.                                                            |
+| `exists <id> <url> (busy)`              | The version differs, but the task is in Backlog, or in Todo, Running or Waiting and the call gave no `--supersede`.      |
+| `exists <id> <url> (other-agent)`       | The version differs, but the task runs as another agent than `--agent` names, or as none.                                |
+| `exists <id> <url> (changed)`           | The task moved between the call reading it and writing it. Nothing was written.                                          |
 
 Some of these need more words:
 
 - **`requeued`.** A task that holds no version counts as differing. One update puts the task back in Todo with the new version and a fresh session, and adds the note "New version <v>. Queued again."
 - **`rescheduled`.** Needs `--in` or `--at`, and a task in Todo that has not started (not an answered or paused run waiting to resume) and runs as the same agent. Whether `--version` is missing, the same or new does not matter. One update sets the start time, and the new version too when it differs, with the note "New version <v>. Starts <time>." The same `--at` again changes nothing; `--in` starts the wait over from now. A `created` or `requeued` call with `--in`/`--at` also prints `, starts <time>`.
-- **`busy`.** The task is left as it is. A later call requeues it once it sits in Needs me or Done.
+- **`superseded`.** Needs `--supersede`, a `--version` that differs (a task without one counts as differing) and the same agent. What happens depends on where the task is, and every case adds the note "Superseded by version <v>.":
+  - In Todo, not started: it stays there with the new version. With `--in` or `--at` it is `rescheduled` instead.
+  - In Todo, waiting to resume an answered, paused or woken run: it goes back to a fresh start with the new version, so the old session is not resumed.
+  - In Waiting: it moves to Todo for a fresh start with the new version. Its wait and watches end. It is not woken.
+  - Running: the task stays Running while its run is asked to stop, as Stop does, and holds the new version at once, so the same call again is `exists (same-version)`. However the run then ends (the worker's stop, the agent's own ask, wait, pause, fail or move, your Take back), the task goes to Todo for a fresh start with the new version, never to Needs me. The line adds `, stopping the run`, the note adds "The run is being stopped and starts again with the new version.", and `--json` keeps `"status": "running"`. A third version meanwhile only changes the version. A start time from `--in` or `--at` applies once the run has ended.
+  - Needs me and Done: `requeued`, as without the flag.
+  - Backlog: `exists (busy)`. Backlog is your hold.
+- **`busy`.** The task is left as it is. A later call requeues it once it sits in Needs me or Done, or supersedes it with `--supersede`.
 - **`other-agent`.** An agent is written once and cannot change, so a requeue would run the new version under the old rules. The task is left as it is.
 - **`changed`.** A worker claimed the task or you moved it. The next call looks again.
 
@@ -524,10 +533,10 @@ The arguments are the repositories with their checkouts on this machine, as `own
 **What it schedules.** One `gh api graphql` query, over all pages, finds the open, non-draft PRs in those repositories that request your review. The script skips a PR whose head commit is less than 10 minutes old, so a PR that is still being pushed to is looked at next time. For each other PR it runs:
 
 ```sh
-board schedule --agent "${BOARD_AGENT:-reviewer}" --key "$KEY_PREFIX$url" --version "$head" --title "#$n $title ($author)" --json -- /review-pr "$url" --auto
+board schedule --agent "${BOARD_AGENT:-reviewer}" --key "$KEY_PREFIX$url" --version "$head" --supersede --title "#$n $title ($author)" --json -- /review-pr "$url" --auto
 ```
 
-A new PR gets one task. A new head sends its task from Needs me or Done back to Todo for a fresh review. The script takes control characters out of the title.
+A new PR gets one task. A new head sends its task from Needs me or Done back to Todo for a fresh review. The script passes `--supersede`, so a new head also cancels a stale review that is still scheduled, waiting or running, and the review starts again on the new head (a running one is stopped first). That needs a server with `task.supersede`. The script takes control characters out of the title.
 
 - `BOARD_AGENT` is the agent of this machine the review runs as. A machine that defines the agent runs the task (see [Agents](workers.md#agents)).
 - `KEY_PREFIX` goes in front of the PR URL to make the key. It is empty by default, so the key is the bare URL.

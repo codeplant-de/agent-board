@@ -35,6 +35,7 @@ import {
   parseWireRename,
   parseWireRunInbox,
   parseWireSchedules,
+  parseWireSupersede,
   parseWireTask,
   parseWireTaskDraft,
   parseWireTaskConfig,
@@ -279,6 +280,20 @@ test('a draft takes the dedupe key, parent and creator; unknown keys fail', () =
     undefined,
     'the store picks the default, so a follow-up can inherit',
   );
+});
+
+test('a supersede takes a head index, the status the caller saw and an optional start time', () => {
+  const index = 'abh1.IM9yPqyL_9sR3hheBiJTuQC7qe9VO3re9G31PCVLygM';
+  assert.deepEqual(parseWireSupersede({ head: index, expect: 'running' }), { head: index, expect: 'running' });
+  assert.deepEqual(parseWireSupersede({ head: index, expect: 'todo', notBefore: '2030-01-01T10:00:00Z' }), {
+    head: index,
+    expect: 'todo',
+    notBefore: new Date('2030-01-01T10:00:00Z'),
+  });
+  assert.throws(() => parseWireSupersede({ head: index }), /supersede.expect must be one of/);
+  assert.throws(() => parseWireSupersede({ head: 'abc1234', expect: 'todo' }), ContractError);
+  assert.throws(() => parseWireSupersede({ head: index, expect: 'todo', notBefore: 'soon' }), /not a date/);
+  assert.throws(() => parseWireSupersede({ head: index, expect: 'todo', next: 'fresh' }), /unknown key/);
 });
 
 test('a patch takes the session and the next run', () => {

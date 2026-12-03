@@ -287,6 +287,28 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
       Object.assign(found, fields);
       return { ...found };
     },
+    // The server's rules: a task in Todo or Waiting starts over in Todo; a running one keeps running with its stop requested.
+    async supersedeTask(id, request) {
+      const found = state.tasks.find((t) => t.id === id);
+      if (!found) throw new BackendError(`supersede-task: no task ${id}`, 404, true);
+      if (found.status !== request.expect || found.closed) {
+        state.writes.push(`supersede ${id} refused: ${found.status}, not ${request.expect}`);
+        throw new BackendError(`the task is ${found.status}, not ${request.expect}`, 409);
+      }
+      if (found.status === 'running') {
+        state.writes.push(`supersede ${id} (stopping): ${request.head}`);
+        Object.assign(found, { head: request.head, stopRequested: true });
+      } else {
+        state.writes.push(`supersede ${id}: ${request.head}`);
+        Object.assign(found, {
+          status: 'todo',
+          next: 'fresh',
+          head: request.head,
+          notBefore: request.notBefore ?? found.notBefore,
+        });
+      }
+      return { ...found };
+    },
     // The server's rules, for a token of the machine `CONFIG.machine`: a new place drops the session and pins to this machine.
     async configureTask(id, change) {
       const found = state.tasks.find((t) => t.id === id);

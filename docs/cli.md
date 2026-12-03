@@ -768,9 +768,9 @@ It cannot be combined with --hold, --in, --at or a repeat.
 keeps one task per key (the key itself never leaves this machine), so a second
 call finds the first instead of making another, and the duplicate check is
 skipped. It cannot be combined with a repeat, --polish, --hold or --backlog. It
-prints `created`, `exists`, `requeued` or `rescheduled`, the task id and URL,
-and for exists the reason in parentheses, and exits 0 for all of them. A task
-that was closed is `exists (closed)` and never made again.
+prints `created`, `exists`, `requeued`, `rescheduled` or `superseded`, the task
+id and URL, and for exists the reason in parentheses, and exits 0 for all of
+them. A task that was closed is `exists (closed)` and never made again.
 
 With --version <v> (a PR head sha, say) the task remembers what it was made for.
 When it differs and the task waits in Needs me or is Done, the task goes back to
@@ -782,6 +782,14 @@ it is `exists` with the reason same-version, no-version (no --version given),
 busy (Todo, Running, Waiting or Backlog), changed (the task moved while this
 ran) or other-agent (it runs as another --agent than this call names, which
 cannot be changed later).
+
+With --supersede (it needs --version), a differing version also replaces the
+work of a task that is not waiting for you: a task in Todo or Waiting goes to
+Todo with a fresh session and the new version, and a running task is asked to
+stop and then starts again from Todo with the new version, however its run ends
+(`superseded`; the line adds ", stopping the run" for a running task, and --json
+status stays running). A task in Backlog stays `exists (busy)`: Backlog is your
+hold. A server without the `task.supersede` feature makes the flag refuse.
 
 With --json, print {"id", "url"} of the task on stdout (and "polishId",
 "polishUrl" with --polish; "result", "status" and "reason" with --key);
@@ -838,6 +846,9 @@ Options:
   --version <version>    with --key: what the task was made for (a PR head sha);
                          a task in needs-me or done goes back to Todo when it
                          differs
+  --supersede            with --key and --version: a differing version also
+                         replaces the work of a task in todo, waiting or
+                         running: it starts again with the new version
   --dry-run              read everything, print every write instead of doing it
   --json                 print JSON on stdout instead of text
   -h, --help             display help for command

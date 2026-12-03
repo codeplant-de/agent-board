@@ -1,5 +1,5 @@
 {
-  "id": "30152ae8-282d-4ad7-8620-b1f3baff1d05",
+  "id": "c131694c-2e62-43f4-b997-a4773cb517d2",
   "prevId": "5dd27601-6b1b-41e6-8a73-3b48a4a74243",
   "version": "7",
   "dialect": "postgresql",
@@ -1313,19 +1313,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "title_set": {
-          "name": "title_set",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": true
-        },
-        "agent_title": {
-          "name": "agent_title",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "input": {
           "name": "input",
           "type": "text",
@@ -1538,6 +1525,19 @@
           "primaryKey": false,
           "notNull": false
         },
+        "requeue_on_stop": {
+          "name": "requeue_on_stop",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "requeue_not_before": {
+          "name": "requeue_not_before",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "head": {
           "name": "head",
           "type": "text",
@@ -1710,10 +1710,6 @@
         "task_title_sealed": {
           "name": "task_title_sealed",
           "value": "\"task\".\"title\" ~ '^abe1[.][A-Za-z0-9_-]{38,}$'"
-        },
-        "task_agent_title_sealed": {
-          "name": "task_agent_title_sealed",
-          "value": "\"task\".\"agent_title\" ~ '^abe1[.][A-Za-z0-9_-]{38,}$'"
         },
         "task_input_sealed": {
           "name": "task_input_sealed",

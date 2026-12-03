@@ -176,6 +176,10 @@ export const tasks = pgTable(
     inboxRead: boolean('inbox_read').notNull().default(false),
     /** With a stop request: the pending note that goes with it (Stop & send); null for a plain stop. */
     stopMessageId: text('stop_message_id'),
+    /** Running only: a newer version superseded this run (`supersede-task`). However the run ends, the task goes to Todo to start fresh. Cleared when the task leaves Running. */
+    requeueOnStop: boolean('requeue_on_stop').notNull().default(false),
+    /** With `requeue_on_stop`: the start time the superseding call asked for, applied when the task is back in Todo. */
+    requeueNotBefore: timestamp('requeue_not_before', { withTimezone: true }),
     /** The blind index (abh1.…) of the PR head sha a review task was made for. */
     head: text('head'),
     /** The question note waiting for an answer, if any. */

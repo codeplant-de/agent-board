@@ -166,6 +166,10 @@ async function sealRequest(command: string, request: Json, sealing: Sealing, raw
       if (typeof patch['head'] === 'string') patch['head'] = await sealing.headIndex(patch['head']);
       return { ...request, body: patch };
     }
+    case 'supersede-task':
+      return typeof body?.head === 'string'
+        ? { ...request, body: { ...body, head: await sealing.headIndex(body.head) } }
+        : request;
     case 'configure-task': {
       // The directory in plaintext, sealed as the CLI does it: under the binding of the row it lands on.
       if (typeof body?.place?.workdir !== 'string') return request;

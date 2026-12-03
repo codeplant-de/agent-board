@@ -588,6 +588,26 @@ test('an effort is sent only to a server that names task.effort', async () => {
   assert.deepEqual(having.seen, ['version', 'add-task', 'add-schedule', 'configure-task']);
 });
 
+test('supersede-task is sent only to a server that names task.supersede', async () => {
+  const make = (features: string[]) => {
+    const seen: string[] = [];
+    const fetcher: Fetch = async (url) => {
+      const command = url.slice(`${config.url}/api/machine/`.length);
+      seen.push(command);
+      const result = command === 'version' ? { ...VERSION_ANSWER, features } : await taskJson('abc');
+      return new Response(JSON.stringify({ result }));
+    };
+    return { seen, backend: createWebBackend({ loadConfig: () => config, fetch: fetcher }) };
+  };
+  const request = { head: 'abh1.head', expect: 'todo' as const };
+  const lacking = make(['events']);
+  await assert.rejects(lacking.backend.supersedeTask('abc', request), /does not support superseding yet/);
+  assert.deepEqual(lacking.seen, ['version']);
+  const having = make(['task.supersede']);
+  await having.backend.supersedeTask('abc', request);
+  assert.deepEqual(having.seen, ['version', 'supersede-task']);
+});
+
 test('an agent is sent only to a server that names task.agent, and refused before anything is sent otherwise', async () => {
   const make = (features: string[]) => {
     const seen: string[] = [];

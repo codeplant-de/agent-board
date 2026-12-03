@@ -37,6 +37,7 @@ export const ADDED_SERVER_FEATURES = [
   'agents.shared',
   'task.effort',
   'task.title',
+  'task.supersede',
 ] as const;
 
 export const SERVER_FEATURES = [...BASELINE_SERVER_FEATURES, ...ADDED_SERVER_FEATURES] as const;
@@ -75,6 +76,7 @@ export const SERVER_FEATURE_LABELS: Record<ServerFeature, string> = {
   'agents.shared': 'agent definitions held on the board',
   'task.effort': 'choosing an effort level',
   'task.title': 'renaming a task and agent-written titles',
+  'task.supersede': 'superseding',
   wait: 'waiting',
 };
 

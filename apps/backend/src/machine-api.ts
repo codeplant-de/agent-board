@@ -39,6 +39,7 @@ import {
   parseWireScheduleEdit,
   parseWireTaskConfig,
   parseWireTaskDraft,
+  parseWireSupersede,
   parseWireTaskPatch,
   parseWireTranscriptBatch,
   parseWireUsage,
@@ -107,6 +108,7 @@ import {
   setPrStates,
   setWatches,
   stopped,
+  supersedeTask,
   toNote,
   toTask,
   updateTask,
@@ -260,6 +262,10 @@ async function handleMachineCall(
           runOf(body),
         ),
       );
+    case 'supersede-task': {
+      const { head, expect, notBefore } = parsed(() => parseWireSupersede(body['body']));
+      return task(await supersedeTask(db, idOf(body, 'task'), { head, expect, notBefore }));
+    }
     case 'configure-task': {
       const { place, ...config } = parsed(() => parseWireTaskConfig(body['body']));
       // A machine pins a task to itself only: the token names the machine, never the body.
@@ -475,6 +481,7 @@ function updateOf(settings: WireScheduleSettings): Omit<ScheduleUpdate, 'id' | '
 const DISPATCH_WRITES = new Set([
   'add-task',
   'update-task',
+  'supersede-task',
   'configure-task',
   'edit-prompt',
   'rename-task',
