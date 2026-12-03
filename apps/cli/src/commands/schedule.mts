@@ -73,6 +73,8 @@ export interface ScheduleArgs {
   // The board creates one task per key; asking again finds it. `version` is what the task was made for (a PR's head sha).
   key: string | undefined;
   version: string | undefined;
+  // With `--key` and `--version`: a differing version also replaces the work of a task that is queued, waiting or running.
+  supersede: boolean;
 }
 
 // The flags `board schedule` takes before the prompt, as commander hands them over.
@@ -100,6 +102,7 @@ export interface ScheduleFlags {
   until?: string;
   key?: string;
   version?: string;
+  supersede?: boolean;
 }
 
 const KEY_MAX = 500;
@@ -159,6 +162,10 @@ export function addScheduleOptions(command: Command): Command {
     .option(
       '--version <version>',
       'with --key: what the task was made for (a PR head sha); a task in needs-me or done goes back to Todo when it differs',
+    )
+    .option(
+      '--supersede',
+      'with --key and --version: a differing version also replaces the work of a task in todo, waiting or running: it starts again with the new version',
     );
 }
 
@@ -227,6 +234,7 @@ export function parseScheduleArgs(flags: ScheduleFlags, words: string[], now: Da
     polish,
     key: undefined,
     version: undefined,
+    supersede: flags.supersede === true,
   };
   if (flags.priority !== undefined) result.priority = checkedPriority(flags.priority);
   if (flags.model !== undefined) result.model = checkedModel(flags.model);
@@ -339,8 +347,11 @@ function checkedText(flag: string, value: string, max: number): string {
 function parseKeyFlags(flags: ScheduleFlags, result: ScheduleArgs, other: { hold: boolean; backlog: boolean }): void {
   if (flags.key === undefined) {
     if (flags.version !== undefined) throw new UsageError('--version belongs to --key: add --key');
+    if (flags.supersede === true) throw new UsageError('--supersede belongs to --key: add --key and --version');
     return;
   }
+  if (flags.supersede === true && flags.version === undefined)
+    throw new UsageError('--supersede compares versions: add --version');
   const conflicts = [
     result.every !== undefined && '--every',
     result.cron !== undefined && '--cron',
@@ -550,7 +561,7 @@ export async function scheduleAfter(deps: ScheduleDeps, args: ScheduleArgs): Pro
 export type ExistsReason = 'closed' | 'same-version' | 'no-version' | 'busy' | 'other-agent' | 'changed';
 
 export type KeyedOutcome =
-  { result: 'created' | 'requeued' | 'rescheduled' } | { result: 'exists'; reason: ExistsReason };
+  { result: 'created' | 'requeued' | 'rescheduled' | 'superseded' } | { result: 'exists'; reason: ExistsReason };
 
 // What `--after` makes: a schedule and no task yet.
 export interface ScheduledAfter {
@@ -568,7 +579,10 @@ export interface Scheduled {
 // A task that waits for the user, or finished, goes back to Todo for a new version; one in any other status is busy with the old.
 const REQUEUEABLE: readonly Task['status'][] = ['needs-me', 'done'];
 
-// Finds or creates the task of the key; a new version requeues one that waits in Needs me or is Done, and a start time moves the wait of one in Todo.
+// With `--supersede`, a new version also replaces the work of a task in these statuses. Backlog is the user's hold and stays busy.
+const SUPERSEDEABLE: readonly Task['status'][] = ['todo', 'waiting', 'running'];
+
+// Finds or creates the task of the key; a new version requeues one that waits in Needs me or is Done (with `--supersede`, also replaces one in Todo, Waiting or Running), and a start time moves the wait of one in Todo.
 async function scheduleKeyed(deps: ScheduleDeps, args: ScheduleArgs, key: string): Promise<Scheduled> {
   const { backend } = deps;
   const { task, created } = await backend.addTask({
@@ -588,9 +602,9 @@ async function scheduleKeyed(deps: ScheduleDeps, args: ScheduleArgs, key: string
     ...(args.version === undefined ? {} : { head: args.version }),
     ...(args.notBefore ? { notBefore: args.notBefore } : {}),
   });
-  const say = (verb: string, shown: Task, reason?: ExistsReason): void =>
+  const say = (verb: string, shown: Task, reason?: ExistsReason, suffix = ''): void =>
     (deps.confirm ?? deps.print)(
-      `${verb} ${shown.id} ${deps.link(shown.id)}${reason ? ` (${reason})` : ''}${verb !== 'exists' && args.notBefore ? `, starts ${localTime(args.notBefore)}` : ''}`,
+      `${verb} ${shown.id} ${deps.link(shown.id)}${reason ? ` (${reason})` : ''}${verb !== 'exists' && args.notBefore ? `, starts ${localTime(args.notBefore)}` : ''}${suffix}`,
     );
   const exists = (shown: Task, reason: ExistsReason): Scheduled => {
     say('exists', shown, reason);
@@ -625,7 +639,30 @@ async function scheduleKeyed(deps: ScheduleDeps, args: ScheduleArgs, key: string
   }
   if (args.version === undefined) return exists(task, 'no-version');
   if (task.head !== null && task.head === (await backend.indexHead(args.version))) return exists(task, 'same-version');
-  if (!REQUEUEABLE.includes(task.status)) return exists(task, 'busy');
+  if (!REQUEUEABLE.includes(task.status)) {
+    if (!args.supersede || !SUPERSEDEABLE.includes(task.status)) return exists(task, 'busy');
+    if (isOtherAgent) return exists(task, 'other-agent');
+    let replaced: Task;
+    try {
+      // Before the note, so a server without the feature refuses with nothing written.
+      replaced = await backend.supersedeTask(task.id, {
+        head: args.version,
+        expect: task.status,
+        ...(args.notBefore ? { notBefore: args.notBefore } : {}),
+      });
+    } catch (error) {
+      if (error instanceof BackendError && error.status === 409) return exists(task, 'changed');
+      throw error;
+    }
+    const isRunning = task.status === 'running';
+    await backend.addNote(
+      task.id,
+      `Superseded by version ${args.version}.${isRunning ? ' The run is being stopped and starts again with the new version.' : ''}${args.notBefore ? ` Starts ${localTime(args.notBefore)}.` : ''}`,
+      { author: 'system' },
+    );
+    say('superseded', replaced, undefined, isRunning ? ', stopping the run' : '');
+    return { task: replaced, keyed: { result: 'superseded' } };
+  }
   if (isOtherAgent) return exists(task, 'other-agent');
   let requeued: Task;
   try {

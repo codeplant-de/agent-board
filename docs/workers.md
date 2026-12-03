@@ -120,7 +120,7 @@ The worker starts `claude -p` with `--input-format stream-json` and keeps its st
 - **Your messages.** **Send** on a running task stores a pending note on the board (see [Ask and resume](usage.md#ask-and-resume)). The worker reads the task's run inbox on every 15-second tick and whenever the board's event stream says tasks changed, so a message usually arrives within seconds. It writes the notes to stdin as user messages and acknowledges them. Claude Code takes a user message up at its next tool boundary, so the agent is not interrupted. The note then shows **Delivered** in the thread.
 - **An interrupt**, for **Stop**, **Stop & send** and the limits above. Plain Stop ends the run, and the task goes to Needs me with "Stopped by you.". With Stop & send the worker interrupts, writes your message after it, and the run carries on in the same session.
 
-A message that was not handed over when the run ended is not lost. The task goes to the top of Todo to resume in its session with the message, and a note in the thread says so. If you stop the run or take the task back instead, the message becomes an ordinary reply that the next **Send & continue** carries.
+A message that was not handed over when the run ended is not lost. The task goes to the top of Todo to resume in its session with the message, and a note in the thread says so. A run that `board schedule --supersede` replaced with a newer version is stopped like Stop does, and the task then goes to Todo for a fresh start with the new version, however the run ends (see [Scripts](usage.md#scripts)). If you stop the run or take the task back instead, the message becomes an ordinary reply that the next **Send & continue** carries.
 
 ## Watches
 

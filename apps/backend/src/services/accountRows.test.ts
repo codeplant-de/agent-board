@@ -53,6 +53,8 @@ const IGNORED: Record<AccountTable, Record<string, string>> = {
     stopRequestedAt: 'run',
     stopMessageId: 'run',
     inboxRead: 'run',
+    requeueOnStop: 'run',
+    requeueNotBefore: 'run',
   },
   schedule: { owner: 'the signed-in user, whatever the file says' },
   note: {

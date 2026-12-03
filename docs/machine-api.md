@@ -143,6 +143,7 @@ Capabilities and vocabulary have names. An additive change then needs no version
 | `schedule.update`         | The `settings` key of `edit-schedule`, see [`edit-schedule`](#edit-schedule).                                                                   |          |
 | `agents.shared`           | The `get-agents` and `set-agents` commands and `agentsVersion` in the `version` answer, see [Shared agents](#shared-agents).                    |          |
 | `task.effort`             | The `effort` key of `add-task`, `add-schedule`, `configure-task` and the `settings` of `edit-schedule`, and the field of a task and a schedule. |          |
+| `task.supersede`          | The `supersede-task` command, see [`supersede-task`](#supersede-task).                                                                          |          |
 
 - The baseline (`BASELINE_SERVER_FEATURES`) is what the server of contract 9 has. A server that answers no `features` key is taken to have exactly the baseline.
 - A new server capability appends its name to `ADDED_SERVER_FEATURES` in the same commit that implements it.
@@ -646,6 +647,7 @@ A resume prompt is built from the `user` notes after the last `agent` note. Two 
 | `attach-session`  | `id`                                                                                                                                                                                                                                          | `Task`                                                                                                  |
 | `add-task`        | `body`: `{"id", "title", "input", "status"?, "priority"?, "model"?, "effort"?, "lane"?, "autoDone"?, "dedupeKey"?, "parentId"?, "createdBy"?, "machine"?, "workdir"?, "agent"?, "head"?, "notBefore"?}`                                       | `{"task": Task, "created": bool}`                                                                       |
 | `update-task`     | `id`, `body`: `{"status"?, "priority"?, "input"?, "sessionId"?, "workdir"?, "next"?, "head"?, "notBefore"?, "expect"?}`                                                                                                                       | the updated `Task`, or 409                                                                              |
+| `supersede-task`  | `id`, `body`: `{"head", "expect", "notBefore"?}`                                                                                                                                                                                              |
 | `configure-task`  | `id`, `body`: `{"priority"?, "model"?, "effort"?, "lane"?, "autoDone"?, "place"?}`                                                                                                                                                            | the updated `Task`, or 409                                                                              |
 | `edit-prompt`     | `id`, `body`: `{"title", "input", "previous"}`                                                                                                                                                                                                | the updated `Task`, or 403 or 409                                                                       |
 | `claim-task`      | `id`, `machine`                                                                                                                                                                                                                               | the claimed `Task`, or 409                                                                              |
@@ -698,7 +700,7 @@ A leaked token, with the data key from the same `env` file, controls the whole b
 
 **Leaving `waiting`.** A task that leaves `waiting` for `todo` by a drag or a reply is woken: `woken: true`, and `next` as for `wake`. One that leaves it for another status just loses its wait.
 
-**Leaving `running`.** The task loses `runStartedAt`, `run`, the lane details and the stop request.
+**Leaving `running`.** The task loses `runStartedAt`, `run`, the lane details, the stop request and the mark of a superseded run.
 
 #### Pending messages when a run ends
 
@@ -710,6 +712,8 @@ A run can end while the user's messages are still pending, because the worker ne
 - The server event "Your message reached the agent after its run ended; resuming with it." goes into the thread.
 
 This redirect applies only to a run whose worker has read `run-inbox`. The server remembers that for the run, and the worker reads the inbox once right after the process starts. A worker that never reads the inbox would not put the message into a resume prompt.
+
+**A superseded run.** A run that `supersede-task` marked goes to Todo with `next: fresh` however it ends. The server handles it in the same place, for every way out of Running, and it wins over the redirect above: `update-task` to `needs-me` or `done`, `ask`, `wait`, `pause`, `fail`, `stopped` and the user's Take back. The open question, the wait, the pause, the watches and the stop request go, and the task takes the start time the call gave. Pending messages become replies, and no "reached the agent after its run ended" event is written. The task is not put at the top of Todo. A task leaving Running for Backlog, or closed, would clear the mark and stay where it was put, but neither is possible while a task runs: the browser refuses both. So the mark holds for every exit that exists.
 
 For any other run, and for the user's own stops (`stopped`, Take back), the pending notes become plain replies and the task goes where it was going. The next Send & continue carries them.
 
@@ -772,6 +776,27 @@ Changes a task. It needs at least one key besides `expect`.
 - **Proposals.** A status change of a proposal is 403.
 - **Questions.** Leaving `needs-me` for `todo` or `done` clears `openQuestion`.
 - **Runs.** With `run`, see [Runs](#runs).
+
+#### `supersede-task`
+
+A newer version of the work of a keyed task arrived: the task starts over with it. It needs the `task.supersede` feature, and the CLI refuses `board schedule --supersede` without it, before it writes anything.
+
+| Key         | Rule                                                                                                             |
+| ----------- | ---------------------------------------------------------------------------------------------------------------- |
+| `head`      | A blind index, as for `update-task`. The task's new head.                                                        |
+| `expect`    | The status the caller saw. Required.                                                                             |
+| `notBefore` | An ISO 8601 time. The task starts then once it is in Todo. For a running task it applies when the run has ended. |
+
+The answer is the task. What happens depends on the status under the lock:
+
+- **`todo`.** The task stays in Todo with the new head and `next: fresh`. An answered, paused or woken task that waited to resume loses that: `pausedAt` and `woken` go, and the next run starts a fresh session.
+- **`waiting`.** The task moves to Todo with the new head and `next: fresh`. The wait, `watches` and `watchStops` go, as for Re-run fresh. It is not a wake: `woken` stays false.
+- **`running`.** The task stays running and takes the new head at once, so the same version again is `same-version` to the CLI. The server sets a stop request as the user's plain Stop does (`stopRequested: true`, no message) and remembers that the run was superseded. When the run ends, see [the redirect when a run ends](#pending-messages-when-a-run-ends). A third version while the run is still stopping changes the head only.
+- **Any other status.** 409. `needs-me` and `done` are requeued with `update-task`, and Backlog is the user's hold.
+
+409 and nothing written when the status differs from `expect`, the task is closed, or it already has this head. The CLI turns a 409 into `exists (changed)`.
+
+The call writes no note. The CLI adds the system note "Superseded by version <v>." with `add-note`, which carries the version text and so must be sealed there.
 
 #### `configure-task`
 

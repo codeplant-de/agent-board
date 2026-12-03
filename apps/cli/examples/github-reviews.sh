@@ -7,7 +7,10 @@
 # is at least 10 minutes old, it runs `board schedule --agent reviewer --lane reviews --key <PR URL> --version <head sha>` in the repository's
 # directory `dir` (its checkout on this machine; `~` is expanded, and the directory must be one that `board dirs` lists): the
 # board makes one task per PR, bound to this machine and that directory, and a new head sends a task that waits in Needs me or
-# is Done back to Todo. A task still waiting in Todo for a PR that no longer asks for the review is moved to Done.
+# is Done back to Todo. With `--supersede` a new head also replaces a review that is queued, waiting or running: it starts again
+# on the new head (a running review is stopped first), so the review of a stale commit does not run. It needs a board server that
+# lists `task.supersede`; a server without it answers a PR with a new head that is queued or running with an error.
+# A task still waiting in Todo for a PR that no longer asks for the review is moved to Done.
 # Needs: gh (logged in), board, a POSIX sh.
 #
 # Environment:
@@ -142,7 +145,7 @@ while IFS=$tab read -r url number sha committed author title; do
   fi
   # In the repository's own directory: the task is bound to the directory `board schedule` runs in.
   if out=$({ cd "$dir" && board schedule --agent "$agent" --lane "$lane" --key "$key_prefix$url" --version "$sha" \
-    --title "#$number $title ($author)" --json -- /review-pr "$url" --auto; } 2>"$work/board.err" </dev/null); then
+    --supersede --title "#$number $title ($author)" --json -- /review-pr "$url" --auto; } 2>"$work/board.err" </dev/null); then
     one=$(printf '%s' "$out" | tr -d '\n')
     id=$(printf '%s' "$one" | sed -n 's/.*"id": *"\([A-Za-z0-9]\{1,16\}\)".*/\1/p')
     result=$(printf '%s' "$one" | sed -n 's/.*"result": *"\([a-z]*\)".*/\1/p')

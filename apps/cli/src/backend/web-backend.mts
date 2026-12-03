@@ -89,6 +89,7 @@ const COMMAND_FEATURES: Partial<Record<string, ServerFeature>> = {
   'set-dirs': 'machine.dirs',
   'configure-task': 'task.configure',
   'edit-prompt': 'prompt.edit',
+  'supersede-task': 'task.supersede',
   'edit-schedule': 'prompt.edit',
   'set-catalog': 'machine.catalog',
   'set-usage': 'machine.usage',
@@ -254,6 +255,7 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
       await requireSendable(patch);
       return call('update-task', { id: checkedId, body: patch }, parseWireTask);
     },
+    supersedeTask: async (id, body) => call('supersede-task', { id: taskId(id), body }, parseWireTask),
     configureTask: async (id, body) => {
       const checkedId = taskId(id);
       await requireAutoDoneSupport(body);

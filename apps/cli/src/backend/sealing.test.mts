@@ -17,6 +17,7 @@ import {
   parseWirePromptEdit,
   parseWireScheduleDraft,
   parseWireScheduleEdit,
+  parseWireSupersede,
   parseWireTaskConfig,
   parseWireTaskDraft,
   parseWireTaskPatch,
@@ -134,6 +135,12 @@ function fakeWire(): FakeWire {
       Object.assign(found, { ...(sent.input === undefined ? {} : { input: sent.input }) });
       if (sent.workdir !== undefined) found.workdir = sent.workdir;
       if (sent.head !== undefined) found.head = sent.head;
+      return found;
+    },
+    async supersedeTask(id, body) {
+      const sent = parseWireSupersede(JSON.parse(record(state, body)));
+      const found = state.tasks.find((t) => t.id === id)!;
+      found.head = sent.head;
       return found;
     },
     async configureTask(id, body) {
@@ -931,6 +938,8 @@ test('a PR head is stored as its blind index, which the board can compare and no
   const patched = await board.updateTask(made.id, { head: 'abcdef1' });
   assert.equal(patched.head, await board.indexHead('abcdef1'));
   assert.equal((await board.updateTask(made.id, { head: null })).head, null);
+  const superseded = await board.supersedeTask(made.id, { head: 'fedcba9', expect: 'running' });
+  assert.equal(superseded.head, await board.indexHead('fedcba9'));
   noMarkers(wire);
   assert.ok(!wire.requests.some((request) => request.includes(sha)));
 });
