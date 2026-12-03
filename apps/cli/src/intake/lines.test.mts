@@ -25,6 +25,7 @@ test('a schedule line maps its fields onto the flags of board schedule --key', (
       priority: 'urgent',
       in: '30m',
       dir: '~/work/app',
+      group: 'pr:https://github.com/o/r/pull/7',
       autoDone: true,
       supersede: true,
     }),
@@ -42,6 +43,7 @@ test('a schedule line maps its fields onto the flags of board schedule --key', (
   assert.equal(args.effort, 'high');
   assert.equal(args.lane, 'reviews');
   assert.equal(args.priority, 'urgent');
+  assert.equal(args.group, 'pr:https://github.com/o/r/pull/7');
   assert.equal(args.autoDone, true);
   assert.equal(args.supersede, true);
   assert.equal(args.notBefore?.getTime(), NOW.getTime() + 30 * 60_000);
@@ -128,6 +130,9 @@ test('the values are checked like the flags are', () => {
   assert.match(reason(good({ model: 'not a model!' })), /not a model name/);
   assert.match(reason(good({ lane: 'Bad Lane' })), /not a lane name/);
   assert.match(reason(good({ agent: 'Bad Agent' })), /not an agent name/);
+  assert.match(reason(good({ group: '' })), /--group takes 1 to 200/);
+  assert.match(reason(good({ group: 'a\u0007b' })), /--group takes 1 to 200/);
+  assert.match(reason(good({ group: 'g'.repeat(201) })), /--group takes 1 to 200/);
   assert.match(reason(good({ in: 'soon' })), /not a duration/);
   assert.match(reason(good({ at: 'whenever' })), /not a time/);
   assert.match(reason(good({ at: '2020-01-01' })), /in the past/);
@@ -161,6 +166,7 @@ test('the field table is the one place a field is added', () => {
     'close',
     'dir',
     'effort',
+    'group',
     'in',
     'keep',
     'key',

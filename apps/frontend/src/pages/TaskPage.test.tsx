@@ -153,6 +153,30 @@ describe('TaskPage', () => {
     expect(screen.queryByText(/Waits for a free slot/)).not.toBeInTheDocument();
   });
 
+  it('names the task of its group a card waits for, with a link, and not the schedule limit', async () => {
+    const held = { ...task('aaaa1111', 'Task A'), status: 'todo', held: true, heldBy: 'cccc3333' } as BoardTask;
+    const holder = { ...task('cccc3333', 'Review PR'), status: 'running' } as BoardTask;
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+    client.setQueryData(['tasks.get', held.id], { task: held, thread: [], followUps: [], parent: null });
+    client.setQueryData(['tasks.get', holder.id], { task: holder, thread: [], followUps: [], parent: null });
+    render(
+      <MemoryRouter initialEntries={[`/t/${held.id}`]}>
+        <MantineProvider>
+          <ModalsProvider>
+            <QueryClientProvider client={client}>
+              <Routes>
+                <Route path="/t/:id" element={<TaskPage />} />
+              </Routes>
+            </QueryClientProvider>
+          </ModalsProvider>
+        </MantineProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('link', { name: 'Review PR' })).toHaveAttribute('href', '/t/cccc3333');
+    expect(screen.getByText(/in the same group/)).toBeInTheDocument();
+    expect(screen.queryByText(/Waits for a free slot/)).not.toBeInTheDocument();
+  });
+
   it('shows the agent a task runs as, and nothing for a task without one', async () => {
     const withAgent = { ...task('aaaa1111', 'Task A'), agent: 'reviewer' };
     const without = { ...task('bbbb2222', 'Task B'), agent: null };

@@ -68,10 +68,10 @@ import {
   setMachineDirs,
   setMachineUsage,
 } from './services/machines';
+import { heldTasks } from './services/groups';
 import {
   addSchedule,
   editSchedule,
-  heldTaskIds,
   listSchedules,
   removeSchedule,
   setPaused,
@@ -207,7 +207,7 @@ async function handleMachineCall(
     visible.one(
       toTask(row, (await listTaskPrs(db, [row.id])).get(row.id), {
         noteCount: (await countTaskNotes(db, [row.id])).get(row.id) ?? 0,
-        held: (await heldTaskIds(db, [row])).has(row.id),
+        held: (await heldTasks(db, [row])).get(row.id),
       }),
       'task',
     );
@@ -239,10 +239,10 @@ async function handleMachineCall(
         db,
         rows.map(({ id }) => id),
       );
-      const held = await heldTaskIds(db, rows);
+      const held = await heldTasks(db, rows);
       return visible.only(
         rows.map((row) =>
-          toTask(row, prs.get(row.id), { noteCount: noteCounts.get(row.id) ?? 0, held: held.has(row.id) }),
+          toTask(row, prs.get(row.id), { noteCount: noteCounts.get(row.id) ?? 0, held: held.get(row.id) }),
         ),
       );
     }

@@ -1,5 +1,5 @@
 {
-  "id": "262df5ca-40aa-49ed-bfed-e135190aa0b8",
+  "id": "e24694fd-0557-4fe6-b1e5-fda81eae6c1f",
   "prevId": "44bf13b3-20d4-4397-8258-fd9151fb4160",
   "version": "7",
   "dialect": "postgresql",
@@ -219,108 +219,6 @@
         "link_rules_version_positive": {
           "name": "link_rules_version_positive",
           "value": "\"link_rules\".\"version\" >= 1"
-        }
-      },
-      "isRLSEnabled": true
-    },
-    "public.machine_settings": {
-      "name": "machine_settings",
-      "schema": "",
-      "columns": {
-        "owner": {
-          "name": "owner",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "current_setting('app.owner', true)"
-        },
-        "machine": {
-          "name": "machine",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "version": {
-          "name": "version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "document": {
-          "name": "document",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "machine_settings_owner_app_user_username_fk": {
-          "name": "machine_settings_owner_app_user_username_fk",
-          "tableFrom": "machine_settings",
-          "tableTo": "app_user",
-          "columnsFrom": [
-            "owner"
-          ],
-          "columnsTo": [
-            "username"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "machine_settings_machine_fk": {
-          "name": "machine_settings_machine_fk",
-          "tableFrom": "machine_settings",
-          "tableTo": "machine",
-          "columnsFrom": [
-            "owner",
-            "machine"
-          ],
-          "columnsTo": [
-            "owner",
-            "name"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "machine_settings_owner_machine_pk": {
-          "name": "machine_settings_owner_machine_pk",
-          "columns": [
-            "owner",
-            "machine"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {
-        "tenant": {
-          "name": "tenant",
-          "as": "PERMISSIVE",
-          "for": "ALL",
-          "to": [
-            "board_app"
-          ],
-          "using": "owner = (select current_setting('app.owner', true))",
-          "withCheck": "owner = (select current_setting('app.owner', true))"
-        }
-      },
-      "checkConstraints": {
-        "machine_settings_document_sealed": {
-          "name": "machine_settings_document_sealed",
-          "value": "\"machine_settings\".\"document\" ~ '^abe1[.][A-Za-z0-9_-]{38,}$'"
-        },
-        "machine_settings_version_positive": {
-          "name": "machine_settings_version_positive",
-          "value": "\"machine_settings\".\"version\" >= 1"
         }
       },
       "isRLSEnabled": true
@@ -1659,6 +1557,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "group_index": {
+          "name": "group_index",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "open_question_note_id": {
           "name": "open_question_note_id",
           "type": "text",
@@ -1726,6 +1630,27 @@
         }
       },
       "indexes": {
+        "task_group_index_idx": {
+          "name": "task_group_index_idx",
+          "columns": [
+            {
+              "expression": "owner",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "group_index",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "task_status_priority_position_idx": {
           "name": "task_status_priority_position_idx",
           "columns": [
@@ -1857,6 +1782,10 @@
         "task_head_blind": {
           "name": "task_head_blind",
           "value": "\"task\".\"head\" ~ '^abh1[.][A-Za-z0-9_-]{43}$'"
+        },
+        "task_group_index_blind": {
+          "name": "task_group_index_blind",
+          "value": "\"task\".\"group_index\" ~ '^abh1[.][A-Za-z0-9_-]{43}$'"
         }
       },
       "isRLSEnabled": true

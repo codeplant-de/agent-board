@@ -92,6 +92,7 @@ export const taskRowSchema = z.object({
   waitCheck: z.boolean().default(false),
   wokenAt: nullable(timestamp),
   head: nullable(blindIndex('head')),
+  groupIndex: nullable(blindIndex('groupIndex')),
   openQuestionNoteId: nullable(id),
   dedupeKey: nullable(blindIndex('dedupeKey')),
   parentId: nullable(id),

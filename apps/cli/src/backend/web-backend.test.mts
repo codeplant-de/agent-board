@@ -865,6 +865,26 @@ test('a lane is sent only to a server that names task.lane, before anything else
   assert.deepEqual(withIt.seen[1]?.body, { id: 'abc', body: { lane: 'reviews' } });
 });
 
+test('a group is sent only to a server that names task.group, before anything else is sent', async () => {
+  const index = 'abh1.IM9yPqyL_9sR3hheBiJTuQC7qe9VO3re9G31PCVLygM';
+  const without = boardWith(['task.configure'], {});
+  await assert.rejects(
+    without.backend.addTask({ id: 'abc', title: 'abe1.t', input: 'abe1.i', group: index }),
+    (error: unknown) =>
+      error instanceof BackendError &&
+      error.missingFeature === 'task.group' &&
+      error.message === 'the board server does not support concurrency groups yet; update the board server',
+  );
+  await assert.rejects(without.backend.updateTask('abc', { group: index }), /does not support concurrency groups yet/);
+  assert.deepEqual(
+    without.seen.map((request) => request.command),
+    ['version'],
+  );
+  const withIt = boardWith(['task.group'], { 'update-task': { body: { result: await taskJson('abc') } } });
+  await withIt.backend.updateTask('abc', { group: index });
+  assert.deepEqual(withIt.seen[1]?.body, { id: 'abc', body: { group: index } });
+});
+
 test('PR states go to set-pr-states on a server with task.prs, as given', async () => {
   const states: PrStates = { prompt: 'open', prs: [{ id: 'row1', state: 'merged' }] };
   const withIt = boardWith(['task.prs'], { 'set-pr-states': { body: { result: null } } });

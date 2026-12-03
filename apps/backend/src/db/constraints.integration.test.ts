@@ -103,12 +103,13 @@ describe('what the application role can store afterwards', () => {
       agentTitle?: string | null;
       dedupeKey?: string | null;
       head?: string | null;
+      groupIndex?: string | null;
       watches?: string | null;
     } = {},
   ) =>
     tx.execute(sql`
-      insert into task (id, title, agent_title, input, workdir, home_workdir, agent, dedupe_key, head, watches, position)
-      values ('t1', ${o.title ?? ENVELOPE}, ${o.agentTitle ?? null}, ${o.input ?? ENVELOPE}, ${o.workdir ?? null}, ${o.homeWorkdir ?? null}, ${o.agent ?? null}, ${o.dedupeKey ?? null}, ${o.head ?? null}, ${o.watches ?? null}, 0)`);
+      insert into task (id, title, agent_title, input, workdir, home_workdir, agent, dedupe_key, head, group_index, watches, position)
+      values ('t1', ${o.title ?? ENVELOPE}, ${o.agentTitle ?? null}, ${o.input ?? ENVELOPE}, ${o.workdir ?? null}, ${o.homeWorkdir ?? null}, ${o.agent ?? null}, ${o.dedupeKey ?? null}, ${o.head ?? null}, ${o.groupIndex ?? null}, ${o.watches ?? null}, 0)`);
   const taskPr = async (tx: Tx, o: { pr?: string } = {}) => {
     await task(tx);
     await tx.execute(sql`insert into task_pr (id, task_id, pr) values ('p1', 't1', ${o.pr ?? ENVELOPE})`);
@@ -188,6 +189,8 @@ describe('what the application role can store afterwards', () => {
     ['task_dedupe_key_blind', 'a plain dedupe key', (tx) => task(tx, { dedupeKey: 'https://github.com/o/r/pull/1' })],
     ['task_head_blind', 'a plain head', (tx) => task(tx, { head: 'abcdef1' })],
     ['task_head_blind', 'an envelope as a head', (tx) => task(tx, { head: ENVELOPE })],
+    ['task_group_index_blind', 'a plain group', (tx) => task(tx, { groupIndex: 'pr:1' })],
+    ['task_group_index_blind', 'an envelope as a group', (tx) => task(tx, { groupIndex: ENVELOPE })],
     ['machine_dirs_sealed', 'a plain directory list', (tx) => machine(tx, { dirs: '{"dirs":[]}' })],
     ['machine_dirs_index_blind', 'a plain directory list index', (tx) => machine(tx, { dirsIndex: 'abcdef' })],
     ['machine_dirs_index_blind', 'an envelope as a list index', (tx) => machine(tx, { dirsIndex: ENVELOPE })],
@@ -263,6 +266,7 @@ describe('what the application role can store afterwards', () => {
         agentTitle: ENVELOPE,
         dedupeKey: BLIND_INDEX,
         head: BLIND_INDEX,
+        groupIndex: BLIND_INDEX,
       });
       await schedule(tx, { workdir: ENVELOPE, agent: ENVELOPE });
       await tx.execute(sql`insert into task_pr (id, task_id, pr) values ('p1', 't1', ${ENVELOPE})`);

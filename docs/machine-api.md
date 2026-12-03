@@ -87,7 +87,7 @@ The CLI sends `version` once per process, before its first other call. The answe
 
 A server without `machine.dirs`, `machine.catalog`, `machine.usage`, `agents.shared` or `machine.settings` leaves the matching key out. A client reads them leniently: anything that is not a blind index, or a whole number from 1 for `agentsVersion` and `settingsVersion`, counts as `null`, never as an error.
 
-**The numbers.** `API_VERSION`, `MIN_CLIENT` and `MIN_SERVER` are in `packages/shared/src/contract.mts`. `MIN_SERVER` is the oldest server break level a CLI works with. None of them counts changes. They rise only with a breaking change, never with an additive one (see [Wire rules](#wire-rules)). They started at 9, the contract number that servers and CLIs already had when the range was introduced, and are 10 since machine settings (CLI 0.36.0), a break: an older CLI would read the tuning keys from its file and ignore the board.
+**The numbers.** `API_VERSION`, `MIN_CLIENT` and `MIN_SERVER` are in `packages/shared/src/contract.mts`. `MIN_SERVER` is the oldest server break level a CLI works with. None of them counts changes. They rise only with a breaking change, never with an additive one (see [Wire rules](#wire-rules)). They started at 9, the contract number that servers and CLIs already had when the range was introduced, and are 10 since machine settings (CLI 0.37.0), a break: an older CLI would read the tuning keys from its file and ignore the board.
 
 **Reading the answer.** A client reads `api` when it is there. Otherwise it takes `contract` as both `version` and `minClient`. It refuses an `api` whose numbers are not whole numbers or whose `minClient` is above `version`.
 
@@ -149,6 +149,7 @@ Capabilities and vocabulary have names. An additive change then needs no version
 | `task.title`              | The `rename-task` and `set-title` commands, the `titleSet` key of `add-task` and `edit-prompt`, and `titleSet` and `agentTitle` on a task.      |          |
 | `task.supersede`          | The `supersede-task` command, see [`supersede-task`](#supersede-task).                                                                          |          |
 | `run-inbox.superseded`    | The `superseded` field of `run-inbox`.                                                                                                          |          |
+| `task.group`              | The `group` key of `add-task` and `update-task`, and the `group` and `heldBy` fields of a task, see [Concurrency groups](#concurrency-groups).  |          |
 
 - The baseline (`BASELINE_SERVER_FEATURES`) is what the server of contract 9 has. A server that answers no `features` key is taken to have exactly the baseline.
 - A new server capability appends its name to `ADDED_SERVER_FEATURES` in the same commit that implements it.
@@ -393,21 +394,23 @@ The CLI's plaintext `Task` adds `labels` and `unreadable`.
 
 ### State
 
-| Field          | Meaning                                                                                   |
-| -------------- | ----------------------------------------------------------------------------------------- |
-| `status`       | One of `backlog`, `todo`, `running`, `waiting`, `needs-me`, `done`.                       |
-| `priority`     | One of `urgent`, `high`, `normal`, `low`.                                                 |
-| `closed`       | `true` for a task out of the workflow. Closed tasks are only listed with `all`.           |
-| `next`         | `fresh` or `resume`: what the next run does.                                              |
-| `openQuestion` | The agent's last question has no answer yet.                                              |
-| `notBefore`    | Todo only: no machine may claim the task before this time, ISO 8601. Otherwise `null`.    |
-| `scheduleId`   | The schedule the task is an occurrence of, or `null`.                                     |
-| `paused`       | The last run gave up its slot (`pause`) and the task has not run since.                   |
-| `woken`        | The task's wait ended into Todo and it has not run since.                                 |
-| `wakeAt`       | Waiting only: when the wait ends at the latest, ISO 8601. Otherwise `null`.               |
-| `waitCheck`    | Waiting only: a check on `machine` may end the wait earlier. Otherwise `false`.           |
-| `noteCount`    | Optional. The number of notes `read-notes` gives for this client, a non-negative integer. |
-| `held`         | Optional, `true` only. A Todo task whose schedule is at its `maxConcurrent` limit.        |
+| Field          | Meaning                                                                                                                                                   |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`       | One of `backlog`, `todo`, `running`, `waiting`, `needs-me`, `done`.                                                                                       |
+| `priority`     | One of `urgent`, `high`, `normal`, `low`.                                                                                                                 |
+| `closed`       | `true` for a task out of the workflow. Closed tasks are only listed with `all`.                                                                           |
+| `next`         | `fresh` or `resume`: what the next run does.                                                                                                              |
+| `openQuestion` | The agent's last question has no answer yet.                                                                                                              |
+| `notBefore`    | Todo only: no machine may claim the task before this time, ISO 8601. Otherwise `null`.                                                                    |
+| `scheduleId`   | The schedule the task is an occurrence of, or `null`.                                                                                                     |
+| `paused`       | The last run gave up its slot (`pause`) and the task has not run since.                                                                                   |
+| `woken`        | The task's wait ended into Todo and it has not run since.                                                                                                 |
+| `wakeAt`       | Waiting only: when the wait ends at the latest, ISO 8601. Otherwise `null`.                                                                               |
+| `waitCheck`    | Waiting only: a check on `machine` may end the wait earlier. Otherwise `false`.                                                                           |
+| `noteCount`    | Optional. The number of notes `read-notes` gives for this client, a non-negative integer.                                                                 |
+| `held`         | Optional, `true` only. A Todo task that no worker may claim yet: its schedule is at its `maxConcurrent` limit, or another task of its group is under way. |
+| `group`        | Optional. The blind index (`abh1.…`) of `group:<name>`; absent without a group. Needs `task.group`.                                                       |
+| `heldBy`       | Optional, with `held` only. The id of the task of the group that holds this one. Needs `task.group`.                                                      |
 
 - **`closed`.** The core never starts, requeues or writes to a closed task.
 - **`notBefore`.** The server clears it whenever the task leaves Todo, the claim included.
@@ -415,7 +418,8 @@ The CLI's plaintext `Task` adds `labels` and `unreadable`.
 - **`paused` and `woken`.** Both stay `true` through the claim, so the worker that resumes the task can tell the agent. The worker's first `update-task` of the run clears them, as does the task leaving Running another way. `woken` is also cleared when the task leaves Todo another way. The board's "Paused" badge is narrower than `paused`: it shows only in Todo. A wait ends into Todo by `wake`, Wake now, a reply or a drag.
 - **`wakeAt`.** A timer's end or a check's timeout. The server clears it whenever the task leaves Waiting.
 - **`waitCheck`.** The check's command is never sent to the board.
-- **`held`.** Present, as `true`, on a task in Todo that is not closed and whose schedule has a `maxConcurrent` limit that other tasks of it already use (Running or Waiting), whether the task is due or not. `claim-task` refuses it then, and a dispatcher need not try. Absent otherwise, and from a server without `task.held`. `list-tasks` computes it for the whole list with one query.
+- **`held`.** Present, as `true`, on a task in Todo that is not closed and either has a schedule with a `maxConcurrent` limit that other tasks of it already use (Running or Waiting), or has a group (see [Concurrency groups](#concurrency-groups)) of which another task is under way, whether the task is due or not. `claim-task` refuses it then, and a dispatcher need not try. Absent otherwise, and from a server without `task.held`. `list-tasks` computes it for the whole list with one query.
+- **`group` and `heldBy`.** See [Concurrency groups](#concurrency-groups). `heldBy` is a clear value from the server: a client shape-checks it as a task id before it shows or uses it.
 - **`noteCount`.** Notes are never deleted, so it only grows. A client that keeps the number sees that the thread grew when it rises, and reads `read-notes` (oldest first) from the old count up to the new one. `list-tasks`, `get-task` and every command that returns a task answer it. The browser's own API does not carry it.
 
 ### Run
@@ -522,6 +526,15 @@ A fork is a task whose first run continues a copy of another task's Claude sessi
 - **The prompt is bound to the link.** `input` is sealed under `<origin>:<creator>:fork:<parentId>`, and with an agent `<origin>:<creator>:fork:<parentId>:agent:<name>`. A client opens it under the `forkOf` the board shows (see [Forks](encryption.md#forks)), so a task whose link the server dropped, added or changed is unreadable. A CLI that does not know the field cannot open the prompt, and its dispatcher skips the task.
 - **What the worker does.** A start-over of a fork reads the parent with `get-task` and requires its `sessionId` to be one this machine started for it. It then runs `claude -p --resume=<parent session> --fork-session --session-id=<new uuid>` and stores the new id on the fork with `update-task`, as a fresh run does (see [Workers](workers.md#how-a-task-runs)). A parent that is gone (404), has no session or ran on another machine blocks the run, and the worker fails the task with the reason.
 - **The patch seal.** `patch.seal` in the CLI's `update-task` states `forkOf` (`null` for none) next to `createdBy`, `scheduleId` and `agent`, so a new `input` stays readable.
+
+### Concurrency groups
+
+Tasks that name the same group never run at the same time. The group is a clear-text name for the user and a blind index for the board: the CLI sends `abh1.…` of `group:<name>`, computed with the data key like `head`, and the server matches equal values per owner without reading one. `add-task` and `update-task` carry it as `group`; both need `task.group`, and the CLI refuses `--group` against a server without it. A task with a group answers it as `group`. The name is at most 200 characters with no control characters, checked by the CLI. A server cannot check it, and it cannot be cleared by `update-task`. `update-task` with a different `group` is 409 while the task is busy by the rule below, so a group is never freed mid-edit.
+
+- **Busy.** A group is busy while a task of it is Running, Waiting, in Needs me with an unanswered question (`openQuestion`), or in Todo with `next: resume` (answered, replied to, paused or woken), because its agent's worktree is mid-edit. A task waiting to resume is never held by another that also waits to resume, so one of them can always start. A closed task never holds a group. Finished work in Needs me, Done, Backlog and a fresh Todo task do not hold it.
+- **`claim-task`.** The server takes an advisory lock on the owner's group after the task's row lock and before the schedule's row lock, and refuses the claim with 409 while another task of the group is busy. Two machines claiming two members at once cannot both pass.
+- **`held` and `heldBy`.** A Todo task that cannot be claimed because of its group has `held: true` and `heldBy`, the id of the oldest busy member. Without `task.group` a client reads only `held`, so an older dispatcher already skips the task. A task held by its schedule's limit alone has no `heldBy`. A member that is held by both shows the group's.
+- **Release.** When the group frees, the next claim goes by the normal dispatch order (priority, then position), and the claimed task makes the others held again. The server does not queue members.
 
 ### Pickup order
 
@@ -654,7 +667,7 @@ A resume prompt is built from the `user` notes after the last `agent` note. Two 
 | `list-tasks`      | `all?`                                                                                                                                                                                                                                        | `[Task, ...]` in pickup order                                                                           |
 | `get-task`        | `id`                                                                                                                                                                                                                                          | `Task`                                                                                                  |
 | `attach-session`  | `id`                                                                                                                                                                                                                                          | `Task`                                                                                                  |
-| `add-task`        | `body`: `{"id", "title", "titleSet"?, "input", "status"?, "priority"?, "model"?, "effort"?, "lane"?, "autoDone"?, "dedupeKey"?, "parentId"?, "createdBy"?, "machine"?, "workdir"?, "agent"?, "head"?, "notBefore"?}`                          | `{"task": Task, "created": bool}`                                                                       |
+| `add-task`        | `body`: `{"id", "title", "titleSet"?, "input", "status"?, "priority"?, "model"?, "effort"?, "lane"?, "autoDone"?, "dedupeKey"?, "parentId"?, "createdBy"?, "machine"?, "workdir"?, "agent"?, "head"?, "group"?, "notBefore"?}`                | `{"task": Task, "created": bool}`                                                                       |
 | `update-task`     | `id`, `body`: `{"status"?, "priority"?, "input"?, "sessionId"?, "workdir"?, "next"?, "head"?, "notBefore"?, "expect"?}`                                                                                                                       | the updated `Task`, or 409                                                                              |
 | `supersede-task`  | `id`, `body`: `{"head", "expect", "notBefore"?}`                                                                                                                                                                                              |
 | `configure-task`  | `id`, `body`: `{"priority"?, "model"?, "effort"?, "lane"?, "autoDone"?, "place"?}`                                                                                                                                                            | the updated `Task`, or 409                                                                              |
@@ -763,6 +776,7 @@ Creates a task at the bottom of its status.
 | `machine`, `workdir` | Come together and pin the task there. `workdir` is sealed.                                                                                                                                                                                        |
 | `agent`              | Sealed. Only for a server that lists `task.agent`. The CLI refuses to send it otherwise.                                                                                                                                                          |
 | `dedupeKey`          | The blind index of the key (`abh1.…`).                                                                                                                                                                                                            |
+| `group`              | The blind index of the group (`abh1.…`), see [Concurrency groups](#concurrency-groups). Only for a server that lists `task.group`.                                                                                                                |
 | `head`               | The blind index of the sha (`abh1.…`).                                                                                                                                                                                                            |
 | `notBefore`          | ISO 8601. Accepted only with status `todo`.                                                                                                                                                                                                       |
 | `parentId`           | The task this one follows up on.                                                                                                                                                                                                                  |
@@ -783,6 +797,7 @@ Changes a task. It needs at least one key besides `expect`.
 | `sessionId` | A UUID, or `null`.                                                                        |
 | `next`      | `fresh` or `resume`.                                                                      |
 | `head`      | A blind index, or `null` to clear it.                                                     |
+| `group`     | A blind index: the group the task moves to. Needs `task.group`. It cannot be cleared.     |
 | `notBefore` | An ISO 8601 time, or `null` to clear it. A time is 409 unless the task ends up in `todo`. |
 | `expect`    | A status the task must have. It is a condition, not a change.                             |
 

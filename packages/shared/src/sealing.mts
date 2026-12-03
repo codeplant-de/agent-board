@@ -433,6 +433,9 @@ export const dedupeKeyIndex = (keys: Keys, key: string): Promise<string> => blin
 /** A task's `head` as the board stores it: the blind index of `head:<sha>`, which is what a script compares with. */
 export const headIndex = (keys: Keys, sha: string): Promise<string> => blindIndex(keys, `head:${sha}`);
 
+/** A task's concurrency group as the board stores it: the blind index of `group:<name>`, so the board matches equal groups without reading one. */
+export const groupIndex = (keys: Keys, group: string): Promise<string> => blindIndex(keys, `group:${group}`);
+
 export interface SealedFields {
   title: string;
   input: string;
