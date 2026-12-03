@@ -204,7 +204,7 @@ export interface Task {
   // Todo only: its schedule runs at its `maxConcurrent` limit, so no worker may claim the task until a card of the schedule
   // finishes or leaves Running and Waiting. Absent otherwise and from a server without `task.held`.
   held?: true;
-  // With `held`: the task waits for this task of its concurrency group, which is Running, Waiting or asks a question; the id is a
+  // With `held`: the task waits for this task of its concurrency group, which is Running, Waiting, asks a question or waits in Todo to resume; the id is a
   // clear value from the server, so a client shape-checks it. Absent when the hold is its schedule's limit alone, and from a
   // server without `task.group`.
   heldBy?: string;

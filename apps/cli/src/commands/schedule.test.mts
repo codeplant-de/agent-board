@@ -1071,3 +1071,16 @@ test('--key moves a task it finds to the group of the call, and leaves it alone 
   assert.deepEqual(result?.keyed, { result: 'requeued' });
   assert.equal(requeued.backend.tasks[0]?.group, 'pr:new');
 });
+
+test('--key leaves the group of a task that holds it now: running, waiting, asking or resuming', async () => {
+  for (const existing of [
+    { status: 'running' },
+    { status: 'waiting' },
+    { status: 'needs-me', openQuestion: true },
+    { status: 'todo', next: 'resume' },
+  ] as const) {
+    const held = keyedSetup({ head: 'sha2', group: 'pr:old', ...existing });
+    await schedule(held.deps, parseScheduleArgs(['--group', 'pr:new', ...KEYED]));
+    assert.equal(held.backend.tasks[0]?.group, 'pr:old', JSON.stringify(existing));
+  }
+});

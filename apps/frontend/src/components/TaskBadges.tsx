@@ -136,7 +136,7 @@ export function TaskBadges({
           variant="light"
           tt="none"
           leftSection={<IconUsers size={12} />}
-          title="Another task of its group is Running, Waiting or asking a question; tasks of a group never run at the same time. This one starts when that task finishes or stops asking"
+          title="Another task of its group is Running, Waiting, asking a question or waiting in Todo to resume; tasks of a group never run at the same time. This one starts when that task finishes, stops asking or has run"
         >
           Waits for its group
         </Badge>

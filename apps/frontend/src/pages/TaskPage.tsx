@@ -59,7 +59,7 @@ function HeldNotice({ scheduleId }: { scheduleId: string }) {
   );
 }
 
-/** Why a card in Todo is not started although it is due: another task of its concurrency group is Running, Waiting or asking. */
+/** Why a card in Todo is not started although it is due: another task of its concurrency group is Running, Waiting, asking or waiting in Todo to resume. */
 function GroupHeldNotice({ holderId }: { holderId: string }) {
   const trpc = useTRPC();
   const holder = useQuery({ ...trpc.tasks.get.queryOptions({ id: holderId }), refetchInterval: POLL_MS });
@@ -69,7 +69,8 @@ function GroupHeldNotice({ holderId }: { holderId: string }) {
       <Anchor component={Link} to={`/t/${holderId}`} size="sm">
         {holder.data?.task.title ?? holderId}
       </Anchor>{' '}
-      in the same group: tasks of a group never run at the same time. It starts when that task finishes or stops asking.
+      in the same group: tasks of a group never run at the same time. It starts when that task finishes, stops asking or
+      has run.
     </Text>
   );
 }

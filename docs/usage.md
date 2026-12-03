@@ -300,11 +300,11 @@ board schedule --key "ready:$PR" --group "pr:$PR" /make-merge-ready $PR
 board schedule --key "review-feedback:$PR" --group "pr:$PR" /address-review-feedback $PR
 ```
 
-- A group is busy while one of its tasks is Running, Waiting, or in Needs me with an unanswered `board ask` question: the agent's worktree is mid-edit in all three. A task in Needs me with finished work, in Done, in Backlog or in Todo does not hold the group.
+- A group is busy while one of its tasks is Running, Waiting, in Needs me with an unanswered `board ask` question, or in Todo waiting to resume its session (you answered or replied, or it was paused or woken): the agent's worktree is mid-edit in all four. A task in Needs me with finished work, in Done, in Backlog or in Todo for a fresh start does not hold the group. A task waiting to resume can still start itself, and two of them do not hold each other.
 - Another task of the group stays in Todo, **held**: the board refuses its claim. The card shows **Waits for its group**, the task page names the task it waits for, and `board tasks` and `board show` say so. When the group frees, the dispatcher picks the next task as always: priority first, then the order in Todo.
-- A task you answer or reply to goes back to Todo and, for that moment, no longer holds the group. Another member may start before it does.
+- A task you answer or reply to goes back to Todo with its session to resume, and keeps holding the group until it runs again, so no other member starts under its uncommitted work.
 - The name is at most 200 characters with no control characters. The board holds only a hash of it, like a key, so it cannot show the name. Groups belong to your board and never meet those of another user.
-- With `--key`, a task that is found under the key moves to the group of the call, whatever its status (it keeps the group when `--group` is not given). Without `--key`, `--group` applies to a new task only, and the duplicate check's "requeue" says so.
+- With `--key`, a task that is found under the key moves to the group of the call, unless it holds its group at that moment (it is Running, Waiting, asking, or waiting in Todo to resume): then it keeps its group and a later call moves it. It keeps its group when `--group` is not given. Without `--key`, `--group` applies to a new task only, and the duplicate check's "requeue" says so.
 - `--group` cannot be combined with `--every`, `--cron` or `--after`. A board server that does not list `task.group` makes the CLI refuse it.
 - `board add --group <name>` gives an agent's proposal a group, which holds once you start it.
 
