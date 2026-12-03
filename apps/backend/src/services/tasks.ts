@@ -29,6 +29,7 @@ import { and, asc, count, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle
 import type { DbOrTx } from '../db/client';
 import { notes, taskPrs, tasks, type NoteRow, type TaskPrRow, type TaskRow } from '../db/schema';
 import { AppError } from './errors';
+import { holdsGroup, isGroupBusy, type Hold } from './groups';
 import { requireSealed } from './sealed';
 import { DONE_ARCHIVE_DAYS, daysBefore } from './retention';
 import { completeOccurrence, isScheduleFull, occurrenceFinished } from './schedules';
@@ -66,14 +67,14 @@ export async function countTaskNotes(db: DbOrTx, taskIds: string[]): Promise<Map
 /**
  * `prs` are the task's rows, oldest first. `pr` and `prState` are what a CLI without `task.prs` reads, see `WireTask`.
  * `noteCount` is left out when the caller did not count the notes (the browser does not use it). `held` says the task waits
- * for a free slot of its schedule (`heldTaskIds`).
+ * for a free slot of its schedule or for a member of its concurrency group (`heldTasks`).
  */
 export function toTask(
   row: TaskRow,
   prs: readonly TaskPrRow[] = [],
-  extras: { noteCount?: number; held?: boolean } = {},
+  extras: { noteCount?: number; held?: Hold | undefined } = {},
 ): WireTask {
-  const { noteCount, held = false } = extras;
+  const { noteCount, held } = extras;
   const newest = prs.at(-1);
   return {
     id: row.id,
@@ -102,6 +103,7 @@ export function toTask(
     watchStops: row.watchStops,
     next: row.next,
     head: row.head,
+    ...(row.groupIndex === null ? {} : { group: row.groupIndex }),
     openQuestion: row.openQuestionNoteId !== null,
     createdBy: row.createdBy,
     // Run details describe the current run only.
@@ -113,7 +115,8 @@ export function toTask(
     paused: row.pausedAt !== null,
     notBefore: row.notBefore,
     scheduleId: row.scheduleId,
-    ...(held ? { held: true as const } : {}),
+    ...(held === undefined ? {} : { held: true as const }),
+    ...(held?.by === undefined ? {} : { heldBy: held.by }),
     wakeAt: row.status === 'waiting' ? row.wakeAt : null,
     waitCheck: row.status === 'waiting' && row.waitCheck,
     woken: row.wokenAt !== null,
@@ -464,6 +467,14 @@ export async function updateTask(
     if (patch.workdir !== undefined) set.workdir = patch.workdir;
     if (patch.next !== undefined) set.next = patch.next;
     if (patch.head !== undefined) set.head = patch.head;
+    if (patch.group !== undefined && patch.group !== current.groupIndex) {
+      if (holdsGroup(current))
+        throw new AppError(
+          'CONFLICT',
+          'The task holds its group while it is under way; change the group when it is not.',
+        );
+      set.groupIndex = patch.group;
+    }
     if (patch.notBefore instanceof Date) {
       if ((patch.status ?? current.status) !== 'todo')
         throw new AppError('CONFLICT', 'Only a task in Todo can have a start time.');
@@ -514,7 +525,8 @@ export async function attachSession(db: DbOrTx, id: string, machine: string): Pr
  * Todo to running for `machine`; the lock lets two machines claim at once and only one win.
  * A resume is pinned to the machine that holds its session, a task with its own directory to the machine it was placed on,
  * a proposal (a task that still names an agent as its creator) is not for a worker to start, a delayed task is not due
- * before its start time, and a card of a schedule with a limit waits while other cards of it use all the slots.
+ * before its start time, a member of a concurrency group waits while another member is Running, Waiting, asks a question or waits in Todo to resume, and a
+ * card of a schedule with a limit waits while other cards of it use all the slots.
  * Undefined when the claim is lost.
  */
 export async function claimTask(db: DbOrTx, id: string, machine: string): Promise<TaskRow | undefined> {
@@ -528,6 +540,7 @@ export async function claimTask(db: DbOrTx, id: string, machine: string): Promis
       (task.notBefore === null || task.notBefore.getTime() <= Date.now()) &&
       (task.workdir === null || task.machine === null || task.machine === machine) &&
       (task.next === 'fresh' || task.sessionId === null || task.machine === null || task.machine === machine) &&
+      !(await isGroupBusy(tx, task)) &&
       (task.scheduleId === null || !(await isScheduleFull(tx, task.scheduleId, task.id)));
     return free ? transition(tx, task, { to: 'running', by: 'machine', set: { machine } }) : undefined;
   });

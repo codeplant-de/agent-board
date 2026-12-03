@@ -104,6 +104,12 @@ export const MAX_INTERVAL_MS = 10 * 365 * 24 * 60 * 60_000;
 export const MAX_SCHEDULE_CRONS = 10;
 export const MAX_SCHEDULE_CONCURRENT = 100;
 
+// A concurrency group's name as a script or a person writes it: up to this many characters, none of them a control character.
+// The board never holds the name, only its blind index.
+export const MAX_GROUP_LENGTH = 200;
+export const isSafeGroup = (value: string): boolean =>
+  value.length > 0 && value.length <= MAX_GROUP_LENGTH && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value);
+
 // Who made a task's last status change: the user in the browser, its agent from inside its run, or a machine (the CLI
 // outside a run: a claim, a failed run, a script or a terminal).
 export const TASK_ACTORS = ['user', 'agent', 'machine'] as const;
@@ -169,6 +175,9 @@ export interface Task {
   // The blind index (`abh1.…`) of the PR head sha the task was made for; set by a script that schedules with `--version` (and by the removed built-in intake). The board never holds
   // the sha itself; `Backend.indexHead` gives the value to compare it with.
   head: string | null;
+  // The blind index (`abh1.…`) of the task's concurrency group; absent for a task without one and from a server without
+  // `task.group`. Tasks of one group never run at the same time (`held`). `Backend.indexGroup` gives the value to compare a name with.
+  group?: string;
   // The last question the agent asked has no answer yet.
   openQuestion: boolean;
   // Who made it. "intake" is only on tasks of the removed built-in intake: with an agent they run as it, without one they never run. "agent" is a proposal the user has
@@ -195,6 +204,10 @@ export interface Task {
   // Todo only: its schedule runs at its `maxConcurrent` limit, so no worker may claim the task until a card of the schedule
   // finishes or leaves Running and Waiting. Absent otherwise and from a server without `task.held`.
   held?: true;
+  // With `held`: the task waits for this task of its concurrency group, which is Running, Waiting, asks a question or waits in Todo to resume; the id is a
+  // clear value from the server, so a client shape-checks it. Absent when the hold is its schedule's limit alone, and from a
+  // server without `task.group`.
+  heldBy?: string;
   // The task this one was forked from; absent for any other task. The first run of a fork continues a copy of that task's Claude
   // session. A clear value from the server, so a worker shape-checks it again; it is also part of the context of `input`, so a
   // task whose fork link the server added, dropped or changed is unreadable. Absent from a server without `task.fork`.
@@ -322,6 +335,8 @@ export interface TaskDraft {
   agent?: string;
   // The PR head sha; the sealing backend turns it into its blind index.
   head?: string;
+  // The concurrency group (`isSafeGroup`); the sealing backend turns it into its blind index.
+  group?: string;
   // Only with status todo.
   notBefore?: Date;
 }
@@ -347,6 +362,8 @@ export interface TaskPatch {
   next?: NextRun;
   // A PR head sha; the sealing backend turns it into its blind index.
   head?: string | null;
+  // The concurrency group the task moves to; the sealing backend turns it into its blind index.
+  group?: string;
   seal?: PatchSealing;
   // Only on a todo task; null starts the wait over: the task is claimable now.
   notBefore?: Date | null;
@@ -553,6 +570,8 @@ export interface Backend {
   removeSchedule(id: string): Promise<void>;
   // The value `Task.head` has for a PR head sha: the board holds only a blind index of it.
   indexHead(sha: string): Promise<string>;
+  // The value `Task.group` has for a group name: the board holds only a blind index of it.
+  indexGroup(group: string): Promise<string>;
   // The agent of a task reports a PR it opened or works on for it, which the task holds besides the ones it has. `url` must be a
   // GitHub PR URL. Against a server without `task.prs` it replaces the earlier one.
   addPr(id: string, url: string): Promise<void>;
@@ -683,9 +702,9 @@ export interface WireRunInbox {
   messages: WireNote[];
 }
 
-// A task draft with its id; title, input and workdir are sealed, dedupeKey and head are blind indexes.
+// A task draft with its id; title, input and workdir are sealed, dedupeKey, head and group are blind indexes.
 export type WireTaskDraft = Omit<TaskDraft, 'id'> & { id: string };
-// A task patch; input and workdir are sealed, head is a blind index.
+// A task patch; input and workdir are sealed, head and group are blind indexes.
 export type WireTaskPatch = Omit<TaskPatch, 'seal'>;
 // The body of supersede-task; head is a blind index.
 export type WireSupersede = SupersedeRequest;
@@ -1412,6 +1431,7 @@ export function parseWireTask(value: unknown): WireTask {
     ...(obj['agentTitle'] === undefined ? {} : { agentTitle: nullableString(obj, 'agentTitle', 'task') }),
     next: member(obj, 'next', 'task', NEXT_RUNS),
     head: obj['head'] === null ? null : head(obj['head'], 'task'),
+    ...(obj['group'] == null ? {} : { group: parseBlindIndex(obj['group'], 'task.group') }),
     openQuestion: boolean(obj, 'openQuestion', 'task'),
     createdBy: member(obj, 'createdBy', 'task', TASK_CREATORS),
     lane,
@@ -1423,6 +1443,9 @@ export function parseWireTask(value: unknown): WireTask {
     notBefore: nullableDate(obj, 'notBefore', 'task'),
     scheduleId: obj['scheduleId'] === null ? null : safeId(string(obj, 'scheduleId', 'task'), 'task scheduleId'),
     ...(obj['held'] === true ? { held: true as const } : {}),
+    ...(obj['held'] === true && obj['heldBy'] != null
+      ? { heldBy: safeId(string(obj, 'heldBy', 'task'), 'task heldBy') }
+      : {}),
     ...(obj['forkOf'] == null ? {} : { forkOf: safeId(string(obj, 'forkOf', 'task'), 'task forkOf') }),
     wakeAt: nullableDate(obj, 'wakeAt', 'task'),
     waitCheck: boolean(obj, 'waitCheck', 'task'),
@@ -1900,6 +1923,7 @@ export function parseWireTaskDraft(value: unknown): WireTaskDraft {
       'workdir',
       'agent',
       'head',
+      'group',
       'notBefore',
     ],
     'draft',
@@ -1930,6 +1954,7 @@ export function parseWireTaskDraft(value: unknown): WireTaskDraft {
       'draft.agent cannot go with createdBy agent: a proposal runs under no agent until the user starts it',
     );
   if ('head' in obj) draft.head = head(obj['head'], 'draft');
+  if ('group' in obj) draft.group = parseBlindIndex(obj['group'], 'draft.group');
   if ('notBefore' in obj) {
     draft.notBefore = date(obj, 'notBefore', 'draft');
     if (draft.status !== 'todo') throw new ContractError('draft.notBefore needs status todo');
@@ -2038,7 +2063,7 @@ export function parseSchedulePatch(value: unknown): SchedulePatch {
 // Body of update-task. At least one key.
 export function parseWireTaskPatch(value: unknown): WireTaskPatch {
   const obj = record(value, 'patch');
-  const keys = ['status', 'priority', 'input', 'sessionId', 'workdir', 'next', 'head', 'notBefore'];
+  const keys = ['status', 'priority', 'input', 'sessionId', 'workdir', 'next', 'head', 'group', 'notBefore'];
   rejectUnknownKeys(obj, [...keys, 'expect'], 'patch');
   if (!keys.some((key) => key in obj)) throw new ContractError(`patch needs one of ${keys.join(', ')}`);
   const patch: WireTaskPatch = {};
@@ -2049,6 +2074,7 @@ export function parseWireTaskPatch(value: unknown): WireTaskPatch {
   if ('sessionId' in obj) patch.sessionId = sessionId(nullableString(obj, 'sessionId', 'patch'), 'patch');
   if ('next' in obj) patch.next = member(obj, 'next', 'patch', NEXT_RUNS);
   if ('head' in obj) patch.head = obj['head'] === null ? null : head(obj['head'], 'patch');
+  if ('group' in obj) patch.group = parseBlindIndex(obj['group'], 'patch.group');
   if ('notBefore' in obj) patch.notBefore = nullableDate(obj, 'notBefore', 'patch');
   if ('workdir' in obj) patch.workdir = nullableSealedField(obj, 'workdir', 'patch', 'workdir');
   return patch;

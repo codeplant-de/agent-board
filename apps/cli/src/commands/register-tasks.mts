@@ -496,6 +496,10 @@ export function registerTaskCommands(shared: ProgramShared): void {
           '--lane <name>',
           "the lane the task asks for once you start it (default: the default lane; it does not inherit this run's lane)",
         )
+        .option(
+          '--group <name>',
+          'a concurrency group: once you start it, it never runs at the same time as another task of the group (the board keeps only a hash of the name)',
+        )
         .option('--here', "run in this directory instead of the parent's")
         .addHelpText(
           'after',

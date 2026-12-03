@@ -590,6 +590,9 @@ Options:
   --priority <priority>  urgent, high, normal or low (default normal)
   --lane <name>          the lane the task asks for once you start it (default:
                          the default lane; it does not inherit this run's lane)
+  --group <name>         a concurrency group: once you start it, it never runs
+                         at the same time as another task of the group (the
+                         board keeps only a hash of the name)
   --here                 run in this directory instead of the parent's
   --json                 print JSON on stdout instead of text
   --dry-run              read everything, print every write instead of doing it
@@ -852,6 +855,11 @@ Options:
   --supersede            with --key and --version: a differing version also
                          replaces the work of a task in todo, waiting or
                          running: it starts again with the new version
+  --group <name>         tasks that name the same group never run at the same
+                         time: the next one waits in Todo until the other
+                         finishes (up to 200 characters; the board keeps only a
+                         hash of it); with --key, a task found under the key
+                         moves to this group
   --dry-run              read everything, print every write instead of doing it
   --json                 print JSON on stdout instead of text
   -h, --help             display help for command

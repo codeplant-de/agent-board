@@ -22,13 +22,13 @@ import { z } from 'zod';
 import type { DbOrTx } from '../db/client';
 import { tasks, type NoteRow, type TaskRow } from '../db/schema';
 import { ACCOUNT_TABLES, deleteAccount, exportPage, importRows, summarize } from '../services/account';
+import { heldTasks, type Hold } from '../services/groups';
 import { getKeys, replaceSlots, setupKeys } from '../services/keys';
 import { getLinkRules, setLinkRules } from '../services/linkRules';
 import { issueToken, listMachineCatalogs, listMachines, revokeMachine } from '../services/machines';
 import { sharedAgentsForBrowser } from '../services/sharedAgents';
 import {
   addSchedule,
-  heldTaskIds,
   listSchedules,
   removeSchedule,
   setPaused,
@@ -148,7 +148,7 @@ export interface WireThreadNote extends WireNote {
 
 export type { LastNote };
 
-function toBoardTask(row: TaskRow, prs: Parameters<typeof toTask>[1], held = false): WireBoardTask {
+function toBoardTask(row: TaskRow, prs: Parameters<typeof toTask>[1], held?: Hold): WireBoardTask {
   return {
     ...toTask(row, prs, { held }),
     proposed: row.proposed,
@@ -164,12 +164,12 @@ async function boardTasks(db: DbOrTx, rows: TaskRow[]): Promise<WireBoardTask[]>
     db,
     rows.map(({ id }) => id),
   );
-  const held = await heldTaskIds(db, rows);
-  return rows.map((row) => toBoardTask(row, prs.get(row.id), held.has(row.id)));
+  const held = await heldTasks(db, rows);
+  return rows.map((row) => toBoardTask(row, prs.get(row.id), held.get(row.id)));
 }
 
 async function boardTask(db: DbOrTx, row: TaskRow): Promise<WireBoardTask> {
-  return toBoardTask(row, (await listTaskPrs(db, [row.id])).get(row.id), (await heldTaskIds(db, [row])).has(row.id));
+  return toBoardTask(row, (await listTaskPrs(db, [row.id])).get(row.id), (await heldTasks(db, [row])).get(row.id));
 }
 
 const threadNote = (row: NoteRow): WireThreadNote => ({ ...toNote(row), by: row.by });
@@ -184,11 +184,11 @@ const tasksRouter = router({
         ctx.db,
         rows.map(({ row }) => row.id),
       );
-      const held = await heldTaskIds(
+      const held = await heldTasks(
         ctx.db,
         rows.map(({ row }) => row),
       );
-      return rows.map(({ row, lastNote }) => ({ ...toBoardTask(row, prs.get(row.id), held.has(row.id)), lastNote }));
+      return rows.map(({ row, lastNote }) => ({ ...toBoardTask(row, prs.get(row.id), held.get(row.id)), lastNote }));
     }),
 
   get: procedure.input(z.object({ id })).query(async ({ ctx, input }) => {

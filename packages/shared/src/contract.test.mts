@@ -4,6 +4,8 @@ import {
   ContractError,
   isEffort,
   isModelName,
+  isSafeGroup,
+  MAX_GROUP_LENGTH,
   MAX_INTERVAL_MS,
   MAX_TASK_PRS,
   notePreview,
@@ -280,6 +282,28 @@ test('a draft takes the dedupe key, parent and creator; unknown keys fail', () =
     undefined,
     'the store picks the default, so a follow-up can inherit',
   );
+});
+
+test('a group is a blind index in a draft and a patch, and a task shows it with who holds it', () => {
+  const group = 'abh1.IM9yPqyL_9sR3hheBiJTuQC7qe9VO3re9G31PCVLygM';
+  assert.equal(parseWireTaskDraft({ id: ID, title: TITLE, input: INPUT, group }).group, group);
+  assert.deepEqual(parseWireTaskPatch({ group }), { group });
+  for (const bad of ['pr:1', null, 7]) {
+    assert.throws(() => parseWireTaskDraft({ id: ID, title: TITLE, input: INPUT, group: bad }), ContractError);
+    assert.throws(() => parseWireTaskPatch({ group: bad }), ContractError);
+  }
+  const shown = { ...task, group, held: true, heldBy: 'Ab3dEf9x' };
+  assert.deepEqual([parseWireTask(shown).group, parseWireTask(shown).heldBy], [group, 'Ab3dEf9x']);
+  assert.equal(
+    parseWireTask({ ...shown, held: undefined }).heldBy,
+    undefined,
+    'a hold reason without a hold is dropped',
+  );
+  assert.throws(() => parseWireTask({ ...shown, heldBy: '../x' }), ContractError);
+  assert.throws(() => parseWireTask({ ...shown, group: 'plain' }), ContractError);
+  assert.ok(isSafeGroup('pr:https://github.com/o/r/pull/1'));
+  assert.ok(isSafeGroup('g'.repeat(MAX_GROUP_LENGTH)));
+  for (const bad of ['', 'g'.repeat(MAX_GROUP_LENGTH + 1), 'a\nb', 'a\u200bb']) assert.ok(!isSafeGroup(bad));
 });
 
 test('a supersede takes a head index, the status the caller saw and an optional start time', () => {

@@ -59,7 +59,7 @@ board schedules
 board schedule [--priority p] [--model m] [--effort e] [--lane l] [--auto-done] [--agent a] [--title t] [--hold | --backlog]
                [--in <dur> | --at <time>] [--every <dur> | --cron "<expr>" ... | --after <schedule> [--delay <dur>]]
                [--times <n> | --until <time>] [--max-concurrent <n>] [--polish] [--new]
-               [--key <key> [--version <v>]] <prompt...>
+               [--key <key> [--version <v>]] [--group <name>] <prompt...>
 ```
 
 `board schedule` makes a task of the prompt, bound to this machine and the directory you run it in, and prints its URL.
@@ -84,6 +84,7 @@ The board's flags come first. Everything from the first other word on is the pro
 | `--max-concurrent`             | Limits how many tasks of a repeat are under way at once. See [Limiting a schedule](#limiting-a-schedule).                                 |
 | `--polish`                     | Parks the task in Backlog and queues a polish task for it. See [Polishing a prompt](#polishing-a-prompt).                                 |
 | `--new`                        | Skips the [duplicate check](#duplicate-check).                                                                                            |
+| `--group`                      | Tasks of one group never run at the same time. See [Groups](#groups).                                                                     |
 | `--key`, `--version`, `--json` | For scripts. See [Scripts](#scripts).                                                                                                     |
 
 When this machine has a `dirs` list, `board schedule` refuses in a directory the list does not allow, before it asks the board anything. That holds for a repeating schedule too. Run `board dirs add` there first.
@@ -289,6 +290,23 @@ A repeat skips the duplicate check, since a recurring prompt resembles its own e
 `--max-concurrent <n>` (1 to 100) keeps at most `n` tasks of a repeat under way at once. A task is under way while it is Running or Waiting. Without it a schedule has no limit, and a slow run does not stop the next one from starting on its time.
 
 The board checks the limit when a worker claims a card, for a first start and for a resume. While `n` other tasks of the schedule are under way, the claim is refused. The card stays in Todo, due, and starts when a task finishes or leaves Running and Waiting. It carries a **Waits for a slot** badge, and `board tasks` and `board show` say so. The next card of the schedule is made when the waiting one is claimed, as always, so a schedule that cannot keep up still has only one pending card. It needs `--every`, `--cron` or `--after`, and cannot be changed later.
+
+#### Groups
+
+`--group <name>` puts the task into a concurrency group. Tasks that name the same group never run at the same time, whichever machine they are on. This is for work that shares one checkout, such as "make this PR merge-ready" and "address review feedback" on the same PR: the group is `pr:https://github.com/o/r/pull/1`, and the board runs one of them at a time.
+
+```bash
+board schedule --key "ready:$PR" --group "pr:$PR" /make-merge-ready $PR
+board schedule --key "review-feedback:$PR" --group "pr:$PR" /address-review-feedback $PR
+```
+
+- A group is busy while one of its tasks is Running, Waiting, in Needs me with an unanswered `board ask` question, or in Todo waiting to resume its session (you answered or replied, or it was paused or woken): the agent's worktree is mid-edit in all four. A task in Needs me with finished work, in Done, in Backlog or in Todo for a fresh start does not hold the group. A task waiting to resume can still start itself, and two of them do not hold each other.
+- Another task of the group stays in Todo, **held**: the board refuses its claim. The card shows **Waits for its group**, the task page names the task it waits for, and `board tasks` and `board show` say so. When the group frees, the dispatcher picks the next task as always: priority first, then the order in Todo.
+- A task you answer or reply to goes back to Todo with its session to resume, and keeps holding the group until it runs again, so no other member starts under its uncommitted work.
+- The name is at most 200 characters with no control characters. The board holds only a hash of it, like a key, so it cannot show the name. Groups belong to your board and never meet those of another user.
+- With `--key`, a task that is found under the key moves to the group of the call, unless it holds its group at that moment (it is Running, Waiting, asking, or waiting in Todo to resume): then it keeps its group and a later call moves it. It keeps its group when `--group` is not given. Without `--key`, `--group` applies to a new task only, and the duplicate check's "requeue" says so.
+- `--group` cannot be combined with `--every`, `--cron` or `--after`. A board server that does not list `task.group` makes the CLI refuse it.
+- `board add --group <name>` gives an agent's proposal a group, which holds once you start it.
 
 #### After another schedule
 
@@ -535,6 +553,7 @@ Every line of stdout is one JSON object. Blank lines are skipped. A line is at m
 | `dir`       | string  | The directory the task is bound to. `~/` is expanded. It must be a listed directory. Default: the registration's `dir`. |
 | `autoDone`  | boolean | `--auto-done`.                                                                                                          |
 | `supersede` | boolean | `--supersede`. Needs `version`.                                                                                         |
+| `group`     | string  | `--group`: the [concurrency group](#groups). At most 200 characters, no control characters.                             |
 
 The values are checked like the flags are. The fields that `--key` cannot combine (`every`, `cron`, `hold`, `backlog`, `polish`, `after`) are not accepted at all. Any other field is unknown and rejects the line.
 
@@ -815,7 +834,7 @@ The dispatcher of every machine where `gh` is installed looks the state up on Gi
 An agent can propose follow-up work:
 
 ```text
-board add --title <t> --file <path> --parent <task> [--priority <p>] [--lane <name>] [--here]
+board add --title <t> --file <path> --parent <task> [--priority <p>] [--lane <name>] [--group <name>] [--here]
 ```
 
 The file is the new task's prompt. Without `--priority` a proposal takes its parent's priority. It runs on the proposing agent's machine, in the working directory of its parent: the directory the parent's run started in when the parent is the proposing run's own task, else the parent's directory on the board. So a proposal made from a worktree runs in the checkout the parent belongs to. `--here` proposes in the agent's current directory instead, and so does a proposal without `--parent`, or one whose parent has no directory on this machine, one that no longer exists or one outside the machine's `dirs` list. Without `--lane` it asks for no lane, so it runs in the default lane once you start it: it does not take the lane of the task that proposed it.

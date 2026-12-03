@@ -186,6 +186,11 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
     if (draft.agent !== undefined) requireFeature((await connect()).features, 'task.agent');
   };
 
+  // Refuses to send a concurrency group to a server that would reject the key.
+  const requireGroupSupport = async (values: { group?: string }): Promise<void> => {
+    if (values.group !== undefined) requireFeature((await connect()).features, 'task.group');
+  };
+
   // Refuses to send a schedule capability to a server that would not know it.
   const requireScheduleSupport = async (
     draft: Pick<Parameters<WireBackend['addSchedule']>[0], 'moreCrons' | 'maxConcurrent' | 'after'>,
@@ -258,11 +263,13 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
       await requireLaneSupport(draft);
       await requireAutoDoneSupport(draft);
       await requireAgentSupport(draft);
+      await requireGroupSupport(draft);
       return call('add-task', { body: await withTitleSupport(draft) }, parseWireAddTaskResult);
     },
     updateTask: async (id, patch) => {
       const checkedId = taskId(id);
       await requireSendable(patch);
+      await requireGroupSupport(patch);
       return call('update-task', { id: checkedId, body: patch }, parseWireTask);
     },
     supersedeTask: async (id, body) => call('supersede-task', { id: taskId(id), body }, parseWireTask),

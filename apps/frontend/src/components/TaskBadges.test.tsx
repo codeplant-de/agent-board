@@ -52,6 +52,12 @@ describe('TaskBadges', () => {
     expect(screen.queryByText('Waits for a slot')).not.toBeInTheDocument();
   });
 
+  it('says a held task waits for its group, not for a slot, when another task of its group holds it', () => {
+    renderBadges({ scheduleId: 'sch1', held: true, heldBy: 'holder01' });
+    expect(screen.getByText('Waits for its group')).toBeInTheDocument();
+    expect(screen.queryByText('Waits for a slot')).not.toBeInTheDocument();
+  });
+
   it('shows the lane a queued task asks for, and not once it runs or when it asks for none', () => {
     const { unmount } = renderBadges({ requestedLane: 'reviews' });
     expect(screen.getByText('reviews')).toBeInTheDocument();

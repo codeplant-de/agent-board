@@ -46,6 +46,7 @@ export const SEALED_COLUMNS: readonly SealedColumn[] = [
   envelope('link_rules', 'document'),
   blindIndex('task', 'dedupe_key'),
   blindIndex('task', 'head'),
+  blindIndex('task', 'group_index'),
   envelope('schedule', 'title'),
   envelope('schedule', 'input'),
   envelope('schedule', 'workdir'),
