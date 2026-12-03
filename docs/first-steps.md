@@ -64,7 +64,7 @@ The shipped example turns GitHub review requests into review tasks:
 ```sh
 board agents add example:reviewer    # the narrow agent the reviews run as; shows what it grants before it writes
 board example github-reviews.sh > ~/.local/bin/github-reviews.sh && chmod +x ~/.local/bin/github-reviews.sh
-board intake add github-reviews --every 10m -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app
+board intake add github-reviews --every 10m --close open -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app
 board setup --enable                 # once: installs the intake unit that runs it
 ```
 
