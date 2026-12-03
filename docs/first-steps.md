@@ -57,17 +57,18 @@ board schedules                      # list, pause, resume, rm
 
 A schedule keeps exactly one pending card in Todo. A machine that was off for a week finds one card, not a pile. `--cron` can be given several times, `--max-concurrent` limits how many cards run at once, and `--after` starts a schedule when a card of another one finishes. See [Scheduling](usage.md#scheduling).
 
-**Scripts with a key.** A script that watches something outside the board calls `board schedule --key <key> --version <v> --json -- <prompt>`. The board keeps one task per key however often the script runs, and a new version sends a finished task back to Todo. The call needs no terminal and its output says what happened: `created`, `requeued` or `exists`. Run the script from a systemd timer or cron. See [Scripts](usage.md#scripts).
+**Intake scripts.** A script that watches something outside the board prints one JSON line per item, with a `key`, a `prompt` and optionally a `version`. You register it with `board intake add`, and the intake unit runs it on a timer. The board keeps one task per key however often the script runs, a new version sends a finished task back to Todo, and a task whose item went away is closed. A script that calls `board schedule --key <key> --version <v> --json -- <prompt>` itself gets the same one task per key and a result it can read: `created`, `requeued` or `exists`. See [Scripts](usage.md#scripts).
 
 The shipped example turns GitHub review requests into review tasks:
 
 ```sh
 board agents add example:reviewer    # the narrow agent the reviews run as; shows what it grants before it writes
 board example github-reviews.sh > ~/.local/bin/github-reviews.sh && chmod +x ~/.local/bin/github-reviews.sh
-github-reviews.sh acme/app=~/workspace/acme/app
+board intake add github-reviews --every 10m -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app
+board setup --enable                 # once: installs the intake unit that runs it
 ```
 
-Each open PR that requests your review becomes one task that runs `/review-pr <url> --auto` as the `reviewer` agent, and a new head commit queues a fresh review. The reviewer cannot push, merge or approve. It stages a draft review that you submit. [Review requests from GitHub](usage.md#review-requests-from-github) has the timer unit, and the script is short enough to copy for other sources: Shortcut stories with a label, failing nightly builds, Sentry issues.
+Each open PR that requests your review becomes one task that runs `/review-pr <url> --auto` as the `reviewer` agent, and a new head commit queues a fresh review. The reviewer cannot push, merge or approve. It stages a draft review that you submit. [Review requests from GitHub](usage.md#review-requests-from-github) has the details, and the script is short enough to copy for other sources: Shortcut stories with a label, failing nightly builds, Sentry issues.
 
 **Reacting to the board.** `board events --json` prints one line per change, for scripts that go the other way, such as a `notify-send` when a task enters Needs me. See [Board events](usage.md#board-events).
 

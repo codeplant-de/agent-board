@@ -42,7 +42,7 @@ You need Linux with systemd, or macOS. You also need `claude` and `gh`, both log
 
 4. Optional: list your checkouts with `board dirs` and split parallel runs with `lanes`. [Configuration worth knowing](docs/first-steps.md#configuration-worth-knowing) walks through both.
 
-To turn PR review requests into tasks, add the reviewer agent with `board agents add example:reviewer` and run the `github-reviews` script on a timer. [Review requests from GitHub](docs/usage.md#review-requests-from-github) has the script and the timer unit.
+To turn PR review requests into tasks, add the reviewer agent with `board agents add example:reviewer` and register the `github-reviews` script with `board intake add`. [Review requests from GitHub](docs/usage.md#review-requests-from-github) has the script and the command.
 
 For runs after you log out, enable lingering with `loginctl enable-linger $USER`. Update later with `board self-update`.
 
@@ -71,7 +71,7 @@ Then work from the task page:
 
 Agents report with `board comment`, ask with `board ask`, wait for CI with `board watch`, report the PRs they open with `board pr`, and propose follow-up work with `board add`. A proposal only runs after you press **Start**.
 
-A script such as `github-reviews` can turn GitHub review requests into review tasks on a timer. Those tasks run as an agent with a narrow allow-list, because their input is PR text nobody chose to read.
+An intake script such as `github-reviews` can turn GitHub review requests into review tasks on a timer. Those tasks run as an agent with a narrow allow-list, because their input is PR text nobody chose to read.
 
 The [documentation](#documentation) table below lists where to read more.
 

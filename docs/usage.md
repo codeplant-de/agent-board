@@ -435,7 +435,116 @@ A run already going keeps the settings it started with, except `maxRunHours`, `i
 
 ## Scripts
 
-A script that creates tasks runs `board schedule` again and again. It needs a call that is safe to repeat: no Haiku check, no terminal, and a result it can read.
+A script that turns something outside the board into tasks has two ways to do it:
+
+- An **intake script** prints one JSON line per item. The intake unit runs it on a timer (or keeps it running), makes one task per key, remembers the tasks, and closes them again when their item goes away. The script needs no board calls and keeps no state.
+- A script that calls [`board schedule --key`](#board-schedule---key) itself, for each item, from a timer of its own. It has to find and close its tasks by itself.
+
+An intake script is the way to go unless the script needs the board's answer for its own decisions.
+
+### Intake scripts
+
+A script is a program that prints lines on stdout. You register it in `config.json` with `board intake add`:
+
+```sh
+board intake add github-reviews --every 10m -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app
+```
+
+That writes this under `intakeScripts`:
+
+```json
+{
+  "intakeScripts": {
+    "github-reviews": {
+      "command": ["/home/me/.local/bin/github-reviews.sh", "acme/app=~/workspace/acme/app"],
+      "mode": "batch",
+      "every": "10m",
+      "dir": "/home/me/workspace/acme/app"
+    }
+  }
+}
+```
+
+| Setting   | Meaning                                                                                                                                                   |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `command` | The program and its arguments, as a list. It runs without a shell, so quoting and `~` are the caller's business.                                          |
+| `mode`    | `batch`: runs every `every` and ends. `stream`: kept running, and started again when it exits.                                                            |
+| `every`   | Batch only, required: how often it runs, counted from the start of the previous run (`10m`, `1h30m`; 1 minute at the least).                              |
+| `timeout` | Batch only: a run that takes longer is killed. Default `5m`.                                                                                              |
+| `dir`     | An absolute path: where the script runs, and the directory its tasks are bound to unless a line names another. It must be a directory `board dirs` lists. |
+| `close`   | Default `true`. `false` leaves a task open when its item goes away (see [Closing](#closing)).                                                             |
+
+The name is lowercase letters, digits and hyphens, at most 40 characters. A bad entry makes the whole `config.json` fail to load, with a message that names the setting.
+
+The intake unit runs the registered scripts (see [The intake unit](workers.md#the-intake-unit)). `board setup --enable` installs and starts it. `board intake run <name>` runs one script once in the foreground, to try it.
+
+#### Lines
+
+Every line of stdout is one JSON object. Blank lines are skipped. A line is at most 64 KiB. A line that is not exactly one of the three kinds below is rejected as a whole, and the log says why. The script's stderr goes to its log.
+
+**A schedule line** asks for a task. The fields are the flags of `board schedule --key`, by name:
+
+| Field       | Type    | Meaning                                                                                                                 |
+| ----------- | ------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `key`       | string  | Required. One task per key (`--key`). At most 500 characters, no control characters.                                    |
+| `prompt`    | string  | Required, not blank. What the task runs, written as you would type it into Claude Code.                                 |
+| `version`   | string  | What the task is made for, such as a PR's head sha (`--version`). At most 200 characters.                               |
+| `title`     | string  | The title (`--title`). At most 500 characters, no control characters.                                                   |
+| `agent`     | string  | The agent of this machine the task runs as (`--agent`). It must exist in `config.json`.                                 |
+| `model`     | string  | `--model`.                                                                                                              |
+| `effort`    | string  | `--effort`.                                                                                                             |
+| `lane`      | string  | `--lane`.                                                                                                               |
+| `priority`  | string  | `--priority`.                                                                                                           |
+| `in`, `at`  | string  | `--in` and `--at`: the task waits in Todo until then. Not both.                                                         |
+| `dir`       | string  | The directory the task is bound to. `~/` is expanded. It must be a listed directory. Default: the registration's `dir`. |
+| `autoDone`  | boolean | `--auto-done`.                                                                                                          |
+| `supersede` | boolean | `--supersede`. Needs `version`.                                                                                         |
+
+The values are checked like the flags are. The fields that `--key` cannot combine (`every`, `cron`, `hold`, `backlog`, `polish`, `after`) are not accepted at all. Any other field is unknown and rejects the line.
+
+The line goes through the same code as `board schedule --key ... --json`, sealed as you, so the results are those of [Results](#results) below: `created`, `requeued`, `rescheduled`, `superseded` or `exists` with its reason.
+
+**A keep line**, `{"keep": "<key>"}`, says the key still exists at the source but is not scheduled this time, for a PR whose head is not settled yet. It only protects the key from the closing of a finished batch run.
+
+**A close line**, `{"close": "<key>"}`, says the source dropped the key. The task is closed now, in batch and in stream mode.
+
+A keep or close line stands alone. `{"close": "k", "prompt": "..."}` is rejected.
+
+The log of a script (`board logs intake:<name>`) has one line per result: `created <id> <key>`, `requeued`, `rescheduled`, `superseded`, `exists <id> <key> (<reason>)`, `kept <key>`, `closed <id> <key>`, and `rejected line <n>: <reason>` or `failed <key>: <reason>` for a line that did not work. A rejected line is a mistake in the script. A failed line is the board refusing or not answering. The script's stderr is in it with the prefix `stderr:`, and so is how the run ended.
+
+#### Closing
+
+The unit remembers the task of every key a script scheduled, in `<state dir>/intake/<name>.keys.json`. The board's keys cannot be read back, so that file is how it finds tasks to close. The file also holds the script's `command` and `dir`. When you replace a script with another command or directory (`board intake add --replace`), the old keys are not used: the new script starts with none, and its tasks are the only ones it closes.
+
+Closing a key moves its task to Done, with `board move <id> done --expect todo`, and only when the task waits in Todo for a fresh start. Otherwise the key is forgotten, and the log says why:
+
+- A task that is running, waiting, in Needs me, Done or Backlog is left alone.
+- A task in Todo as a resume (answered, paused or woken) is left alone.
+- A task that left Todo between the unit reading it and moving it is left alone (the move refuses).
+- A board that cannot be reached keeps the key and marks the run failed. The next run tries again.
+
+A **batch** run closes by snapshot: when it exited with code 0, did not time out, and had no rejected line, every remembered key that it neither scheduled nor kept is closed. The unit lists the tasks once. If that fails, nothing is closed. A run whose output was cut off (a child process kept the pipe open) counts as incomplete too. A run that exited with another code, timed out, had a rejected line or could not list the tasks closes nothing, and the log says so. A key whose schedule call failed counts as seen.
+
+A **stream** run never closes by snapshot. Its script has to print a close line.
+
+A close line closes at once in either mode. A key that no task of the script has is logged and ignored. `"close": false` in the registration turns all of this off: nothing is remembered and close lines are ignored.
+
+A script that prints nothing and exits 0 closes everything it knew. That is right for a source that has no items. A script that fails to read its source must exit non-zero.
+
+#### `board intake`
+
+| Command                                                                                                             | What it does                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `board intake` or `board intake list [--json]`                                                                      | Name, `every` or `stream`, directory, last run (time, exit, what it did), next run, and the command.                                                                                                                             |
+| `board intake add <name> (--every <dur> \| --stream) [--timeout <dur>] [--dir <path>] [--no-close] -- <command...>` | Registers a script. `--dir` defaults to the current directory. A name that exists is refused unless `--replace`.                                                                                                                 |
+| `board intake rm <name>`                                                                                            | Unregisters it and deletes the keys it remembered: its tasks are no longer closed.                                                                                                                                               |
+| `board intake run <name>`                                                                                           | Runs it once in the foreground and prints each result. It takes the script's lock, so it refuses while the unit runs that script. `--dry-run` checks every line and prints what it would schedule or close, and changes nothing. |
+
+`add`, `rm` and `run` are not available inside a board run. `board doctor` checks each registered script (the program, the directory, how the last run ended) and whether the intake unit runs.
+
+### `board schedule --key`
+
+A script that makes tasks itself calls `board schedule` again and again. It needs a call that is safe to repeat: no Haiku check, no terminal, and a result it can read.
 
 ```text
 board schedule --key <key> [--version <v> [--supersede]] [--in d | --at t] [--agent a] [--title t] [--json] [--] <prompt...>
@@ -450,7 +559,7 @@ This makes the task of the key once. The board keeps one task per key, whoever m
 - `--key` cannot be combined with `--every`, `--cron`, `--polish`, `--hold` or `--backlog`. It makes or finds a task in Todo, and it requeues into Todo.
 - `--in` or `--at` makes the task wait in Todo until then, and a call with the same key moves the wait to the new time (see `rescheduled` below).
 
-### Results
+#### Results
 
 The line the command prints says what happened. `--json` prints the same as `"result"`, the `"status"` of the task afterwards, `"id"` and `"url"`, and for `exists` a `"reason"`.
 
@@ -488,87 +597,33 @@ The agent keeps the run narrow, whoever made the task. `--agent reviewer` seals 
 
 The prompt, `--model`, `--effort`, `--lane`, `--priority` and `--title` apply to a task that is made, not to one that is found. A lane is never an `exists` reason: unlike `--agent`, it changes nothing about how the task runs under the old rules. A requeue runs the prompt stored when the task was created.
 
+The results are the same for the lines of an intake script, which go through this code.
+
 ### Review requests from GitHub
 
-`board example github-reviews.sh` prints a POSIX shell script that turns GitHub review requests into tasks. It needs `gh`, logged in, and `board`.
+`board example github-reviews.sh` prints a POSIX shell script for `board intake` that turns GitHub review requests into tasks. It needs `gh`, logged in.
 
 `board example` lists all examples. They are built into the CLI, so they match its version. The files are in `apps/cli/examples`.
 
 ```sh
 board example github-reviews.sh > ~/.local/bin/github-reviews.sh && chmod +x ~/.local/bin/github-reviews.sh
-github-reviews.sh acme/app=~/workspace/acme/app acme/other=~/workspace/acme/other
+board intake add github-reviews --every 10m -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app acme/other=~/workspace/acme/other
+board setup --enable    # once, for the intake unit
 ```
 
-The arguments are the repositories with their checkouts on this machine, as `owner/name=dir`. The script expands `~`. The directory is required and must be one that `board dirs` lists. `board schedule` binds a task to the directory it runs in, so the script runs it in the checkout of each PR's own repository, and the worker runs the review there.
+The arguments are the repositories with their checkouts on this machine, as `owner/name=dir`. The script expands `~`. The directory is required and must be one that `board dirs` lists. The task of a PR is bound to the checkout of its own repository, and the worker runs the review there.
 
-**What it schedules.** One `gh api graphql` query, over all pages, finds the open, non-draft PRs in those repositories that request your review. The script skips a PR whose head commit is less than 10 minutes old, so a PR that is still being pushed to is looked at next time. For each other PR it runs:
+**What it prints.** One `gh api graphql` query, over all pages, finds the open, non-draft PRs in those repositories that request your review. For each one whose head commit is at least 10 minutes old it prints a schedule line, with the PR URL (and `KEY_PREFIX`) as the key, the head sha as the version, `/review-pr <url> --auto` as the prompt, the title `#<n> <title> (<author>)`, the agent, the lane and the checkout as `dir`. A PR that is listed but skipped, because its head is too new or gh gave no readable head, prints a keep line. The script builds the JSON with gh's `--jq`, so the shell never writes it. Control characters leave the title as spaces.
 
-```sh
-board schedule --agent "${BOARD_AGENT:-reviewer}" --key "$KEY_PREFIX$url" --version "$head" --supersede --title "#$n $title ($author)" --json -- /review-pr "$url" --auto
-```
+A new PR gets one task. A new head sends its task from Needs me or Done back to Todo for a fresh review. The lines carry `"supersede": true`, so a new head also cancels a stale review that is still scheduled, waiting or running, and the review starts again on the new head (a running one is stopped first). That needs a server with `task.supersede`. A PR that no longer asks for your review (merged, closed, turned into a draft, or the request withdrawn) is left out of the output, and the intake unit moves its task to Done if that still waits in Todo. A PR that comes back with the same head after its task was moved to Done is not reviewed again until its head moves (`exists (same-version)`).
 
-A new PR gets one task. A new head sends its task from Needs me or Done back to Todo for a fresh review. The script passes `--supersede`, so a new head also cancels a stale review that is still scheduled, waiting or running, and the review starts again on the new head (a running one is stopped first). That needs a server with `task.supersede`. The script takes control characters out of the title.
-
-- `BOARD_AGENT` is the agent of this machine the review runs as. A machine that defines the agent runs the task (see [Agents](workers.md#agents)).
+- `BOARD_AGENT` is the agent of this machine the review runs as (default `reviewer`). A machine that defines the agent runs the task (see [Agents](workers.md#agents)).
+- `BOARD_LANE` is the lane the reviews ask for (default `reviews`). A machine without that lane runs them in its default lane.
 - `KEY_PREFIX` goes in front of the PR URL to make the key. It is empty by default, so the key is the bare URL.
 
-**What it clears.** The board's keys cannot be read back. So the script keeps the id of each task it scheduled in `${XDG_STATE_HOME:-~/.local/state}/agent-board/github-reviews.tsv`, as the URL, a tab and the task id.
+The environment of the intake unit is the one setup gave it, so `gh` needs a token it can read there. `gh auth login` stores one in `~/.config/gh`. You can also give the unit `GH_TOKEN` in an override (`systemctl --user edit agent-board-intake-scripts`).
 
-When a PR no longer asks for your review (merged, closed, turned into a draft, or the request withdrawn), the script moves its task to Done with `board move <id> done --expect todo`. That applies only to a task that is still in Todo and would start a fresh run. The script then drops the entry.
-
-It leaves these alone:
-
-- A task that is running or waiting for you.
-- A task in Todo as a resume, because it was answered, paused or woken.
-- A task that left Todo since the listing. `--expect` makes the move exit 3 and write nothing, and the script skips it.
-
-The script closes nothing when the search failed or its answer could not be read, when `board tasks` fails, or when a signal ended the script. A PR the search listed but whose data could not be read counts as still asking.
-
-A PR that comes back with the same head after its task was moved to Done is not reviewed again until its head moves (`exists (same-version)`).
-
-**Exit codes.** The script exits 1 when the search or a call failed, so a timer shows it, and 2 for a usage error.
-
-**Running it on a timer.** Allow one run at a time and set a time limit, so a stuck `gh` cannot pile up runs. As a systemd user timer, with the checkouts as the arguments:
-
-```ini
-# ~/.config/systemd/user/github-reviews.service
-[Unit]
-Description=Board tasks for GitHub review requests
-
-[Service]
-Type=oneshot
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/bin/flock -n -E 75 %t/github-reviews.lock %h/.local/bin/github-reviews.sh acme/app=%h/workspace/acme/app
-SuccessExitStatus=75
-TimeoutStartSec=5min
-
-# ~/.config/systemd/user/github-reviews.timer
-[Unit]
-Description=Board tasks for GitHub review requests
-
-[Timer]
-OnBootSec=2min
-OnUnitActiveSec=10min
-AccuracySec=1min
-
-[Install]
-WantedBy=timers.target
-```
-
-```sh
-systemctl --user daemon-reload && systemctl --user enable --now github-reviews.timer
-```
-
-Exit 75 means another run holds the lock, which is not a failure.
-
-A unit does not see your shell's login, so `gh` needs a token it can read there. `gh auth login` stores one in `~/.config/gh`. You can also set `GH_TOKEN` with `Environment=` or an `EnvironmentFile=`.
-
-As a cron line:
-
-```text
-PATH=/home/me/.local/bin:/usr/local/bin:/usr/bin:/bin
-*/10 * * * * flock -n /tmp/github-reviews.lock timeout 5m github-reviews.sh acme/app=$HOME/workspace/acme/app >> ~/.local/state/agent-board/github-reviews.log 2>&1
-```
+**Exit codes.** The script exits 1 when the search failed, and the unit closes nothing after a run that failed. It exits 2 for a usage error. Run it by hand to see the lines.
 
 ## Choosing an agent
 

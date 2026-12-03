@@ -57,15 +57,16 @@ A secret never goes on the command line. A file given with `--token-file` or `--
 
 #### board setup
 
-`board setup` writes four systemd user units into `~/.config/systemd/user` as copies and reloads systemd:
+`board setup` writes five unit files into `~/.config/systemd/user` as copies and reloads systemd:
 
 | Unit                                        | What it does                                                                                    |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `agent-board-dispatch.service` and `.timer` | A dispatch tick every 2 minutes, run under `flock`.                                             |
 | `agent-board-listen.service`                | The listener. It holds a stream to the board and starts a dispatch tick when something changes. |
 | `agent-board-watch.service`                 | Polls the [watches](usage.md#waiting) of this machine's tasks. Always restarted.                |
+| `agent-board-intake-scripts.service`        | Runs the [intake scripts](usage.md#intake-scripts) of `config.json`. Always restarted.          |
 
-`--enable` also enables and starts the timer, the listener and the watch unit. `--print` only shows the units. Setup also removes the intake timer and service that an earlier version installed, and says so.
+`--enable` also enables and starts the timer, the listener, the watch unit and the intake unit. `--print` only shows the units. Setup also removes the intake timer and service that an earlier version installed, and says so.
 
 The units run the installed binary as `<board> internal dispatch`. Run `board setup` again after moving the binary.
 
@@ -79,12 +80,13 @@ The 2-minute timer is the fallback. It covers the stale sweep, an event missed w
 
 A tick the listener starts runs under the same lock as the timer's and is stopped after 110 s, as the timer's is.
 
-Logs: `board logs` shows the end of the three units together, `board logs listen -f` follows one, and `board logs <task id>` shows a task's log file. `--since "1 hour ago"` limits the units to a time. `board restart` restarts the timer, the listener and the watch unit (or the ones named); running workers are not stopped. The same by hand:
+Logs: `board logs` shows the end of the four units together, `board logs listen -f` follows one, `board logs intake:<script>` shows an intake script's log, and `board logs <task id>` shows a task's log file. `--since "1 hour ago"` limits the units to a time. `board restart` restarts the timer, the listener, the watch unit and the intake unit (or the ones named); running workers are not stopped. The same by hand:
 
 ```sh
 journalctl --user -u agent-board-dispatch
 journalctl --user -u agent-board-listen
 journalctl --user -u agent-board-watch
+journalctl --user -u agent-board-intake-scripts
 ```
 
 #### board doctor
@@ -114,15 +116,16 @@ A Mac runs the worker the way a Linux machine does, with launchd in place of sys
 
 The released binary is built for Apple silicon (arm64). An Intel Mac runs the CLI from a checkout.
 
-`board setup` writes three launch agents into `~/Library/LaunchAgents` as copies (mode 644). With `--enable` it loads them with `launchctl bootout` and `launchctl bootstrap gui/<uid>`.
+`board setup` writes four launch agents into `~/Library/LaunchAgents` as copies (mode 644). With `--enable` it loads them with `launchctl bootout` and `launchctl bootstrap gui/<uid>`.
 
-| Agent                               | What it does                                                                                                                                                                                      |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `de.codeplant.agent-board.dispatch` | A dispatch tick every 120 s and at load, run as `lockf -s -t 0 <run dir>/agent-board-dispatch.lock <board> internal dispatch`. Exit 75 means another tick holds the lock, which is not a failure. |
-| `de.codeplant.agent-board.listen`   | The listener, kept alive and restarted every 10 s at the soonest. `ExitTimeOut` 130 s lets a stop wait for a running tick.                                                                        |
-| `de.codeplant.agent-board.watch`    | The watch unit (`board internal watch`), kept alive and restarted every 5 s at the soonest.                                                                                                       |
+| Agent                                     | What it does                                                                                                                                                                                      |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `de.codeplant.agent-board.dispatch`       | A dispatch tick every 120 s and at load, run as `lockf -s -t 0 <run dir>/agent-board-dispatch.lock <board> internal dispatch`. Exit 75 means another tick holds the lock, which is not a failure. |
+| `de.codeplant.agent-board.listen`         | The listener, kept alive and restarted every 10 s at the soonest. `ExitTimeOut` 130 s lets a stop wait for a running tick.                                                                        |
+| `de.codeplant.agent-board.watch`          | The watch unit (`board internal watch`), kept alive and restarted every 5 s at the soonest.                                                                                                       |
+| `de.codeplant.agent-board.intake-scripts` | The intake unit (`board internal intake-scripts`), kept alive and restarted every 5 s at the soonest. `ExitTimeOut` 30 s lets a stop end the scripts.                                             |
 
-All three set `AbandonProcessGroup`, so launchd never kills a worker the job started.
+All four set `AbandonProcessGroup`, so launchd never kills a worker the job started.
 
 A plist expands nothing, and launchd's own default `PATH` has only `/usr/bin:/bin:/usr/sbin:/sbin`. So setup writes out a `PATH` of `~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`, where Homebrew and the installer put `claude`, `gh` and `node`.
 
@@ -203,11 +206,28 @@ The listener is one process that keeps the code it started with, across reconnec
 
 - `board self-update` restarts it after it replaced the binary, and prints a line saying so.
 - `board setup` restarts it when it wrote a changed unit file. It uses `systemctl --user try-restart`, which leaves a stopped listener alone.
-- After a plain `git pull` in a checkout, run `board restart` (or `board restart listen watch`; on Linux that is `systemctl --user restart agent-board-listen agent-board-watch`).
+- After a plain `git pull` in a checkout, run `board restart` (or `board restart listen watch intake-scripts`; on Linux that is `systemctl --user restart agent-board-listen agent-board-watch agent-board-intake-scripts`).
 
 Stopping the listener waits for a dispatch tick that is running. The unit's `TimeoutStopSec` is 130 s: a tick's 110 s limit, its 10 s grace and a margin.
 
 The listener checks the API range each time it connects. When the server no longer serves this CLI, the listener logs that and exits, and systemd restarts it every 10 seconds until the CLI matches. When the server is older than the CLI, the listener logs that once and keeps reconnecting with its usual backoff.
+
+### Intake scripts (CLI 0.34.0)
+
+The CLI alone changes. A new `intakeScripts` key in `config.json`, the `board intake` command, and a new unit, `agent-board-intake-scripts` (a launchd agent on macOS), that runs the registered scripts (see [Intake scripts](usage.md#intake-scripts) and [The intake unit](workers.md#the-intake-unit)). The `github-reviews.sh` example now prints lines for it and keeps no state. Its lines carry `"supersede": true`, the line form of the `--supersede` flag the CLI 0.33.0 script passed. The server and the contract stay as they are, and no version number is raised.
+
+Run `board setup --enable` once on each machine that should run intake scripts. It writes the new unit and starts it. `board restart` and `board self-update` restart it from then on.
+
+**Moving from the `github-reviews` timer.** Do this on each machine that ran the earlier script:
+
+1. Stop the timer and delete its files: `systemctl --user disable --now github-reviews.timer`, then delete `github-reviews.timer` and `github-reviews.service` from `~/.config/systemd/user` and run `systemctl --user daemon-reload`.
+2. Replace the script with the new one: `board example github-reviews.sh > ~/.local/bin/github-reviews.sh`.
+3. Register it: `board intake add github-reviews --every 10m -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app`, with the same arguments the timer gave it.
+4. Delete the old state file, `~/.local/state/agent-board/github-reviews.tsv`.
+
+The keys are unchanged, so the tasks that exist keep deduping, and a PR whose head did not move is not reviewed again. The new state starts empty: a Todo task that is in the old file, for a PR that stops asking for your review before the first intake run, is not known to it. Close such a task by hand (`board move <task> done`). The tasks of the PRs that the first run lists are remembered from then on.
+
+If an `intake` key is still in `config.json`, delete it: `board doctor` fails on it.
 
 ### `board watch --ci --ignore` and `ciIgnore` (CLI 0.31.0)
 
@@ -526,6 +546,7 @@ Machine settings are in `~/.config/agent-board/config.json`. `AGENT_BOARD_CONFIG
 | `autoUpdate`        | What the dispatcher does when this CLI is behind the board. See [`autoUpdate`](#autoupdate).                                                                                                     | `incompatible`                     |
 | `usageLimits`       | Holds Todo tasks back while Claude usage is high. See [usageLimits](#usagelimits).                                                                                                               | Absent.                            |
 | `agents`            | Named agents a task can run as. See [agents](#agents).                                                                                                                                           | Absent.                            |
+| `intakeScripts`     | Scripts that print lines to schedule, run by the intake unit. See [intakeScripts](#intakescripts).                                                                                               |
 | `dirs`              | The directories workers may run in. See [dirs](#dirs).                                                                                                                                           | Absent.                            |
 
 An `intake` key is ignored with a warning, and `board doctor` fails on it. See [The built-in intake is removed](#the-built-in-intake-is-removed-cli-0130).
@@ -585,6 +606,10 @@ The CLI refuses a config with an unknown setting, a bad value, two entries with 
 
 The CLI also sends the listed directories that exist to the board as a sealed copy, for the New task form's Working directory field. No worker reads that copy back.
 
+### intakeScripts
+
+An object keyed by script name. Each value holds `command` (the argv, a list), `mode` (`batch` or `stream`), `every` and `timeout` (a batch script only) and `dir`, and optionally `close`. [Intake scripts](usage.md#intake-scripts) has the meaning of each, and `board intake add`, `rm` and `list` manage the key. The CLI refuses a config with an unknown setting, a bad name or value, a batch script without `every`, or a stream script with `every` or `timeout`. A directory that `dirs` does not list does not stop the config: `board doctor` fails for it and the script does not start. An older CLI ignores the key and warns about it.
+
 ### Files
 
 The config directory is `~/.config/agent-board` (`AGENT_BOARD_CONFIG_DIR`):
@@ -607,6 +632,8 @@ The state directory is `~/.local/state/agent-board` (`AGENT_BOARD_STATE_DIR`, or
 | `logs/<task>.log`            | The task's log, emptied when a worker starts. The worker's own fatal errors are appended to it.             |
 | `sessions/<task>`            | The Claude session this machine started for the task.                                                       |
 | `watches/<task>/`            | The task's watches and their events (see [Watches](workers.md#watches)).                                    |
+| `intake/`                    | The keys, status, locks and heartbeat of the intake scripts (see [Files](workers.md#files)).                |
+| `logs/intake/<script>.log`   | The log of an intake script's runs.                                                                         |
 | `waits/<task>.json`          | A check stored by `board wait --check` (see [Waiting](usage.md#waiting)).                                   |
 | `worktree-locks/<task>.json` | The worktrees the task locked (see [Where a task runs](workers.md#where-a-task-runs)).                      |
 | `catalog/`                   | What `claude` reported as skills and models, one file per directory.                                        |

@@ -14,6 +14,8 @@ import {
   PRIORITIES,
   isSafeWorkdir,
   isStringList,
+  parseDuration,
+  ContractError,
 } from '@agent-board/shared';
 import type { Priority } from '@agent-board/shared';
 
@@ -90,6 +92,33 @@ export type DirSetting = (typeof DIR_SETTINGS)[number];
 
 export const MAX_DIRS = 200;
 
+export const INTAKE_NAME_RULE =
+  'lowercase letters, digits and hyphens, 1 to 40 characters, starting with a letter or digit';
+export const isIntakeName = (name: string): boolean => /^[a-z0-9][a-z0-9-]{0,39}$/.test(name);
+export const INTAKE_MODES = ['batch', 'stream'] as const;
+export type IntakeMode = (typeof INTAKE_MODES)[number];
+export const INTAKE_SETTINGS = ['command', 'mode', 'every', 'timeout', 'dir', 'close'] as const;
+export const MAX_INTAKE_SCRIPTS = 50;
+const MAX_INTAKE_ARGS = 100;
+const MAX_INTAKE_ARG_CHARS = 4096;
+export const DEFAULT_INTAKE_TIMEOUT_MS = 5 * 60_000;
+
+// A script that prints one JSON line per item to schedule (see intake/lines.mts); `board internal intake-scripts` runs it.
+export interface IntakeScript {
+  // The program and its arguments, run without a shell.
+  command: string[];
+  // A batch script runs every `everyMs` and ends; a stream script is kept running.
+  mode: IntakeMode;
+  // Batch only.
+  everyMs?: number;
+  // Batch only: a run longer than this is killed.
+  timeoutMs?: number;
+  // Where the script runs, and the directory its tasks are bound to unless a line names another. An absolute path.
+  dir: string;
+  // Whether a task of a key the source no longer lists is moved to Done (see intake/pipeline.mts).
+  close: boolean;
+}
+
 // Thresholds on the Claude subscription's usage. While a window is at or over its threshold, Todo tasks below `priority` are
 // not started here. A window without a number is not limited.
 export interface UsageLimits {
@@ -132,6 +161,8 @@ export interface Config {
   // The directories workers may run in, in config order; undefined when config.json has no `dirs` key, which is not the
   // same as an empty list: a list that is present will allow only what it names.
   dirs?: DirEntry[];
+  // The intake scripts by name; undefined when config.json has no `intakeScripts` key.
+  intakeScripts?: Record<string, IntakeScript>;
 }
 
 export interface Paths {
@@ -146,6 +177,10 @@ export interface Paths {
   catalogDir: string;
   // The watches of tasks on this machine, their event spool and the watch unit's heartbeat (see watch/store.mts).
   watchDir: string;
+  // The state of the intake scripts: keys, status, locks and the unit's heartbeat (see intake/files.mts).
+  intakeDir: string;
+  // The logs of the intake scripts.
+  intakeLogDir: string;
   // Small state files of the CLI itself, such as when it last offered an update.
   stateDir: string;
 }
@@ -162,6 +197,8 @@ export function getPaths(env: NodeJS.ProcessEnv = process.env): Paths {
     waitDir: join(stateDir, 'waits'),
     catalogDir: join(stateDir, 'catalog'),
     watchDir: join(stateDir, 'watches'),
+    intakeDir: join(stateDir, 'intake'),
+    intakeLogDir: join(stateDir, 'logs', 'intake'),
     stateDir,
   };
 }
@@ -252,6 +289,82 @@ function parseDirs(raw: unknown, lanes: readonly string[]): DirEntry[] | undefin
     }
   }
   return entries;
+}
+
+function intakeDuration(value: unknown, where: string, minimumNote: string): number {
+  if (typeof value !== 'string')
+    throw new ConfigError(`config: ${where} must be a duration such as "10m"${minimumNote}`);
+  try {
+    return parseDuration(value);
+  } catch (error) {
+    if (error instanceof ContractError) throw new ConfigError(`config: ${where}: ${error.message}`);
+    throw error;
+  }
+}
+
+function intakeCommand(value: unknown, where: string): string[] {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > MAX_INTAKE_ARGS ||
+    !value.every(
+      (arg): arg is string => typeof arg === 'string' && arg.length <= MAX_INTAKE_ARG_CHARS && !arg.includes('\0'),
+    )
+  )
+    throw new ConfigError(
+      `config: ${where}.command must be a list of 1 to ${MAX_INTAKE_ARGS} strings (the program and its arguments, run without a shell) of at most ${MAX_INTAKE_ARG_CHARS} characters`,
+    );
+  if (value[0] === '') throw new ConfigError(`config: ${where}.command must start with the program to run`);
+  return value;
+}
+
+function parseIntakeScript(name: string, entry: unknown): IntakeScript {
+  const where = `intakeScripts.${name}`;
+  if (!isRecord(entry)) throw new ConfigError(`config: ${where} must be an object`);
+  const unknown = Object.keys(entry).find((key) => !INTAKE_SETTINGS.some((setting) => setting === key));
+  if (unknown !== undefined)
+    throw new ConfigError(
+      `config: ${where} has no setting "${unknown.slice(0, 40)}" (it takes ${INTAKE_SETTINGS.join(', ')})`,
+    );
+  const mode = entry['mode'];
+  if (mode !== 'batch' && mode !== 'stream') throw new ConfigError(`config: ${where}.mode must be "batch" or "stream"`);
+  const command = intakeCommand(entry['command'], where);
+  const dir = typeof entry['dir'] === 'string' ? dirKeyPath(entry['dir']) : undefined;
+  if (dir === undefined) throw new ConfigError(`config: ${where}.dir must be an absolute path (or ~/...)`);
+  const close = entry['close'] ?? true;
+  if (typeof close !== 'boolean') throw new ConfigError(`config: ${where}.close must be true or false`);
+  if (mode === 'stream') {
+    for (const key of ['every', 'timeout'])
+      if (key in entry)
+        throw new ConfigError(
+          `config: ${where}.${key} belongs to a batch script; a stream script runs without a pause`,
+        );
+    return { command, mode, dir, close };
+  }
+  if (entry['every'] === undefined)
+    throw new ConfigError(
+      `config: ${where}.every is required for a batch script, such as "10m" (1 minute at the least)`,
+    );
+  const everyMs = intakeDuration(entry['every'], `${where}.every`, ' (1 minute at the least)');
+  const timeoutMs =
+    entry['timeout'] !== undefined
+      ? intakeDuration(entry['timeout'], `${where}.timeout`, ' (1 minute at the least)')
+      : DEFAULT_INTAKE_TIMEOUT_MS;
+  return { command, mode, everyMs, timeoutMs, dir, close };
+}
+
+function parseIntakeScripts(raw: unknown): Record<string, IntakeScript> | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) throw new ConfigError('config: intakeScripts must be an object keyed by script name');
+  if (Object.keys(raw).length > MAX_INTAKE_SCRIPTS)
+    throw new ConfigError(`config: intakeScripts lists more than ${MAX_INTAKE_SCRIPTS} scripts`);
+  return Object.fromEntries(
+    Object.entries(raw).map(([name, entry]) => {
+      if (!isIntakeName(name))
+        throw new ConfigError(`config: intakeScripts name "${name.slice(0, 40)}" must be ${INTAKE_NAME_RULE}`);
+      return [name, parseIntakeScript(name, entry)];
+    }),
+  );
 }
 
 function positiveInt(obj: Record<string, unknown>, key: string, where: string, fallback: number): number {
@@ -655,6 +768,7 @@ export function parseConfig(raw: unknown): Config {
   // A setting of a directory wins over the old key it stands for, which every other module goes on reading.
   for (const { path, repo } of dirs ?? []) if (repo !== undefined) repos[repo] = path;
   const usageLimits = parseUsageLimits(raw['usageLimits']);
+  const intakeScripts = parseIntakeScripts(raw['intakeScripts']);
   const defaultDir = dirs?.find((entry) => entry.default === true);
   return {
     machine,
@@ -671,6 +785,7 @@ export function parseConfig(raw: unknown): Config {
     repos,
     ...(usageLimits === undefined ? {} : { usageLimits }),
     ...(dirs === undefined ? {} : { dirs }),
+    ...(intakeScripts === undefined ? {} : { intakeScripts }),
   };
 }
 
@@ -687,6 +802,7 @@ export const TOP_KEYS = [
   'repos',
   'dirs',
   'usageLimits',
+  'intakeScripts',
 ] as const;
 const LANE_KEYS = ['slots', 'cwd', 'default', 'skills'] as const;
 
@@ -730,7 +846,7 @@ function unknownKeys(obj: Record<string, unknown>, known: readonly string[], whe
  * stop dispatch on every machine whose config was written for the old CLI.
  */
 export const REMOVED_INTAKE =
-  "the built-in intake was removed: run the github-reviews script (board example github-reviews.sh) with your own timer; move intake's lists to agents.<name>";
+  "the built-in intake was removed: register the github-reviews script (board example github-reviews.sh) with board intake add; move intake's lists to agents.<name>";
 
 /** What a lane that still has a `skills` key is told: a task names its lane itself now, and one lane is the default. */
 export const IGNORED_LANE_SKILLS = (lane: string): string =>

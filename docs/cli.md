@@ -50,6 +50,8 @@ Scheduling:
 Setup:
   dirs [action...]           list, add, remove or set up the directories workers
                              may run in on this machine
+  intake [action...]         list, add, remove or run the intake scripts that
+                             schedule tasks on this machine
   config [action...]         show or change this machine's config.json
   agents [action...]         list, show, export, add or remove the agents of
                              this machine, or push one to every machine
@@ -57,10 +59,11 @@ Setup:
                              machine
   doctor                     check this machine: config, token, server, worker
                              tools and units
-  setup                      install the dispatch timer and the listener:
-                             systemd user units, or launchd agents on macOS
-  restart [unit...]          restart the dispatch timer, the listener and the
-                             watch unit
+  setup                      install the dispatch timer, the listener, the watch
+                             unit and the intake unit: systemd user units, or
+                             launchd agents on macOS
+  restart [unit...]          restart the dispatch timer, the listener, the watch
+                             unit and the intake unit
   logs [target]              show the log of a unit or a task on this machine
   self-update                replace this binary with the newest release
   completion <shell>         print a shell completion script
@@ -1077,6 +1080,73 @@ Examples:
   board dirs unset label
 ```
 
+### board intake
+
+```
+Usage: board intake [options] [list | add <name> -- <command...> | rm <name> | run <name>]
+
+An intake script is a program you write that prints one JSON line per item to
+schedule, such as a review request on GitHub. The intake unit (`board setup
+--enable` installs it) runs the scripts registered under `intakeScripts` in this
+machine's config.json, reads their lines and makes one task per key, as `board
+schedule --key` does; when an item disappears from the source it moves the task
+to Done if it still waits in Todo. The line format, the results and the closing
+rules are under Scripts in docs/usage.md.
+
+Without arguments (or with `list`), print each script: its name, `every
+<duration>` or `stream`, directory, last run (when, exit, what it did) and the
+next run, then its command; --json prints them as JSON. `add <name> (--every
+<duration> | --stream) [--timeout <duration>] [--dir <path>] [--no-close]
+[--replace] -- <command...>` registers a script: the command is the program and
+its arguments, run without a shell. A batch script (--every, at least 1m) runs
+on that interval and must end within --timeout (default 5m) or it is killed; a
+stream script is kept running and started again, after a pause that grows from 5
+s to 5 min, when it exits. --dir (default: the current directory) is where the
+script runs and the directory its tasks are bound to; it must be a directory
+`board dirs` lists. --no-close keeps tasks open when their item disappears. A
+registered name is refused unless --replace.
+
+`rm <name>` unregisters a script and deletes the keys it remembered, so the
+tasks it made are no longer closed. `run <name>` runs a script once now, in the
+foreground, through the same code as the unit and prints each result; --dry-run
+runs the script, checks every line and prints what it would schedule or close,
+changing nothing. It takes the script's lock, so it refuses while the unit runs
+that script. A stream script runs until it exits or Ctrl-C. `add`, `rm` and
+`run` are not available inside a board run.
+
+The unit writes a log per script (`board logs intake:<name>`) and a status file;
+`board doctor` checks the scripts and the unit.
+
+Arguments:
+  action                list, add, rm or run, a script name and, for add, the
+                        command after --
+
+Options:
+  --every <duration>    add: run a batch script this often (10m, 1h; 1m at the
+                        least)
+  --stream              add: keep the script running; it prints lines as items
+                        come
+  --timeout <duration>  add: kill a batch run that takes longer (default 5m)
+  --dir <path>          add: where the script runs and its tasks are bound to
+                        (default: the current directory)
+  --no-close            add: do not move the task of an item that disappeared to
+                        Done
+  --replace             add: replace a registered script of that name
+  --dry-run             read everything, print every write instead of doing it
+  --json                print JSON on stdout instead of text
+  -h, --help            display help for command
+
+Examples:
+  board intake
+  board intake list --json
+  board intake add github-reviews --every 10m -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app
+  board intake add inbox --stream --dir ~/workspace/acme/app -- ~/bin/watch-inbox.sh
+  board intake add nightly --every 1d --timeout 30m --no-close -- ~/bin/nightly.sh
+  board intake run github-reviews
+  board intake run --dry-run github-reviews
+  board intake rm github-reviews
+```
+
 ### board config
 
 ```
@@ -1322,24 +1392,26 @@ Examples:
 ```
 Usage: board setup [options]
 
-Install this machine as a worker: write the dispatch service and timer and the
-listener service into ~/.config/systemd/user (or $XDG_CONFIG_HOME/systemd/user)
-as copies, run `systemctl --user daemon-reload` and print the line that enables
-them. The listener holds a stream to the board and starts a dispatch tick within
-a second of a change; the timers stay as the fallback. Run it again after moving
-the binary or the checkout, or upgrading Node. It needs Linux with systemd and
+Install this machine as a worker: write the dispatch service and timer, the
+listener service, the watch service and the intake service
+(`agent-board-intake-scripts`, which runs the scripts of `board intake`) into
+~/.config/systemd/user (or $XDG_CONFIG_HOME/systemd/user) as copies, run
+`systemctl --user daemon-reload` and print the line that enables them. The
+listener holds a stream to the board and starts a dispatch tick within a second
+of a change; the timers stay as the fallback. Run it again after moving the
+binary or the checkout, or upgrading Node. It needs Linux with systemd and
 flock, or macOS.
 
-On macOS it writes two launchd agents, de.codeplant.agent-board.dispatch (every
-2 minutes) and de.codeplant.agent-board.listen, into ~/Library/LaunchAgents as
+On macOS it writes four launchd agents, de.codeplant.agent-board.dispatch (every
+2 minutes), .listen, .watch and .intake-scripts, into ~/Library/LaunchAgents as
 copies, creates the log and run directories and loads the agents that are loaded
 already (all of them with --enable) with `launchctl bootout` and `launchctl
 bootstrap gui/<uid>`; without --enable it prints the bootstrap lines. The agents
-log to launchd.dispatch.log and launchd.listen.log in the log directory.
+log to launchd.<name>.log in the log directory.
 
 The services run this CLI the way `board setup` was started: the binary, or the
 checkout with its Node. --print shows the units (or agents) and changes nothing;
---enable also enables and starts the timer and the listener (loads the agents).
+--enable also enables and starts the timer and the services (loads the agents).
 When an installed unit differs from what it writes, the differing lines are
 shown. It refuses unless --force when this checkout is not the one the installed
 ~/.local/bin/board runs from (a worktree, a scratch copy), or when a binary runs
@@ -1348,7 +1420,7 @@ stops and deletes the timer, service or launchd agent of the removed built-in
 intake when it finds one (not with --print). Not available inside a board run.
 
 Options:
-  --enable    also enable and start the timer and the listener
+  --enable    also enable and start the timer and the services
   --force     install although this checkout is not the installed one, or the
               binary runs from the temp directory
   --print     print the units and change nothing
@@ -1365,14 +1437,15 @@ Examples:
 ```
 Usage: board restart [options] [unit...]
 
-Restart the worker units of this machine, all three or the ones named:
-`systemctl --user restart` on the dispatch timer (which starts its schedule
-again; a tick that runs is not stopped), the listener and the watch unit, or on
-macOS `launchctl kickstart` of the launchd agents (-k for the listener and the
-watch unit; the dispatch agent starts a tick now). Only installed units are
-restarted (on macOS, agents launchd has loaded); the others are named with the
-line that installs them. Exit 1 when a restart failed or nothing could be
-restarted.
+Restart the worker units of this machine, all four or the ones named: `systemctl
+--user restart` on the dispatch timer (which starts its schedule again; a tick
+that runs is not stopped), the listener, the watch unit and the intake unit
+(`intake-scripts`, which stops the intake scripts it runs and starts them
+again), or on macOS `launchctl kickstart` of the launchd agents (-k for the
+listener, the watch unit and the intake unit; the dispatch agent starts a tick
+now). Only installed units are restarted (on macOS, agents launchd has loaded);
+the others are named with the line that installs them. Exit 1 when a restart
+failed or nothing could be restarted.
 
 Running workers are their own transient units and keep running. Stopping the
 listener waits for a dispatch tick that is running, up to 130 s.
@@ -1380,8 +1453,8 @@ listener waits for a dispatch tick that is running, up to 130 s.
 Not available inside a board run.
 
 Arguments:
-  unit        dispatch, listen or watch (default: all three) (choices:
-              "dispatch", "listen", "watch")
+  unit        dispatch, listen, watch or intake-scripts (default: all four)
+              (choices: "dispatch", "listen", "watch", "intake-scripts")
 
 Options:
   -h, --help  display help for command
@@ -1396,12 +1469,14 @@ Examples:
 ```
 Usage: board logs [options] [target]
 
-Show the end of the log of the dispatch timer, the listener or the watch unit
-(all three together, in time order, when none is named), or of a task. On Linux
-the units are read with `journalctl --user`; on macOS with `tail` on
-launchd.<unit>.log in the log directory. A task id shows its log file in the log
-directory, which exists on the machine that ran the task only; it needs no
-network.
+Show the end of the log of the dispatch timer, the listener, the watch unit or
+the intake unit (`intake-scripts`; all four together, in time order, when none
+is named), of one intake script (`intake:<name>`, the file the intake unit
+writes for it: starts, exits, one line per result, rejected lines and the
+script's stderr), or of a task. On Linux the units are read with `journalctl
+--user`; on macOS with `tail` on launchd.<unit>.log in the log directory. A task
+id shows its log file in the log directory, which exists on the machine that ran
+the task only; it needs no network.
 
 --follow keeps printing until Ctrl-C. --lines is how many lines to show from the
 end. --since limits the units to a time as journalctl reads it, such as "1 hour
@@ -1409,8 +1484,8 @@ ago" or "2026-01-31 10:00"; it is not available on macOS or for a task log. Exit
 status is that of journalctl or tail. Allowed inside a board run.
 
 Arguments:
-  target           dispatch, listen, watch or a task id (default: the three
-                   units)
+  target           dispatch, listen, watch, intake-scripts, intake:<script> or a
+                   task id (default: the four units)
 
 Options:
   -f, --follow     keep printing new lines until Ctrl-C
@@ -1422,6 +1497,7 @@ Options:
 Examples:
   board logs
   board logs listen -f
+  board logs intake:github-reviews -n 50
   board logs dispatch --since "1 hour ago"
   board logs <task id> -n 50
 ```
@@ -1485,7 +1561,7 @@ a name, print that file on stdout, so `board example github-reviews.sh >
 ~/bin/github-reviews.sh` saves it. The files are built into the CLI, so they
 match its version.
 
-The scripts and the timer that runs them are described under Scripts in
+The scripts, and `board intake`, which runs them, are described under Scripts in
 docs/usage.md.
 
 Arguments:

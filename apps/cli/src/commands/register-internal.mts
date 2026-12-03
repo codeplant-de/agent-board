@@ -6,6 +6,7 @@ import { dispatchMain } from '../dispatch/dispatch.mts';
 import { SystemError } from '../setup/system.mts';
 import { runHook } from '../worker/hook.mts';
 import { listenMain } from '../dispatch/listen.mts';
+import { intakeUnitMain } from '../intake/unit.mts';
 import { watchUnitMain } from '../watch/unit.mts';
 import { workerMain } from '../worker/worker.mts';
 import type { ProgramShared } from './program-shared.mts';
@@ -16,7 +17,7 @@ export function registerInternalCommands(shared: ProgramShared): void {
     .command('internal', { hidden: true })
     .description('What the dispatcher, the timers and a run call; not for typing')
     .action(() => {
-      throw new UsageError('internal needs dispatch, listen, watch, worker or hook');
+      throw new UsageError('internal needs dispatch, listen, watch, intake-scripts, worker or hook');
     });
   const refuseInternalInRun = (): void => {
     notInRun('board internal is not available inside a board run');
@@ -50,6 +51,13 @@ export function registerInternalCommands(shared: ProgramShared): void {
     .action(() => {
       refuseInternalInRun();
       return watchUnitMain();
+    });
+  internal
+    .command('intake-scripts')
+    .description('Run the intake unit: run the intake scripts of config.json and schedule what they print')
+    .action(() => {
+      refuseInternalInRun();
+      return intakeUnitMain();
     });
   internal
     .command('worker')

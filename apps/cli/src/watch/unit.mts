@@ -207,7 +207,7 @@ export function createWatchUnit(deps: UnitDeps): WatchUnit {
 }
 
 // Waits `ms`, or until `signal` aborts.
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
+export function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted) return resolve();
     const timer = setTimeout(done, ms);

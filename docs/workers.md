@@ -9,7 +9,7 @@ Every worker machine runs its own timers and its own listener against the same b
 - **Claims are atomic.** When two machines claim a task at once, the server lets one win. The other moves on to the next task.
 - **A machine skips what it cannot serve**, so another one can take it. That is a task scheduled on another machine (its directory is there), a resume whose session lives on another machine, or a task that names an agent this machine does not define.
 - **A machine sweeps only its own running tasks.** The worker unit lives where the task was claimed. When that machine is off, you can take the task back from the task page once its agent has been quiet for 20 minutes.
-- **A script with a key may run on both.** The board keeps one task per key of `board schedule --key`, so two machines that run the github-reviews script make each task once. See [Scripts](usage.md#scripts).
+- **A script with a key may run on both.** The board keeps one task per key of `board schedule --key`, so two machines that run the github-reviews intake script make each task once. See [Scripts](usage.md#scripts).
 
 Tasks only move while a machine with the right setup is on.
 
@@ -190,6 +190,40 @@ The tick polls only when the unit's heartbeat (`<state dir>/watches/.heartbeat`)
 - wakes a waiting task that has an event and no live run,
 - drops the watches of a task that is Done, closed, in Backlog or gone.
 
+## Intake scripts
+
+An intake script is a program that prints one JSON line per item to schedule (see [Scripts](usage.md#intake-scripts) for the line format and the closing rules). `board intake add` registers it under `intakeScripts` in `config.json`. The intake unit runs it.
+
+### The intake unit
+
+`agent-board-intake-scripts.service` (a launchd agent on macOS) runs the registered scripts. `board setup` writes it and `board setup --enable` starts it. It is a service of its own: the removed built-in intake had the name `agent-board-intake`, and setup still deletes those files. `board restart intake-scripts` restarts it, and `board self-update` restarts it as it restarts the listener.
+
+- **Config.** It rescans `config.json` every 3 seconds. A script that was added runs at the next scan. A script that was removed or whose registration changed is stopped (a changed one starts again at once). A `config.json` that does not load is logged once and the scripts go on as they are.
+- **Batch.** The first run is 5 seconds after the unit starts. After that a script runs `every` after the start of its previous run, and never sooner. A run that takes longer than `every` is not overlapped: the next one is due when it ends.
+- **Time limit.** A batch run that is still going after its `timeout` gets SIGTERM on its process group, and SIGKILL 10 seconds later. The run counts as timed out and closes nothing.
+- **Stream.** The unit keeps the script running. When it exits, it starts again after 5 seconds. Each quick exit doubles the pause up to 5 minutes, and a run that lasted 10 minutes starts the pause over. A stream has no time limit, and the unit kills it when it stops.
+- **How it starts a script.** The `command` list is the argv: no shell. The script leads its own process group, so a kill reaches what it started. Its working directory is the registration's `dir`, its stdin is `/dev/null`, and its environment is the unit's own plus `BOARD_INTAKE_NAME`.
+- **Its lines.** Stdout lines are handled one at a time, in order, one board call at a time per script. A script that prints faster than the board answers is paused when 200 lines wait, and its exit waits until the lines are read. The `PATH` of the unit is the one setup wrote (`%h/.local/bin:/usr/local/bin:/usr/bin:/bin`): use full paths or put the tools there.
+- **Stop.** Stopping the unit stops every script the same way, and a run that was cut short writes nothing more and closes nothing.
+
+The lines come from a script you wrote, but what it reads may not be yours (PR titles, issue text). Every field is checked before it is used: strings must be strings, the values must pass the checks of `board schedule`, a `dir` must be a directory `board dirs` lists, and what reaches the log has its control characters replaced. A task made from a line is yours, sealed as you, like one from `board schedule --key`: it runs with your full settings unless the line names an `agent`. For text nobody chose to read, name an agent.
+
+### Locks
+
+Each script has a lock file, `<state dir>/intake/<name>.lock`, with the pid of the process that runs it. The unit takes it for the length of a run, a stream's whole life included, and `board intake run` takes it too, so the two never run one script at once. The holder touches the file every few seconds. A lock whose process is dead, or that was not touched for a minute (a pid can be reused after a reboot), is stale and is taken over. A script whose lock is held is not started, and the unit asks again within a minute.
+
+### Files
+
+| File                                    | What it holds                                                                                                                                                                                                         |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<state dir>/intake/.heartbeat`         | Touched on every scan. `board doctor` calls the unit not running when it is older than 30 seconds.                                                                                                                    |
+| `<state dir>/intake/<name>.keys.json`   | The remembered keys: key, task id and when a run last listed it.                                                                                                                                                      |
+| `<state dir>/intake/<name>.status.json` | The last run: start and end, exit code or signal, whether it timed out, the counts of each result, how many times a stream restarted, and when the next run is due (a stream's pause too).                            |
+| `<state dir>/intake/<name>.lock`        | The pid that runs the script.                                                                                                                                                                                         |
+| `<log dir>/intake/<name>.log`           | The log of each run: start, one line per result, rejected lines with the reason, the script's stderr with the prefix `stderr:`, and how the run ended. At 1 MiB it moves to `<name>.log.1`, replacing the one before. |
+
+`board logs intake:<name>` shows the log, and `board logs intake-scripts` the unit's own log (the journal on Linux, `launchd.intake-scripts.log` on macOS). `board intake` lists each script's last run. `board intake rm` deletes the keys and the status.
+
 ## Transcripts
 
 Every run records what it did. The worker starts `claude -p` with `--output-format stream-json --verbose` and condenses each event:
@@ -363,7 +397,7 @@ Tasks from `board schedule`, the New task form, and agent proposals once you sta
 
 ### Tasks that name an agent
 
-Tasks from `board schedule --agent`, the **Agent** field of the New task form, or the github-reviews script run as that agent (see [Agents](#agents)), unattended. That fits PR text nobody chose to read, so they get less:
+Tasks from `board schedule --agent`, the **Agent** field of the New task form, or the github-reviews intake script run as that agent (see [Agents](#agents)), unattended. That fits PR text nobody chose to read, so they get less:
 
 - `--permission-mode dontAsk`, with only the agent's `allowedTools` allowed and its `disallowedTools` denied on top,
 - `--setting-sources user`, which keeps a checkout's own `.claude/settings*.json`, with its allow rules and tokens, out of the run.
@@ -686,7 +720,7 @@ A rule must not start with `*` before a script path. A leading `*` matches any c
 6. **Next.** The tick works out when this machine next has something to do that no event announces (see [The next tick](#the-next-tick)).
 7. **PR state.** Last, at most every 10 minutes and only where `gh` is installed, the tick refreshes the [PR state](#pr-state) of the open tasks. It never fails the tick. A problem is one `WARN PR states not refreshed` line.
 
-The dispatcher makes no tasks from GitHub. The github-reviews script does (see [Scripts](usage.md#scripts)).
+The dispatcher makes no tasks from GitHub. The github-reviews intake script does (see [Scripts](usage.md#scripts)).
 
 ### The next tick
 

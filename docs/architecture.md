@@ -31,7 +31,7 @@ PR review was the first use. A task is any prompt you would type into Claude Cod
 
 - **Backend.** Workers call `POST /api/machine/<command>` and read `GET /api/machine/events` (SSE). It signs users in itself with passkeys, OIDC or SAML and keeps their sessions in Postgres. Migrations run on start.
 - **Frontend.** It derives the keys from the passphrase with Argon2id and polls every 5 s. Caddy serves it, proxies the backend and strips every response header the backend sets, except `Set-Cookie` on `/trpc`. The app has a login page that shows a button for each method the backend offers.
-- **CLI.** It runs from source on Node 24 or as a Bun-compiled binary. Its `internal` subcommands `dispatch`, `listen`, `watch` and `worker` run from systemd user units, or launchd agents on macOS. `internal hook` is the PreToolUse hook Claude Code calls during a run.
+- **CLI.** It runs from source on Node 24 or as a Bun-compiled binary. Its `internal` subcommands `dispatch`, `listen`, `watch`, `intake-scripts` and `worker` run from systemd user units, or launchd agents on macOS. `internal hook` is the PreToolUse hook Claude Code calls during a run.
 - **Shared.** It holds the contract (`contract.mts`), the sealing rules (`sealing.mts`), crypto, key slots, the fixed server event texts, and the question and transcript shapes.
 
 ## A task's life
@@ -208,4 +208,4 @@ Break one of these only with a decision recorded here.
 - On macOS a run is not a cgroup. When it ends, what stayed in the agent's process group is killed, but a process that started its own session (a daemon, `setsid`) survives it. A stop from the dispatcher's sweep has the same gap.
 - A Mac worker runs only while its user is logged in and awake. The worker holds `caffeinate -i` during a run.
 - A raised `MIN_CLIENT` is a coordinated rollout.
-- Turning GitHub review requests into tasks is a script (`github-reviews`) that each machine runs on its own timer, not part of the dispatcher.
+- Turning GitHub review requests into tasks is an intake script (`github-reviews`) that each machine registers with `board intake`, and the intake unit runs. It is not part of the dispatcher.

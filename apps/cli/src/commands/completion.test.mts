@@ -32,6 +32,7 @@ const VISIBLE = [
   'schedule',
   'schedules',
   'dirs',
+  'intake',
   'config',
   'agents',
   'delay',
@@ -74,9 +75,9 @@ test('restart completes the unit names, and logs the units and then the task ids
   const positionals = (name: string) => model.commands.find((command) => command.name === name)?.positionals;
   assert.deepEqual(positionals('restart'), ['unit']);
   assert.deepEqual(positionals('logs'), ['log-target']);
-  assert.ok(script('bash').includes('compgen -W "dispatch listen watch $(__board_ids tasks)"'));
-  assert.ok(script('zsh').includes('compadd -- dispatch listen watch; __board_ids tasks'));
-  assert.ok(script('fish').includes("'__board_at 1 restart logs' -a 'dispatch listen watch'"));
+  assert.ok(script('bash').includes('compgen -W "dispatch listen watch intake-scripts $(__board_ids tasks)"'));
+  assert.ok(script('zsh').includes('compadd -- dispatch listen watch intake-scripts; __board_ids tasks'));
+  assert.ok(script('fish').includes("'__board_at 1 restart logs' -a 'dispatch listen watch intake-scripts'"));
   assert.ok(script('fish').includes("'__board_at 1 logs' -a '(__board_ids tasks)'"));
 });
 
