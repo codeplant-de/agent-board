@@ -10,6 +10,8 @@ import {
   sealFields,
   sealInput,
   sealLinkRules,
+  sealMachineSettings,
+  type MachineSettings,
   sealNote,
   sealTitle,
   sealWorkdir,
@@ -508,4 +510,22 @@ export async function sealLinks(keys: Keys, rules: LinkRule[], expectedVersion: 
   const version = expectedVersion + 1;
   const document = await checked(() => sealLinkRules(sealerFor(keys), { version, rules }));
   return { document, version, expectedVersion };
+}
+
+export type MachineSettingsInput = RouterInputs['machines']['settings']['set'];
+
+/**
+ * The next version of a machine's settings, sealed under its own version, for a save over `expectedVersion`. A first save
+ * (0: none saved yet) may carry `firstVersion`, which must be above what the machine applied, or it ignores the document.
+ */
+export async function sealMachineSettingsInput(
+  keys: Keys,
+  machine: string,
+  settings: MachineSettings,
+  expectedVersion: number,
+  firstVersion?: number,
+): Promise<MachineSettingsInput> {
+  const version = expectedVersion === 0 ? (firstVersion ?? 1) : expectedVersion + 1;
+  const document = await checked(() => sealMachineSettings(sealerFor(keys), machine, { ...settings, version }));
+  return { machine, document, version, expectedVersion };
 }

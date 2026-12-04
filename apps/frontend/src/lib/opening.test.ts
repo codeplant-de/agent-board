@@ -16,7 +16,8 @@ import {
 } from '@agent-board/shared';
 import type { PrState, TaskWatch } from '@agent-board/shared';
 import { describe, expect, it } from 'vitest';
-import { openBoardTask, openCatalogs, openEvent, openMachines } from './opening';
+import { openBoardMachineSettings, openBoardTask, openCatalogs, openEvent, openMachines } from './opening';
+import { machineSettingsBinding } from '@agent-board/shared';
 import { sealerFor } from './contexts';
 import type { RouterOutputs } from './wire';
 
@@ -338,6 +339,13 @@ describe('the catalogues of machines, as the browser opens them', () => {
     expect(opened).toEqual({ name: 'laptop', catalog });
   });
 
+  it('keeps the time the catalogue was sent, when it is a time', async () => {
+    const sealed = await sealFor('laptop', JSON.stringify(catalog));
+    const sent = { ...wire('laptop', sealed), catalogUpdatedAt: '2026-02-01T10:00:00.000Z' };
+    expect(await openOne(sent)).toEqual({ name: 'laptop', catalog, updatedAt: '2026-02-01T10:00:00.000Z' });
+    expect(await openOne({ ...sent, catalogUpdatedAt: 'yesterday' })).toEqual({ name: 'laptop', catalog });
+  });
+
   it('has no catalogue when it was sealed for another machine, is not an envelope or is not of its shape', async () => {
     const elsewhere = await sealFor('desktop', JSON.stringify(catalog));
     expect(await openOne(wire('laptop', elsewhere))).toEqual({ name: 'laptop', catalog: null });
@@ -409,5 +417,33 @@ describe('the title of a task, as the browser opens it', () => {
     expect([named.title, named.titleBy]).toEqual(['A task', 'user']);
     const older = await openBoardTask(keys, wire);
     expect([older.title, older.titleSet, older.titleBy]).toEqual(['A task', true, 'user']);
+  });
+});
+
+describe('the settings of a machine, as the browser opens them', () => {
+  const settings = { version: 2, lanes: { general: { slots: 3, default: true } }, labels: {} };
+  const sealSettings = (machine: string, version: number, text: string) =>
+    sealerFor(keys)(machineSettingsBinding(machine, version), text);
+
+  it('has none before a first save', async () => {
+    expect(await openBoardMachineSettings(keys, 'laptop', null)).toBeNull();
+  });
+
+  it('opens a document under its machine and version', async () => {
+    const document = await sealSettings('laptop', 2, JSON.stringify(settings));
+    const opened = await openBoardMachineSettings(keys, 'laptop', {
+      version: 2,
+      document,
+      updatedAt: '2026-02-01',
+    } as never);
+    expect(opened).toMatchObject({ version: 2, updatedAt: '2026-02-01', opened: { document: { version: 2 } } });
+  });
+
+  it('says why a document is unreadable, and for a version that is not one', async () => {
+    const document = await sealSettings('desktop', 2, JSON.stringify(settings));
+    const elsewhere = await openBoardMachineSettings(keys, 'laptop', { version: 2, document, updatedAt: '' } as never);
+    expect(elsewhere?.opened).toEqual({ problem: 'it does not open under machine laptop, version 2' });
+    const broken = await openBoardMachineSettings(keys, 'laptop', { version: 0, document, updatedAt: '' } as never);
+    expect(broken).toMatchObject({ version: 0, opened: { problem: expect.stringContaining('version') } });
   });
 });

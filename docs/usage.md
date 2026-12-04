@@ -488,7 +488,7 @@ A tuning key is saved to the board as the next version of the machine's settings
 
 After a change to the settings on the board it says so, warns about a directory whose lane the settings no longer have, and says what reaches runs already going.
 
-A run already going keeps the settings it started with, except `maxRunHours`, `inactivityMinutes` and `pauseAfterMinutes`. The dispatcher applies those three to runs already going on each tick. A run past a lowered `maxRunHours`, or quiet for longer than a lowered `inactivityMinutes`, is stopped then, after a few minutes of grace. Lanes and slots count from the next claim, and a removed lane does not stop the runs going in it. An editor for these settings in the browser (Settings › Machines) is planned; until it ships they are changed with the commands above.
+A run already going keeps the settings it started with, except `maxRunHours`, `inactivityMinutes` and `pauseAfterMinutes`. The dispatcher applies those three to runs already going on each tick. A run past a lowered `maxRunHours`, or quiet for longer than a lowered `inactivityMinutes`, is stopped then, after a few minutes of grace. Lanes and slots count from the next claim, and a removed lane does not stop the runs going in it. The browser changes the same settings: see [Machine settings in the browser](#machine-settings-in-the-browser).
 
 ## Scripts
 
@@ -938,7 +938,23 @@ A task made with a key (`board schedule --key`) is left open. A closed task is "
 
 ## Settings
 
-**Settings** has six pages, listed beside the content (above it on a phone). **Machines** lists the worker machines with their CLI versions and usage, and issues and revokes their tokens. **Agents** shows the agent definitions on the board and which machines run them ([Agents on the board](workers.md#agents-on-the-board)). **Links** has the link rules ([Link rules](#link-rules)). **Notifications** has the desktop notifications switch. **Encryption** changes the passphrase. **Account** has the passkeys, sign out, and your data (export, import, delete). The web and server revisions show at the bottom of each page. `/settings` opens Machines.
+**Settings** has six pages, listed beside the content (above it on a phone). **Machines** lists the worker machines with their CLI versions and usage, issues and revokes their tokens, and opens the settings of each machine ([Machine settings in the browser](#machine-settings-in-the-browser)). **Agents** shows the agent definitions on the board and which machines run them ([Agents on the board](workers.md#agents-on-the-board)). **Links** has the link rules ([Link rules](#link-rules)). **Notifications** has the desktop notifications switch. **Encryption** changes the passphrase. **Account** has the passkeys, sign out, and your data (export, import, delete). The web and server revisions show at the bottom of each page. `/settings` opens Machines.
+
+### Machine settings in the browser
+
+**Settings › Machines**, then **Settings** on a machine's row, opens `/settings/machines/<machine>`: the tuning settings the board holds for that machine ([Machine settings on the board](setup.md#machine-settings-on-the-board)) as a form. Each field shows its description, default and limits from the same list the CLI uses.
+
+- **Lanes.** A table of lane name, slots and the default lane (exactly one; a lane name has the shape of a machine name, slots are 1 or more, at most 20 lanes). Deleting a lane that a directory of the machine names asks first: that directory's `lane` setting is ignored with a warning until you change it with `board dirs set lane`.
+- **Limits.** `pauseAfterMinutes`, `inactivityMinutes` and `maxRunHours`, and the usage limits (a percent from 1 to 100 for the 5-hour and the 7-day window, and the lowest priority that still starts). Switching the usage limits off removes them.
+- **Directory labels.** One field per directory the machine lists, an empty field being no label. A label for a path the machine no longer lists shows as not listed and can be removed.
+
+The browser runs the checks of the CLI before it seals, and **Save** stays off while a field is wrong or nothing changed. It seals the next version with your data key and saves it only if the board still holds the version the page started from. If another device or the CLI saved first, the page reloads the board's settings, keeps what you changed, shows what changed there and saves nothing until you press **Save** again. A machine with no settings on the board shows the defaults; the machine imports the tuning keys of its `config.json` when it first starts on CLI 0.38.0 or newer, and a save here before that creates version 1 (above the version the machine applies, when it reports one, so the machine takes it). Saving settings that drop a lane a directory of the machine names asks first, and the settings of a revoked machine are shown read-only.
+
+A status line says what the machine reported: **Applied v3**, **Saved v4, waiting for the machine**, or **The machine could not apply v4** with its reason. It comes from the machine's catalogue, so it is as old as the catalogue and shows how long ago the machine reported. A machine on a CLI before 0.38.0 gets a notice to update; its settings can still be edited and apply after it updates.
+
+Two cases are not edited silently. A document that does not open with your key or fails the checks shows as unreadable with the reason, and only **Replace with these settings** (after a confirmation: it replaces the board's copy) writes over it. A document with keys this browser does not know, saved by a newer CLI, is shown read-only, since saving would drop them: update the board, or use the CLI.
+
+Under **On this machine** the page shows what stays in the machine's own files, as it last reported it: `autoUpdate`, the directories with their default and lane, and the agents with the ones it cannot use. They cannot be changed here; each comes with the command that does (`board config set autoUpdate`, `board dirs set`, `board agents`).
 
 ## Signing in and out
 
