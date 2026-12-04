@@ -16,6 +16,9 @@ import {
   openSharedAgents,
   openLinkRules,
   isLinkRulesVersion,
+  isMachineSettingsVersion,
+  openMachineSettings,
+  type OpenedMachineSettings,
   isSharedAgentsVersion,
   openPrs,
   openPreview,
@@ -157,9 +160,9 @@ export type Machine = Omit<RouterOutputs['machines']['list'][number], 'dirs' | '
   // The machine has a status that does not open under its name or is not of its shape.
   usageUnreadable: boolean;
 };
-// The skills and models a machine listed, as advice for what the forms offer; null when it has none to offer: one that does not
+// The skills and models a machine listed (`updatedAt`: when it sent them), as advice for what the forms offer; null when it has none to offer: one that does not
 // open under its name, is not of its shape, or belongs to a name that does not pass the shape check.
-export type OpenedCatalog = { name: string; catalog: MachineCatalog | null };
+export type OpenedCatalog = { name: string; catalog: MachineCatalog | null; updatedAt?: string };
 
 // One envelope always opens to the same text, so the 5 s polls of every task's prompt decrypt only what is new. Transcript
 // values are large and opened once on demand, so they are not kept.
@@ -385,8 +388,11 @@ export async function openMachines(keys: Keys, wire: RouterOutputs['machines']['
 
 export async function openCatalogs(keys: Keys, wire: RouterOutputs['machines']['catalogs']): Promise<OpenedCatalog[]> {
   return Promise.all(
-    wire.map(async ({ name, catalog: sealed }) => ({
+    wire.map(async ({ name, catalog: sealed, catalogUpdatedAt }) => ({
       name,
+      ...(typeof catalogUpdatedAt === 'string' && !Number.isNaN(Date.parse(catalogUpdatedAt))
+        ? { updatedAt: catalogUpdatedAt }
+        : {}),
       catalog:
         shownName(name) === INVALID_VALUE || sealed === null
           ? null
@@ -435,6 +441,30 @@ export async function openBoardLinks(keys: Keys, wire: RouterOutputs['links']['g
     version: isLinkRulesVersion(version) ? version : 0,
     updatedAt: typeof updatedAt === 'string' ? updatedAt : '',
     rules: opened?.rules ?? null,
+  };
+}
+
+/** What the board holds of a machine's tuning settings: `opened` is the document, or why it is unreadable. */
+export interface BoardMachineSettings {
+  version: number;
+  updatedAt: string;
+  opened: OpenedMachineSettings;
+}
+
+/** Null when no settings were ever saved for the machine; a version of the wrong shape leaves the document unopened. */
+export async function openBoardMachineSettings(
+  keys: Keys,
+  machine: string,
+  wire: RouterOutputs['machines']['settings']['get'],
+): Promise<BoardMachineSettings | null> {
+  if (wire === null) return null;
+  const { version, document, updatedAt } = wire;
+  return {
+    version: isMachineSettingsVersion(version) ? version : 0,
+    updatedAt: typeof updatedAt === 'string' ? updatedAt : '',
+    opened: isMachineSettingsVersion(version)
+      ? await openMachineSettings(openerFor(keys), machine, version, document)
+      : { problem: 'the board sent a version that is not a positive integer' },
   };
 }
 

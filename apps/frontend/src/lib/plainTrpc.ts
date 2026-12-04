@@ -4,6 +4,7 @@ import {
   type Answer,
   type Keys,
   type LinkRule,
+  type MachineSettings,
   type Question,
   type Polish,
   type TranscriptEventView,
@@ -13,6 +14,7 @@ import type { TRPCClient } from '@trpc/client';
 import {
   openBoardAgents,
   openBoardLinks,
+  openBoardMachineSettings,
   openBoardTask,
   openEvents,
   openListedTasks,
@@ -31,6 +33,7 @@ import {
   sealConfigure,
   sealFork,
   sealLinks,
+  sealMachineSettingsInput,
   sealEdit,
   sealNewTask,
   sealRename,
@@ -117,6 +120,15 @@ export interface SetLinksVariables {
   expectedVersion: number;
 }
 
+export interface SetMachineSettingsVariables {
+  machine: string;
+  settings: MachineSettings;
+  /** The version the page loaded (0: none saved yet); the save is refused when the board holds another by now. */
+  expectedVersion: number;
+  /** For a first save (expectedVersion 0): the version to seal, above the one the machine applied. */
+  firstVersion?: number;
+}
+
 export type UpdateScheduleVariables = ScheduleUpdate;
 
 export type ConfigureVariables = Configuration & {
@@ -181,6 +193,30 @@ export function createPlainTRPC(raw: RawTRPC, client: RawClient, keys: Keys | nu
       },
     },
     machines: {
+      settings: {
+        get: {
+          queryOptions: (input: { machine: string }) =>
+            queryOptions({
+              queryKey: plainKey(raw.machines.settings.get.queryKey(input)),
+              queryFn: async ({ signal }) =>
+                openBoardMachineSettings(
+                  need(),
+                  input.machine,
+                  await client.machines.settings.get.query(input, { signal }),
+                ),
+            }),
+        },
+        set: {
+          mutationOptions: () =>
+            mutationOptions({
+              mutationKey: raw.machines.settings.set.mutationKey(),
+              mutationFn: async ({ machine, settings, expectedVersion, firstVersion }: SetMachineSettingsVariables) =>
+                client.machines.settings.set.mutate(
+                  await sealMachineSettingsInput(need(), machine, settings, expectedVersion, firstVersion),
+                ),
+            }),
+        },
+      },
       issue: raw.machines.issue,
       revoke: raw.machines.revoke,
       advertisedCli: raw.machines.advertisedCli,
