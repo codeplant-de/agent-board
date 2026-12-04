@@ -815,6 +815,28 @@ test('a machine directory list is one JSON document, sealed under the machine an
   assert.deepEqual(await openMachineDirs(opens, 'laptop', await sealMachineDirs(seals, 'laptop', [])), []);
 });
 
+test('a machine directory list carries the default and the lane, and a reader keeps only safe ones', async () => {
+  const dirs = [
+    { path: '/a', label: 'A', default: true as const, lane: 'reviews' },
+    { path: '/b', lane: 'general' },
+    { path: '/c' },
+  ];
+  const wire = await sealMachineDirs(seals, 'laptop', dirs);
+  assert.equal(
+    await open(keys, 'machine.dirs', 'machine:laptop', wire),
+    '{"dirs":[{"path":"/a","label":"A","default":true,"lane":"reviews"},{"path":"/b","lane":"general"},{"path":"/c"}]}',
+  );
+  assert.deepEqual(await openMachineDirs(opens, 'laptop', wire), dirs);
+  await assert.rejects(sealMachineDirs(seals, 'laptop', [{ path: '/a', lane: 'bad lane' }]), ContractError);
+  const odd = await seal(
+    keys,
+    'machine.dirs',
+    'machine:laptop',
+    '{"dirs":[{"path":"/a","default":false,"lane":"bad lane","repo":"o/n"},{"path":"/b","default":true,"lane":7}]}',
+  );
+  assert.deepEqual(await openMachineDirs(opens, 'laptop', odd), [{ path: '/a' }, { path: '/b', default: true }]);
+});
+
 test('a list sealed for one machine does not open as another’s, and nothing else opens as a list', async () => {
   const wire = await sealMachineDirs(seals, 'laptop', DIRS);
   assert.equal(await openMachineDirs(opens, 'desktop', wire), undefined);

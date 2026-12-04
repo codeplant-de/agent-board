@@ -411,27 +411,27 @@ The page marks a directory that its machine's list does not cover as "not listed
 
 ### `board dirs`
 
-`board dirs` keeps this machine's list of directories workers may run in. It is the `dirs` key of `config.json` (see [Config](setup.md#config)).
+`board dirs` keeps this machine's list of directories workers may run in. It is the `dirs` key of `config.json` (see [Config](setup.md#config)), except for the labels, which live in the settings the board holds for the machine.
 
 | Command                               | Effect                                                                                                                                                       |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `board dirs`                          | Lists the directories with their settings, marks a missing one, and says whether the list is enforced.                                                       |
 | `board dirs add [path]`               | Lists the real path of the current directory or of `path`, and sets its `repo` from a GitHub checkout's remote, also when re-added (`--no-repo` skips that). |
-| `board dirs add --from-config`        | Lists the directories that `defaultCwd`, the lanes and `repos` already route to.                                                                             |
+| `board dirs add --from-config`        | Lists the directories that `defaultCwd`, the lanes' directories and `repos` already route to.                                                                |
 | `board dirs rm [path]`                | Unlists one, and says which of repo, default and lane go with the entry.                                                                                     |
 | `board dirs set <key> <value> [path]` | Changes one setting of a listed directory.                                                                                                                   |
 | `board dirs unset <key> [path]`       | Removes one setting.                                                                                                                                         |
 
 Without `path` the current directory is meant. The settings:
 
-| Key       | Value        | Meaning                                          |
-| --------- | ------------ | ------------------------------------------------ |
-| `label`   | a short name | The New task form shows it with the path.        |
-| `repo`    | `owner/name` | The directory is that repository's checkout.     |
-| `default` | `true`       | Tasks without a directory run there.             |
-| `lane`    | a lane name  | That lane's tasks without a directory run there. |
+| Key       | Value        | Meaning                                                                                                       |
+| --------- | ------------ | ------------------------------------------------------------------------------------------------------------- |
+| `label`   | a short name | The New task form shows it with the path. It is saved to the board, keyed by the path.                        |
+| `repo`    | `owner/name` | The directory is that repository's checkout.                                                                  |
+| `default` | `true`       | Tasks without a directory run there.                                                                          |
+| `lane`    | a lane name  | That lane's tasks without a directory run there. The lane must be one of the machine's settings on the board. |
 
-One directory holds `default`, and one per lane and per repo. `set` refuses a second and names the first, so `unset` it there first.
+One directory holds `default`, and one per lane and per repo. `set` refuses a second and names the first, so `unset` it there first. `set label` and `unset label` save the next version of the machine's settings on the board (compare-and-set, as `board config set` does) and leave `config.json` alone; a board that holds no settings for the machine gets `config.json` imported first. Unlisting a directory leaves its label on the board, and a label comes back with the directory.
 
 `rm` refuses while an open task or schedule of this machine runs only in that directory, or when the board cannot be asked. `--force` overrides that.
 
@@ -439,53 +439,56 @@ One directory holds `default`, and one per lane and per repo. `set` refuses a se
 
 **The list is enforced as soon as the key exists**, even as `{}`. The first `add` creates the key. From then on a worker on this machine runs a task only in a listed directory or below one, and a task elsewhere ends in Needs me with the reason. `board doctor` fails for a default, lane or repo directory the list does not cover. [Where a task runs](workers.md#where-a-task-runs) has the details.
 
-**The board keeps a sealed copy** of the list for the New task form: the directories that exist, each with its label if it has one. `repo`, `default` and `lane` stay on the machine. `add`, `rm`, `set` and `unset` send the copy, and every dispatch tick sends it again when it changed. If the board cannot be reached, the command warns and still succeeds. Workers never read that copy.
+**The board keeps a sealed copy** of the list for the New task form: the directories that exist, each with its label if it has one, whether it is the default and its lane. `repo` and `ciIgnore` stay on the machine and are never sent. `add`, `rm`, `set` and `unset` send the copy, and every dispatch tick sends it again when it changed. If the board cannot be reached, the command warns and still succeeds. Workers never read that copy.
 
 ### `board config`
 
-`board config` views and edits this machine's whole `config.json` without a text editor. [Config](setup.md#config) lists the keys.
+`board config` views and edits this machine's settings without a text editor. They are in two places: the keys of `config.json`, and the tuning settings the board holds for the machine (`lanes`, `pauseAfterMinutes`, `inactivityMinutes`, `maxRunHours`, `usageLimits`). `set`, `unset` and `get` pick the place by the key. [Config](setup.md#config) lists the keys.
 
-| Command                             | Effect                                                           |
-| ----------------------------------- | ---------------------------------------------------------------- |
-| `board config`, `board config show` | Prints the path and the settings as the CLI reads them.          |
-| `board config show --json`          | Prints the file.                                                 |
-| `board config path`                 | Prints the path.                                                 |
-| `board config get <key>`            | Prints the value at a dotted key, such as `lanes.reviews.slots`. |
-| `board config set <key> <value>`    | Sets one key.                                                    |
-| `board config unset <key>`          | Brings a default back.                                           |
-| `board config edit`                 | Opens a copy in your editor.                                     |
-| `board config describe [key]`       | Explains a key, or lists every key.                              |
-| `board config schema`               | Prints the JSON Schema of `config.json`.                         |
-| `board config schema --write`       | Saves the schema beside `config.json` for your editor.           |
+| Command                             | Effect                                                                           |
+| ----------------------------------- | -------------------------------------------------------------------------------- |
+| `board config`, `board config show` | Prints the path and every setting as the CLI reads it, with where it comes from. |
+| `board config show --json`          | Prints the settings as one JSON document.                                        |
+| `board config path`                 | Prints the path.                                                                 |
+| `board config get <key>`            | Prints the value at a dotted key, such as `lanes.reviews.slots`.                 |
+| `board config set <key> <value>`    | Sets one key, in the file or on the board.                                       |
+| `board config unset <key>`          | Brings a default back.                                                           |
+| `board config edit`                 | Opens a copy of `config.json` in your editor.                                    |
+| `board config edit --board`         | Opens the board's settings of this machine in your editor.                       |
+| `board config describe [key]`       | Explains a key and says where it lives, or lists every key.                      |
+| `board config schema`               | Prints the JSON Schema of `config.json`.                                         |
+| `board config schema --write`       | Saves the schema beside `config.json` for your editor.                           |
 
-**Viewing.** `show` marks a default with `(default)`. It also prints the lanes, repos and agents (a broken agent with its error), the size of the `dirs` list and the warnings of the file. `get` prints a string bare and anything else as JSON. For a setting the file leaves out it prints the default. A key can contain a slash, as in `repos.acme/app.js`.
+**Viewing.** `show` marks where each value comes from: `(local)` for the file, `(board v3)` for the settings the board holds at the version this machine applied, and `(default)`. It also prints the lanes with their directories, repos and agents (a broken agent with its error), the size of the `dirs` list and the warnings of the file: a tuning key or a label left in `config.json` (ignored), a directory whose lane the board lacks. `get` prints a string bare and anything else as JSON. A tuning key is read from the settings this machine applied last. For a setting the file leaves out it prints the default. A key can contain a slash, as in `repos.acme/app.js`.
 
-**Looking up a key.** `describe <key>` prints what the key means, its type, its default, its limits and the docs section that explains it. Name a lane, agent or directory by its own name, or as `<name>` or `<path>` in quotes so the shell leaves the brackets alone: `describe lanes.reviews.slots`, `describe usageLimits.priority`, `describe 'dirs.<path>.ciIgnore'` and `describe agents.reviewer.tools` all work. Without a key it lists every key with its description, and `--json` prints the same as data. A key it does not know is an error that names the nearest one. The descriptions are the ones [Config](setup.md#config) shows.
+**Looking up a key.** `describe <key>` prints what the key means, where it lives, its type, its default, its limits and the docs section that explains it. Name a lane, agent or directory by its own name, or as `<name>` or `<path>` in quotes so the shell leaves the brackets alone: `describe lanes.reviews.slots`, `describe usageLimits.priority`, `describe 'dirs.<path>.ciIgnore'` and `describe agents.reviewer.tools` all work. Without a key it lists every key with where it lives and its description, and `--json` prints the same as data, with a `scope` of `board` or `local`. A key it does not know is an error that names the nearest one. The descriptions are the ones [Config](setup.md#config) shows.
 
-**Editor completion.** `schema` prints a JSON Schema (draft 2020-12) of `config.json`, generated from the same descriptions. `schema --write` saves it as `config.schema.json` beside `config.json` and adds `"$schema": "./config.schema.json"` to `config.json` when it has none, after the same check as `set`. An editor that reads JSON Schema then completes the keys and shows their descriptions. `board init` does both for a new config. After a CLI update `board doctor` warns when the file is older than the CLI's schema, and `schema --write` refreshes it. The schema flags an unknown key only where the CLI refuses one (inside an agent, a `dirs` entry or an intake script). `schema --write` is refused inside a board run.
+**Editor completion.** `schema` prints a JSON Schema (draft 2020-12) of `config.json`, generated from the same descriptions; the tuning keys are not in it. `schema --write` saves it as `config.schema.json` beside `config.json` and adds `"$schema": "./config.schema.json"` to `config.json` when it has none, after the same check as `set`. An editor that reads JSON Schema then completes the keys and shows their descriptions. `board init` does both for a new config. After a CLI update `board doctor` warns when the file is older than the CLI's schema, and `schema --write` refreshes it. The schema flags an unknown key only where the CLI refuses one (inside an agent, a `dirs` entry or an intake script). `schema --write` is refused inside a board run.
 
-**Changing.** `set` takes the value as JSON when it is JSON and as a string otherwise. `set` and `unset` check the whole resulting file before writing. They write nothing and refuse when:
+**Changing.** `set` takes the value as JSON when it is JSON and as a string otherwise. A key of `config.json` is checked as a whole resulting file before writing. `set` and `unset` write nothing and refuse when:
 
 - the config would not load,
 - an agent would not load,
 - the key is one the CLI does not read (the error names the nearest one),
 - the key is below `dirs` (use `board dirs`),
-- the change newly leaves a directory the config routes work to (`defaultCwd`, a lane's `cwd`, a `repos` checkout) missing or outside the `dirs` list. Work sent there would stop in Needs me.
+- the change newly leaves a directory the config routes work to (`defaultCwd`, a `repos` checkout) missing or outside the `dirs` list. Work sent there would stop in Needs me.
 
-`--dry-run` only shows the change. Setting one lane in a file without a `lanes` key writes the default lane out too.
+A tuning key is saved to the board as the next version of the machine's settings, after the checks of the whole document (a lane name, a slot count of 1 or more, one default lane, percents from 1 to 100, no `low` priority for `usageLimits`, and a lane has no `cwd`). The save is compare-and-set on the version it read: if another save came first, nothing is written and the command says to run it again. A board that holds no settings for the machine gets `config.json` imported first. Once the board took the version, this machine applies it too, so `show` reads it at once. `--dry-run` only shows the change.
 
-**Editing.** `edit` opens a copy in `$VISUAL`, else `$EDITOR`. There is no default editor. The CLI runs the editor through the shell, as git does, so the variable may carry arguments and quotes (`code -w`, `emacsclient -a ""`). `edit` replaces the file only with JSON the CLI can load. When it cannot, the file stays and the message names the copy that holds your edits. For a directory problem that `set` would refuse, `edit` warns instead.
+**Editing.** `edit` opens a copy in `$VISUAL`, else `$EDITOR`. There is no default editor. The CLI runs the editor through the shell, as git does, so the variable may carry arguments and quotes (`code -w`, `emacsclient -a ""`). `edit` replaces the file only with JSON the CLI can load. When it cannot, the file stays and the message names the copy that holds your edits. For a directory problem that `set` would refuse, `edit` warns instead. `edit --board` does the same with the settings on the board, as JSON without the labels and the version, and saves the result as the next version after the same checks. A save that came first while the editor was open refuses the edit and keeps your copy.
 
-`set`, `unset` and `edit` are refused inside a board run.
+`set`, `unset` and `edit` are refused inside a board run: the settings hold the rules runs work under.
 
-**After a change** the CLI:
+**After a change** to `config.json` the CLI:
 
 - sends a changed `dirs` list to the board,
 - warns when a changed `dirs` list drops a directory. Work still pinned to it stops in Needs me, and `board dirs rm` checks for that.
 - warns when `machine` changed. The board names a machine by its token, so the new name needs a token issued for it, and tasks whose session lives under the old name do not resume here.
 - says that the change applies from the next dispatch tick.
 
-A run already going keeps the settings it started with, except `maxRunHours`, `inactivityMinutes` and `pauseAfterMinutes`. The dispatcher reads those three on each tick and applies them to runs already going. A run past a lowered `maxRunHours`, or quiet for longer than a lowered `inactivityMinutes`, is stopped then, after a few minutes of grace.
+After a change to the settings on the board it says so, warns about a directory whose lane the settings no longer have, and says what reaches runs already going.
+
+A run already going keeps the settings it started with, except `maxRunHours`, `inactivityMinutes` and `pauseAfterMinutes`. The dispatcher applies those three to runs already going on each tick. A run past a lowered `maxRunHours`, or quiet for longer than a lowered `inactivityMinutes`, is stopped then, after a few minutes of grace. Lanes and slots count from the next claim, and a removed lane does not stop the runs going in it. An editor for these settings in the browser (Settings › Machines) is planned; until it ships they are changed with the commands above.
 
 ## Scripts
 
@@ -1342,7 +1345,7 @@ A run that is restricted to an [agent](workers.md#agents) may use `--ci`, `--pr-
 
 ## Usage limits
 
-A machine with `usageLimits` in its `config.json` leaves Todo tasks below a priority unclaimed while its Claude usage is at or over a threshold (see [Usage limits](workers.md#usage-limits)). The board shows it in two places.
+A machine with `usageLimits` in its settings on the board leaves Todo tasks below a priority unclaimed while its Claude usage is at or over a threshold (see [Usage limits](workers.md#usage-limits)). The board shows it in two places.
 
 ### The badge on a card
 

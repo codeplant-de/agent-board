@@ -15,7 +15,7 @@ Tasks only move while a machine with the right setup is on.
 
 ## Lanes
 
-A machine splits its parallel runs into lanes, in its `config.json`. A task names the lane it wants; the prompt does not decide it.
+A machine splits its parallel runs into lanes. The lanes are settings the board holds for the machine (see [Machine settings on the board](setup.md#machine-settings-on-the-board)), not keys of its `config.json`: `board config set lanes.reviews '{"slots":2}'` adds one, `board config set lanes.reviews.slots 3` changes it, and `board config edit --board` edits them all as JSON. A task names the lane it wants; the prompt does not decide it.
 
 ```json
 "lanes": {
@@ -24,13 +24,15 @@ A machine splits its parallel runs into lanes, in its `config.json`. A task name
 }
 ```
 
-Exactly one lane is the `default`. Without `lanes`, a machine runs one lane, `general`, with three slots, and it is the default. A config that marks no lane takes the first lane as the default, and one that marks two is refused.
+Exactly one lane is the `default`. A machine with no settings of its own on the board runs one lane, `general`, with three slots, and it is the default. Settings that mark no lane take the first lane as the default, and ones that mark two are refused, as are more than 20 lanes.
+
+The dispatcher applies a newer version of the settings at the start of its next tick: lanes and slots count from the next claim, and a lane that is gone does not stop the runs going in it. A lane that disappears also leaves the `lane` setting of a directory pointing at nothing: that directory routes no tasks, and `board doctor` and the dispatch log warn about it.
 
 - **The task names its lane.** You set it in the New task form, the lane picker on the task page or the schedule editor, or with `board schedule --lane <name>`, `board add --lane <name>` and `board task <task> set lane <name>`. A recurring schedule gives its lane to every occurrence. A task made by an agent's `board add` does not inherit the lane of the task that made it: it asks for none unless `--lane` says so. The lane is routing like the priority, so the board keeps it in clear. Its name has the shape of a machine name (`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`), and the worker checks it again before it uses it.
 - **Own work first.** A task belongs to the lane it names, when this machine has a lane of that name. A task that names none, or one this machine lacks, belongs to the default lane. The dispatcher says so when it starts one that fell back (`lane reviews → general (no such lane here)` in the log and the start note), so a lane that exists only on one machine still works on the others. A lane with a free slot takes the first Todo task of its own. Resumes come first (answered, replied to or paused), then the rest by priority.
 - **A running task keeps its lane.** The lane can be changed while the task is not running. The board refuses a change while it runs, and the run goes on in the lane it started in. A new start (a resume, a re-run) takes the lane the task names then.
 - **Borrowing.** A lane with nothing of its own borrows the first task any other lane would run, so idle slots do not wait. The run is marked borrowed.
-- **Taking the slot back.** A full lane may have its own work waiting while it runs borrowed work. Once a borrowed run has gone on for `pauseAfterMinutes` (default 5), the dispatcher asks the newest such run to pause, one per lane at a time. Lane bias beats priority, so a borrowed urgent run gives way to its lane's own low task. An urgent task only has guaranteed room in its own lane.
+- **Taking the slot back.** A full lane may have its own work waiting while it runs borrowed work. Once a borrowed run has gone on for `pauseAfterMinutes` (a machine setting on the board, default 5), the dispatcher asks the newest such run to pause, one per lane at a time. Lane bias beats priority, so a borrowed urgent run gives way to its lane's own low task. An urgent task only has guaranteed room in its own lane.
 
 ### Pausing
 
@@ -42,23 +44,23 @@ A turn that has not ended 2 minutes after the message is interrupted (see [Talki
 
 ### A lane's directory
 
-A lane may name a `cwd`. Its tasks run there when they have no directory of their own (see [Where a task runs](#where-a-task-runs)). A task's lane for this is the one it owns, the lane it names or the default one, not the lane that borrowed it:
+A lane has no directory of its own. The directory is the `lane` setting of a directory in `dirs` (see [Config](setup.md#config)): its tasks run there when they have no directory of their own (see [Where a task runs](#where-a-task-runs)). A task's lane for this is the one it owns, the lane it names or the default one, not the lane that borrowed it:
 
-```json
-"reviews": { "slots": 2, "cwd": "~/workspace/acme/app" }
+```
+board dirs set lane reviews ~/workspace/acme/app
 ```
 
-With that, a task from the New task form with the lane `reviews` runs in the checkout and gets its settings. You can set the same from the directory's side with `board dirs set lane reviews ~/workspace/acme/app` (see [Config](setup.md#config)). That setting wins over the lane's `cwd`, and one directory serves one lane.
+With that, a task from the New task form with the lane `reviews` runs in the checkout and gets its settings. One directory serves one lane. A lane the board's settings lack is a warning, and its tasks are not routed there. Before CLI 0.38.0 a lane could name a `cwd`; the import of `config.json` turns it into this setting where the directory is listed, or below a listed one (see [Machine settings on the board](setup.md#machine-settings-on-the-board)).
 
 ## Usage limits
 
-A machine can stop starting low-priority work while its Claude subscription is nearly used up. The `usageLimits` key of its `config.json` (see [Config](setup.md#config)) sets thresholds on the 5-hour and the 7-day usage:
+A machine can stop starting low-priority work while its Claude subscription is nearly used up. The `usageLimits` setting the board holds for it (see [Machine settings on the board](setup.md#machine-settings-on-the-board)) sets thresholds on the 5-hour and the 7-day usage: `board config set usageLimits '{"fiveHour":80,"sevenDay":90}'`.
 
 ```json
 "usageLimits": { "fiveHour": 80, "sevenDay": 90, "priority": "urgent" }
 ```
 
-While the last known usage of a window is at or over its threshold, the dispatcher does not claim Todo tasks below `priority`. The default is `urgent`, so only urgent tasks still start. Without the key nothing is held, and a window without a number is not limited.
+While the last known usage of a window is at or over its threshold, the dispatcher does not claim Todo tasks below `priority`. The default is `urgent`, so only urgent tasks still start. Without the setting nothing is held, and a window without a number is not limited.
 
 - **What is held.** Todo tasks below `priority`, resumes included, since they use quota too. They stay in Todo. To run one anyway, raise its priority.
 - **What is not held.** Runs that are going go on. Nothing is stopped or paused. Held tasks do not count as waiting work, so a lane does not pause a borrowed run for a task that will not start.
@@ -95,8 +97,8 @@ Every run starts with a PreToolUse hook that Claude Code calls before each tool 
 
 The worker checks the heartbeat every 15 seconds:
 
-- **No tool call for `inactivityMinutes`** (default 15). The run is interrupted as stuck, and the task goes to `needs-me` with the end of the log. Claude Code caps a foreground Bash call at ten minutes, so a long command does not trip it.
-- **A run longer than `maxRunHours`** (default 6). The run is interrupted, however busy. This guards against an agent that loops on tool calls.
+- **No tool call for `inactivityMinutes`** (a setting on the board, default 15). The run is interrupted as stuck, and the task goes to `needs-me` with the end of the log. Claude Code caps a foreground Bash call at ten minutes, so a long command does not trip it.
+- **A run longer than `maxRunHours`** (a setting on the board, default 6). The run is interrupted, however busy. This guards against an agent that loops on tool calls.
 
 While the agent is active, the worker passes the heartbeat and the lane on to the board every 15 seconds. A running card counts the seconds since ("active 12s ago", then "active 1m 5s ago"). It turns amber after 5 quiet minutes and red after 10. The card also shows its lane, with a "borrowed" badge when it runs in another lane's slot. A task that waits in Todo or Backlog shows the lane it asks for as a small badge.
 
@@ -279,10 +281,10 @@ A fresh run starts in the task's own directory. That is where it was scheduled f
 A task without a directory of its own starts in the first of these that applies:
 
 1. the checkout of the PR its prompt names (`repos`),
-2. its lane's `cwd`,
+2. its lane's directory, the one with that `lane` setting,
 3. `defaultCwd`.
 
-Each of the three can also come from the `dirs` list. A directory with `repo` is that repository's checkout, one with `lane` is that lane's `cwd`, and the one with `default` is `defaultCwd`. A setting in `dirs` wins over the matching key. `board dirs add` sets `repo` for a directory that is the top level of a GitHub checkout, so the checkouts you list serve the PRs of their repository without a `repos` entry.
+Each of the three can also come from the `dirs` list. A directory with `repo` is that repository's checkout, one with `lane` is that lane's directory, and the one with `default` is `defaultCwd`. A setting in `dirs` wins over the matching key. `board dirs add` sets `repo` for a directory that is the top level of a GitHub checkout, so the checkouts you list serve the PRs of their repository without a `repos` entry.
 
 The directory matters beyond the files. Claude Code loads a checkout's `.claude/settings*.json` only when it starts there, and that is where a project's tokens and endpoints usually live. The task's `workdir` is set to the start directory.
 

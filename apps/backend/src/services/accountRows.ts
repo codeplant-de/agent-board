@@ -224,6 +224,14 @@ export const machineRowSchema = z.object({
   usageUpdatedAt: nullable(timestamp),
 });
 
+/** The machine is in the binding of the document, with the version, so both come in as they were; the machine must be on the board. */
+export const machineSettingsRowSchema = z.object({
+  machine: machineName,
+  version: z.number().int().min(1).max(MAX_INT32),
+  document: sealed('machine.settings', 'document'),
+  updatedAt: timestamp,
+});
+
 /** The version is in the binding of the document, so it comes in as it was; a board that has its own keeps it. */
 export const sharedAgentsRowSchema = z.object({
   version: z.number().int().min(1).max(MAX_INT32),

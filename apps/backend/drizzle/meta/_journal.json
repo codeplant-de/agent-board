@@ -351,6 +351,13 @@
       "when": 1796338546736,
       "tag": "0049_close-on-stop",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1796339690274,
+      "tag": "0050_machine-settings",
+      "breakpoints": true
     }
   ]
 }

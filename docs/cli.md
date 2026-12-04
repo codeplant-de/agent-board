@@ -52,7 +52,8 @@ Setup:
                              may run in on this machine
   intake [action...]         list, add, remove or run the intake scripts that
                              schedule tasks on this machine
-  config [action...]         show or change this machine's config.json
+  config [action...]         show or change this machine's settings: its
+                             config.json and the tuning the board holds for it
   agents [action...]         list, show, export, add or remove the agents of
                              this machine, or push one to every machine
   init                       write web.json, env and config.json for this
@@ -1038,8 +1039,8 @@ directory again sets or corrects its `repo` the same way (and keeps every other
 setting); when git gives no repo it leaves an existing `repo` alone and says it
 could not confirm it, and `--no-repo` leaves `repo` as it is. `add
 --from-config` lists the directories the config already routes to: `defaultCwd`,
-every lane `cwd` and every `repos` checkout that exists, skipping those a listed
-directory covers and never listing `/` or the home directory.
+the directory of every lane and every `repos` checkout that exists, skipping
+those a listed directory covers and never listing `/` or the home directory.
 
 `rm` asks the board for open tasks and schedules of this machine that run in the
 directory and in no other listed one, and refuses while there are any, and when
@@ -1049,30 +1050,35 @@ task outside it, a run that ends outside it keeps the directory it started in,
 and `board schedule` and `board add` refuse (`board add` falls back to the
 directory the run started in) outside it. `add`, `rm`, `set` and `unset` rewrite
 the `dirs` key of config.json and nothing else (the settings of the other
-entries stay as they are), and are not available inside a board run.
+entries stay as they are; a label is the exception, see below), and are not
+available inside a board run.
 
 A listed directory can carry five settings. `label` (1 to 64 characters) is a
-short name the New task form shows with the path, and the only setting the board
-is sent. `repo` (owner/name) makes the directory the checkout of that
+short name the New task form shows with the path. It lives in the settings the
+board holds for this machine, keyed by the path, not in config.json: `set label`
+and `unset label` save the next version of those settings (compare-and-set, as
+`board config set` does) and a label left in config.json is ignored with a
+warning. `repo` (owner/name) makes the directory the checkout of that
 repository, like a `repos` entry. `default` (the value is `true`) makes it the
 directory of tasks that have none, like `defaultCwd`; one directory has it.
-`lane` (a lane of this config) makes it the directory of that lane's tasks
-without one, like the lane's `cwd`; one directory per lane. A setting wins over
-the old key it stands for (`repos`, `defaultCwd`, a lane `cwd`), and `set`
-refuses one that another directory has: `unset` it there first. `list` shows
-each entry's settings; `rm` says which of repo, default and lane go with the
-entry. `ciIgnore` is a comma-separated list of check names (up to 20, `*` for
-any characters, no comma in a name) that `board watch --ci` leaves out when it
-starts in this directory or one below it, such as an approval gate
-(`policy-bot*`) or a CI hold job; it stays on this machine, and `board watch`
-merges it with its own --ignore at the start of a watch. `set` replaces the
-whole list.
+`lane` (a lane of the board's settings for this machine) makes it the directory
+of that lane's tasks without one; one directory per lane, and a lane the board
+lacks is ignored with a warning. A setting wins over the old key it stands for
+(`repos`, `defaultCwd`), and `set` refuses one that another directory has:
+`unset` it there first. `list` shows each entry's settings; `rm` says which of
+repo, default and lane go with the entry. `ciIgnore` is a comma-separated list
+of check names (up to 20, `*` for any characters, no comma in a name) that
+`board watch --ci` leaves out when it starts in this directory or one below it,
+such as an approval gate (`policy-bot*`) or a CI hold job; it stays on this
+machine and the board is never sent it (nor `repo`), and `board watch` merges it
+with its own --ignore at the start of a watch. `set` replaces the whole list.
 
 The board gets a copy of the list, for the New task form to offer: the listed
 directories that exist, sent by `add`, `rm`, `set` and `unset` and by every
-dispatch tick when it changed, each with its label. The copy is advice; workers
-read only this machine's config.json. If the board cannot be reached, they still
-succeed, warn, and leave it to the next dispatch tick.
+dispatch tick when it changed, each with its label, whether it is the default
+and its lane. The copy is advice; workers read only this machine's config.json.
+If the board cannot be reached, they still succeed, warn, and leave it to the
+next dispatch tick.
 
 Arguments:
   action         list, add, rm, set or unset, and a path, or a setting and its
@@ -1179,72 +1185,83 @@ Examples:
 ```
 Usage: board config [options] [show | get <key> | set <key> <value> | unset <key> | edit | path | schema | describe [key]]
 
-View and edit this machine's config.json (`AGENT_BOARD_CONFIG_DIR` changes where
-it is) without a text editor. Without arguments (or with `show`), print the path
-of the file and the settings as the CLI reads them, a value that comes from a
-default marked `(default)`, the lanes, repos and agents (an agent that cannot be
-loaded with its error), the size of the `dirs` list, and then every warning
-about the file (a key the CLI ignores, a `dirs` setting that overrides an older
-key). `show --json` prints the file as JSON. `path` prints the path alone.
+View and change this machine's settings without a text editor. They live in two
+places (see Config in docs/setup.md): the keys that decide where work runs and
+what it may use stay in this machine's config.json (`AGENT_BOARD_CONFIG_DIR`
+changes where it is), and the tuning (`lanes`, `pauseAfterMinutes`,
+`inactivityMinutes`, `maxRunHours`, `usageLimits`, and the label of each listed
+directory) lives in settings the board holds for this machine, which the
+dispatcher applies on its next tick. Without arguments (or with `show`), print
+the path of the file and every setting as the CLI reads it, each with where it
+comes from (`local`, `board v3` or `default`), the lanes with their slots and
+directory, repos and agents (an agent that cannot be loaded with its error), the
+size of the `dirs` list, and then every warning about the file (a key the CLI
+ignores, a tuning key left in the file, a `dirs` setting that overrides an older
+key, a directory whose lane the board lacks). `show --json` prints the settings
+as one JSON document. `path` prints the path alone.
 
-`get <key>` prints the value in the file at a dotted key (`machine`,
-`lanes.reviews.slots`, `agents.reviewer.tools`): a string bare, anything else as
-JSON. A key the file leaves out prints its default when it has one (`machine`,
-`defaultCwd`, `pauseAfterMinutes`, `inactivityMinutes`, `maxRunHours`,
-`autoUpdate`, `lanes`) and is an error otherwise. A name that holds dots (a
-lane, a `dirs` path, `owner/name.js` under `repos`) is read as the document has
-it.
+`get <key>` prints the value at a dotted key (`machine`, `lanes.reviews.slots`,
+`agents.reviewer.tools`, `maxRunHours`): a string bare, anything else as JSON. A
+tuning key is read from the settings this machine applied last. A key the file
+leaves out prints its default when it has one (`machine`, `defaultCwd`,
+`autoUpdate`) and is an error otherwise. A name that holds dots (a lane, a
+`dirs` path, `owner/name.js` under `repos`) is read as the document has it.
 
 `set <key> <value>` takes the value as JSON when it is JSON (`3`, `true`,
 `["Read","Bash"]`, `{"slots":2}`) and as a string otherwise (write `'"123"'` for
-the string 123), and creates the objects on the way. The whole resulting file is
-checked before anything is written, and the change is refused, with the file
-left as it is, when the config would not load, when it would add an agent that
-cannot be loaded, when the key is not one the CLI reads (the error names the
-nearest key), or when a directory the config routes work to (`defaultCwd`, the
-`cwd` of a lane, a `repos` checkout) would newly not be a directory or not be
-covered by `dirs`. Setting one lane in a file that has no `lanes` key writes the
-default lane out too. A change to `dirs` that drops a listed directory warns
-that work still pinned to it stops in Needs me (`board dirs rm` checks for
-that). `unset <key>` removes a key so its default applies again, with the same
-check. Setting what is already there writes nothing. The file is rewritten as
-JSON with 2 spaces and keeps its key order and mode, and a config.json that is a
-link is changed where it points. `--dry-run` shows what would be written. The
-entries of `dirs` are changed with `board dirs`; `set` and `unset` refuse a key
-below `dirs`.
+the string 123), and creates the objects on the way. A tuning key is saved to
+the board as the next version of this machine's settings (compare-and-set: if
+another save came first (another command, or the browser later), nothing is
+written and you run it again); a board that holds no settings for this machine
+gets config.json imported first. Any other key is written to config.json. The
+whole resulting document is checked before anything is written, and the change
+is refused, with everything left as it is, when it would not load, when the key
+is not one the CLI reads (the error names the nearest key), when it would add an
+agent that cannot be loaded, or when a directory the config routes work to
+(`defaultCwd`, a `repos` checkout) would newly not be a directory or not be
+covered by `dirs`. `unset <key>` removes a key so its default applies again,
+with the same check. Setting what is already there writes nothing. config.json
+is rewritten as JSON with 2 spaces and keeps its key order and mode, and a
+config.json that is a link is changed where it points. `--dry-run` shows what
+would be written. The entries of `dirs` are changed with `board dirs`; `set` and
+`unset` refuse a key below `dirs`, and a lane's directory is the `lane` setting
+of a directory.
 
-`edit` opens the file in $VISUAL, else $EDITOR (run through the shell the way
+`edit` opens config.json in $VISUAL, else $EDITOR (run through the shell the way
 git runs its editor, so a command line with arguments or quotes such as `code
 -w` or `emacsclient -a ""` works; there is no default), on a copy beside it, and
 replaces the file only when the result is JSON the CLI can load. An unknown key,
 an agent that cannot be loaded or a route that is not a directory or not in
 `dirs` is a warning there, since you wrote it by hand. If the result is not
 valid, the file stays as it was and the message names the copy with your edits.
-It needs a terminal. `set`, `unset` and `edit` are not available inside a board
-run: the file holds the rules runs work under.
+`edit --board` does the same with the tuning settings on the board, as JSON
+without the labels, and saves the result as the next version after the same
+checks; a save that came first refuses the edit and keeps your copy. They need a
+terminal. `set`, `unset` and `edit` are not available inside a board run: the
+settings hold the rules runs work under.
 
-`describe [key]` prints what one key of config.json means: its type, default,
-limits and the docs section that explains it, for a key such as `maxRunHours`,
-`lanes.reviews.slots`, `usageLimits.priority`, `dirs./srv/app.ciIgnore` or
-`agents.reviewer.tools`; without a key it lists every key with its description.
-A key it does not know is an error that names the nearest one. `describe --json`
-prints the same as JSON.
+`describe [key]` prints what one key means: where it lives (config.json or the
+board), its type, default, limits and the docs section that explains it, for a
+key such as `maxRunHours`, `lanes.reviews.slots`, `usageLimits.priority`,
+`dirs./srv/app.ciIgnore` or `agents.reviewer.tools`; without a key it lists
+every key with where it lives and its description. A key it does not know is an
+error that names the nearest one. `describe --json` prints the same as JSON.
 
 `schema` prints the JSON Schema (draft 2020-12) of config.json, generated from
-the same descriptions, which an editor uses to complete and check the file.
-`schema --write` saves it as config.schema.json beside config.json
-(`AGENT_BOARD_CONFIG_DIR` changes where) and adds `"$schema":
+the same descriptions, which an editor uses to complete and check the file; the
+tuning keys are not in it. `schema --write` saves it as config.schema.json
+beside config.json (`AGENT_BOARD_CONFIG_DIR` changes where) and adds `"$schema":
 "./config.schema.json"` to config.json when it has none, after the same check as
 `set`; `board init` does both for a new config, and `board doctor` warns when
 the file beside config.json is older than this CLI's schema. `--write` is not
 available inside a board run.
 
-After a change the CLI sends a changed `dirs` list to the board (a failure is a
-warning), warns when `machine` changed (the board names a machine by its token),
-and says that the change applies from the next dispatch tick. A run that is
-already going keeps the settings it started with, except `maxRunHours`,
-`inactivityMinutes` and `pauseAfterMinutes`: the dispatcher reads those from the
-file on each tick and applies them to runs already going (a run past a lowered
+After a change to config.json the CLI sends a changed `dirs` list to the board
+(a failure is a warning), warns when `machine` changed (the board names a
+machine by its token), and says that the change applies from the next dispatch
+tick. A run that is already going keeps the settings it started with, except
+`maxRunHours`, `inactivityMinutes` and `pauseAfterMinutes`: the dispatcher
+applies those to runs already going on each tick (a run past a lowered
 `maxRunHours` is stopped then).
 
 Arguments:
@@ -1254,6 +1271,8 @@ Arguments:
 Options:
   --write     schema: save config.schema.json beside config.json and name it in
               config.json
+  --board     edit: edit the settings the board holds for this machine instead
+              of config.json
   --dry-run   read everything, print every write instead of doing it
   --json      print JSON on stdout instead of text
   -h, --help  display help for command
@@ -1266,6 +1285,7 @@ Examples:
   board config set lanes.reviews '{"slots":2}'
   board config --dry-run unset maxRunHours
   board config edit
+  board config edit --board
   board config describe lanes.reviews.slots
   board config schema --write
 ```

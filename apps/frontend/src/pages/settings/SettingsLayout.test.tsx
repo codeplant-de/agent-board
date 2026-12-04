@@ -53,6 +53,7 @@ vi.mock('../../lib/trpc', () => ({
             notes: 0,
             taskPrs: 0,
             machines: 0,
+            machineSettings: 0,
             sharedAgents: 0,
             linkRules: 0,
             transcriptRuns: 0,

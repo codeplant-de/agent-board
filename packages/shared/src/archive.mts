@@ -19,6 +19,7 @@ import {
   isSafeMachineName,
   isSafeTaskId,
   isTaskCreator,
+  isMachineSettingsVersion,
   isSharedAgentsVersion,
   isWireNoteAuthor,
   rejectUnknownKeys,
@@ -42,6 +43,7 @@ import {
 } from './sealing.mts';
 import type { Binding, Opener, RowRef, Sealer } from './sealing.mts';
 import { isLinkRulesVersion, linkRulesBinding } from './linkRules.mts';
+import { machineSettingsBinding } from './machine-settings-document.mts';
 import { sharedAgentsBinding } from './sharedAgents.mts';
 
 export const EXPORT_FORMAT = 'agent-board-export';
@@ -54,6 +56,7 @@ export const EXPORT_TABLES = [
   'note',
   'task_pr',
   'machine',
+  'machine_settings',
   'shared_agents',
   'link_rules',
   'transcript_run',
@@ -186,6 +189,7 @@ export const SEALED_ROW_COLUMNS: Record<ExportTable, readonly string[]> = {
   note: ['body', 'preview', 'suggestion', 'questions', 'answers'],
   task_pr: ['pr'],
   machine: ['dirs', 'catalog', 'usage'],
+  machine_settings: ['document'],
   shared_agents: ['document'],
   link_rules: ['document'],
   transcript_run: [],
@@ -290,6 +294,11 @@ async function planOf(ctx: ResealContext, table: ExportTable, row: Record<string
         catalog: [machineCatalogBinding(name)],
         usage: [machineUsageBinding(name)],
       };
+    }
+    case 'machine_settings': {
+      const { machine, version } = row;
+      if (typeof machine !== 'string' || !isSafeMachineName(machine) || !isMachineSettingsVersion(version)) return {};
+      return { document: [machineSettingsBinding(machine, version)] };
     }
     case 'shared_agents': {
       const { version } = row;

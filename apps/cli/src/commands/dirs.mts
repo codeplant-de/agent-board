@@ -4,12 +4,14 @@ import type { Backend, Schedule, Task } from '@agent-board/shared';
 import { UsageError } from '../cli.mts';
 import { DIR_SETTINGS, dirKeyPath, dirSettingProblem, expandHome, MAX_DIRS, parseConfig } from '../config/config.mts';
 import type { Config, DirEntry, DirSetting } from '../config/config.mts';
+import { readBoardSettingsState } from '../config/board-settings.mts';
 import { readConfigFile, writeConfigFile } from '../config/config-file.mts';
 import { checkoutRepo } from '../config/checkout-repo.mts';
 import type { GitRunner } from '../config/checkout-repo.mts';
 import { coveringDir, isDirectory, routedDirs, syncDirs, tryRealpath } from '../config/dirs.mts';
 import { plainLine } from '../output/terminal.mts';
 import { errorText } from '../output/text.mts';
+import { currentBoardSettings, saveBoardSettings } from './settings-write.mts';
 
 export const FIRST_ADD_NOTE = [
   'created the dirs list: workers on this machine now run tasks only in listed directories.',
@@ -39,7 +41,7 @@ interface DirsFile {
 
 function readDirsFile(configFile: string): DirsFile {
   const { raw, mode } = readConfigFile(configFile, 'fix it first');
-  const config = parseConfig(raw);
+  const config = parseConfig(raw, readBoardSettingsState(configFile));
   const rawDirs = raw['dirs'];
   const keys = isRecord(rawDirs)
     ? Object.keys(rawDirs).flatMap((key) => {
@@ -81,8 +83,17 @@ export interface DirsDeps {
   home: string;
   dryRun: boolean;
   print: (line: string) => void;
-  // `rm` asks the board for work, and `add` and `rm` send the list afterwards.
-  backend: Pick<Backend, 'listTasks' | 'listSchedules' | 'checkDirs' | 'setDirs'>;
+  // `rm` asks the board for work, `add` and `rm` send the list afterwards, and a label is saved to the board's settings.
+  backend: Pick<
+    Backend,
+    | 'listTasks'
+    | 'listSchedules'
+    | 'checkDirs'
+    | 'setDirs'
+    | 'machineSettingsVersion'
+    | 'getMachineSettings'
+    | 'setMachineSettings'
+  >;
   bold?: (text: string) => string;
   // How `add` reads a checkout's remote; git itself unless a test passes its own.
   git?: GitRunner;
@@ -414,7 +425,27 @@ const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSO
 const shownValue = (value: string | string[] | true): string =>
   value === true ? '' : `=${plainLine(Array.isArray(value) ? value.join(',') : value)}`;
 
-export function dirsSet(deps: DirsDeps, key: string, text: string, path: string | undefined): void {
+async function changeLabel(deps: DirsDeps, config: Config, entry: DirEntry, label: string | undefined): Promise<void> {
+  const write = {
+    backend: deps.backend,
+    machine: config.machine,
+    configFile: deps.configFile,
+    dryRun: deps.dryRun,
+    print: deps.print,
+  };
+  const current = await currentBoardSettings(write);
+  const { [entry.path]: _old, ...others } = current.settings.labels;
+  const labels = label === undefined ? others : { ...others, [entry.path]: label };
+  if (label !== undefined && Object.keys(labels).length > MAX_DIRS)
+    throw new UsageError(`the board's settings already hold ${MAX_DIRS} labels, the most they can`);
+  const version = await saveBoardSettings(write, current, { ...current.settings, labels });
+  if (!deps.dryRun)
+    deps.print(
+      `${label === undefined ? 'unset' : 'set'} label of ${plainLine(entry.path)} on the board (settings v${version})`,
+    );
+}
+
+export async function dirsSet(deps: DirsDeps, key: string, text: string, path: string | undefined): Promise<void> {
   const setting = settingKey(key);
   const value = settingValue(setting, text);
   const { config } = readDirsFile(deps.configFile);
@@ -428,6 +459,10 @@ export function dirsSet(deps: DirsDeps, key: string, text: string, path: string 
   if (problem !== undefined) throw new UsageError(`${setting} ${problem}`);
   if (sameValue(match[setting], value)) {
     deps.print(`${plainLine(match.path)} already has ${setting}${shownValue(value)}`);
+    return;
+  }
+  if (setting === 'label') {
+    await changeLabel(deps, config, match, String(value));
     return;
   }
   if (setting === 'repo' || setting === 'default' || setting === 'lane') {
@@ -445,13 +480,17 @@ export function dirsSet(deps: DirsDeps, key: string, text: string, path: string 
   if (!deps.dryRun) deps.print(`set ${setting} of ${plainLine(match.path)}`);
 }
 
-export function dirsUnset(deps: DirsDeps, key: string, path: string | undefined): void {
+export async function dirsUnset(deps: DirsDeps, key: string, path: string | undefined): Promise<void> {
   const setting = settingKey(key);
   const { config } = readDirsFile(deps.configFile);
   if (config.dirs === undefined) throw new UsageError('no directories are listed');
   const match = listedEntry(deps, config.dirs, path);
   if (match[setting] === undefined) {
     deps.print(`${plainLine(match.path)} has no ${setting}`);
+    return;
+  }
+  if (setting === 'label') {
+    await changeLabel(deps, config, match, undefined);
     return;
   }
   write(deps, `unset ${setting} of ${match.path}`, (keys) =>

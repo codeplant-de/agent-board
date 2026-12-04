@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { encodeDataKey, machineCatalogIndex, machineDirsIndex } from '@agent-board/shared';
+import { defaultMachineSettings, encodeDataKey, machineCatalogIndex, machineDirsIndex } from '@agent-board/shared';
+import type { MachineSettings } from '@agent-board/shared';
 import { DATA_KEY, fakeCatalogStore, KEYS, OWNER, SERVER_API, SERVER_HAS } from '../__tests__/helpers/fakes.mts';
 import { BackendError } from '../backend/backend.mts';
 import { configSchema, configSchemaText } from '../config/schema.mts';
@@ -43,7 +44,13 @@ function machine(
       writable: () => true,
     },
     systemctl: async () => 0,
-    verifyServer: async () => ({ owner: OWNER, keyId: KEYS.keyId, api: SERVER_API, features: SERVER_HAS }),
+    verifyServer: async () => ({
+      owner: OWNER,
+      keyId: KEYS.keyId,
+      api: SERVER_API,
+      features: SERVER_HAS,
+      settingsVersion: 1,
+    }),
     catalogStore: fakeCatalogStore(),
     usageStore: { read: () => ({}) },
     intakeFiles: { readStatus: () => undefined, heartbeatAt: () => undefined },
@@ -56,6 +63,7 @@ const GOOD = {
   [`${CONFIG_DIR}/web.json`]: { text: '{"url": "https://board.example.com"}' },
   [`${CONFIG_DIR}/env`]: { text: `AGENT_BOARD_TOKEN=${TOKEN}\nAGENT_BOARD_DATA_KEY=${KEY_TEXT}\n`, mode: 0o100600 },
   [`${CONFIG_DIR}/config.json`]: { text: '{"machine": "box"}' },
+  [`${CONFIG_DIR}/settings.board.json`]: { text: JSON.stringify({ version: 1, settings: defaultMachineSettings() }) },
 };
 
 const levels = (results: CheckResult[]): Record<string, string> =>
@@ -205,27 +213,105 @@ test('a dirs setting over a different old path is a warning that says the settin
   assert.match(warned[0]?.hint ?? '', /the directory setting is the one that counts/);
 });
 
-test('a lane that still has skills is a warning that says to set default instead, and the config still loads', async () => {
+const configChecks = (results: CheckResult[]): CheckResult[] =>
+  results.filter((result) => result.name === 'config.json');
+
+test('a tuning key left in config.json fails once the board holds the settings, and only warns before the first import', async () => {
   const text =
-    '{"machine": "box", "lanes": {"reviews": {"skills": ["review-pr"], "slots": 2}, "general": {"skills": ["*"]}}}';
-  const results = await runChecks(machine({ ...GOOD, [`${CONFIG_DIR}/config.json`]: { text } }));
-  const config = results.filter((result) => result.name === 'config.json');
+    '{"machine": "box", "lanes": {"general": {"slots": 2}}, "maxRunHours": 3, "dirs": {"/srv/a": {"label": "A"}}}';
+  const after = configChecks(await runChecks(machine({ ...GOOD, [`${CONFIG_DIR}/config.json`]: { text } })));
   assert.deepEqual(
-    config.map((result) => [result.level, result.message]),
+    after.map((result) => [result.level, result.message.split(' is ignored')[0]]),
     [
       ['ok', 'machine box'],
-      [
-        'warn',
-        'lanes.reviews.skills is ignored: a task\'s lane is set with --lane, and the lane for every other task is the one marked "default": true',
-      ],
-      [
-        'warn',
-        'lanes.general.skills is ignored: a task\'s lane is set with --lane, and the lane for every other task is the one marked "default": true',
-      ],
+      ['fail', 'lanes'],
+      ['fail', 'maxRunHours'],
+      ['fail', 'dirs["/srv/a"].label'],
     ],
   );
-  assert.match(config[1]?.hint ?? '', /set "default": true/);
-  assert.equal(hasFailure(results), false);
+  assert.match(after[1]?.hint ?? '', /delete the key from config\.json.*board config set/);
+  const { [`${CONFIG_DIR}/settings.board.json`]: _cache, ...noCache } = GOOD;
+  const before = await runChecks(machine({ ...noCache, [`${CONFIG_DIR}/config.json`]: { text } }));
+  assert.deepEqual(
+    configChecks(before).map((result) => result.level),
+    ['ok', 'warn', 'warn', 'warn'],
+  );
+  assert.match(configChecks(before)[1]?.hint ?? '', /next dispatch tick imports it/);
+  assert.equal(hasFailure(after), true);
+});
+
+test('a directory whose lane the board lacks is a warning that says how to fix it', async () => {
+  const files = withConfig(
+    { machine: 'box', dirs: { '/srv/a': { lane: 'gone' } } },
+    { lanes: { general: { slots: 1 } } },
+  );
+  const warned = configChecks(await runChecks(machine(files))).filter((result) => result.level === 'warn');
+  assert.equal(warned.length, 1);
+  assert.match(
+    warned[0]?.message ?? '',
+    /names the lane "gone", which the board's settings for this machine do not have/,
+  );
+  assert.match(warned[0]?.hint ?? '', /board dirs set <path> lane/);
+});
+
+test('a lane directory the import dropped is warned about until the notes file is deleted', async () => {
+  const notes = JSON.stringify({
+    droppedLaneCwds: [{ lane: 'reviews', cwd: '~/x', reason: 'no listed directory covers it' }],
+  });
+  const files = { ...withConfig({ machine: 'box' }), [`${CONFIG_DIR}/settings.import-notes.json`]: { text: notes } };
+  const warned = configChecks(await runChecks(machine(files))).filter((result) => result.level === 'warn');
+  assert.equal(warned.length, 1);
+  assert.match(warned[0]?.message ?? '', /cwd of lane reviews, ~\/x, was dropped.*no listed directory covers it/);
+  assert.match(warned[0]?.hint ?? '', /board dirs set <path> lane reviews.*settings\.import-notes\.json/);
+  assert.equal(configChecks(await runChecks(machine(withConfig({ machine: 'box' })))).length, 1);
+});
+
+test('the board settings check tells a missing document, an applied version and a refused one apart', async () => {
+  const check = async (settingsVersion: number | undefined, cache: unknown) => {
+    const files = {
+      ...GOOD,
+      ...(cache === undefined ? {} : { [`${CONFIG_DIR}/settings.board.json`]: { text: JSON.stringify(cache) } }),
+    };
+    if (cache === undefined) delete (files as Record<string, unknown>)[`${CONFIG_DIR}/settings.board.json`];
+    const results = await runChecks(
+      machine(files, {
+        verifyServer: async () => ({
+          owner: OWNER,
+          keyId: KEYS.keyId,
+          api: SERVER_API,
+          features: SERVER_HAS,
+          ...(settingsVersion === undefined ? {} : { settingsVersion }),
+        }),
+      }),
+    );
+    return results.filter((result) => result.name === "board's settings");
+  };
+  const settings = defaultMachineSettings();
+  assert.deepEqual(
+    (await check(3, { version: 3, settings })).map((r) => r.level),
+    ['ok'],
+  );
+  assert.deepEqual(
+    (await check(4, { version: 3, settings })).map((r) => r.level),
+    ['warn'],
+  );
+  const refused = await check(4, {
+    version: 3,
+    settings,
+    problem: 'the board settings v4 are refused: lanes must be an object',
+  });
+  assert.deepEqual(
+    refused.map((r) => r.level),
+    ['fail'],
+  );
+  assert.match(refused[0]?.message ?? '', /refused: lanes must be an object/);
+  assert.match(refused[0]?.hint ?? '', /keeping v3/);
+  const none = await check(undefined, undefined);
+  assert.deepEqual(
+    none.map((r) => r.level),
+    ['warn'],
+  );
+  assert.match(none[0]?.hint ?? '', /imports the tuning keys/);
 });
 
 test('on a system that is neither Linux nor macOS the worker checks are left out and one line says so', async () => {
@@ -547,9 +633,15 @@ test('doctor checks gh on a worker machine', async () => {
   assert.equal(levels(results)['tool gh'], 'fail');
 });
 
-const withConfig = (config: unknown): Record<string, { text: string; mode?: number }> => ({
+const withConfig = (
+  config: unknown,
+  settings: Partial<MachineSettings> = {},
+): Record<string, { text: string; mode?: number }> => ({
   ...GOOD,
   [`${CONFIG_DIR}/config.json`]: { text: JSON.stringify(config) },
+  [`${CONFIG_DIR}/settings.board.json`]: {
+    text: JSON.stringify({ version: 1, settings: { ...defaultMachineSettings(), ...settings } }),
+  },
 });
 
 const dirsResults = (results: CheckResult[]): CheckResult[] => results.filter((result) => result.name === 'dirs');
@@ -566,7 +658,6 @@ test('the dirs list is counted, and a listed directory that is gone or a route n
   const files = withConfig({
     machine: 'box',
     defaultCwd: '/work/app/sub',
-    lanes: { general: { default: true, cwd: '/work/lane' } },
     repos: { 'a/b': '/work/repo', 'a/c': '/work/appx' },
     dirs: { '/work/app': {}, '/work/gone': {} },
   });
@@ -583,12 +674,10 @@ test('the dirs list is counted, and a listed directory that is gone or a route n
   const problems = results.slice(1).map((result) => [result.level, result.message]);
   assert.deepEqual(problems, [
     ['warn', '/work/gone is listed but is not a directory'],
-    ['fail', 'lane general cwd /work/lane is in no listed directory: tasks routed there stop in Needs me'],
     ['fail', 'repos a/b /work/repo is in no listed directory: tasks routed there stop in Needs me'],
     ['fail', 'repos a/c /work/appx is in no listed directory: tasks routed there stop in Needs me'],
   ]);
-  assert.match(results[2]?.hint ?? '', /board dirs add '\/work\/lane'/);
-  assert.match(results[3]?.hint ?? '', /board dirs add '\/data\/repo'/, 'the hint names the real path');
+  assert.match(results[2]?.hint ?? '', /board dirs add '\/data\/repo'/, 'the hint names the real path');
 });
 
 test('an empty dirs list is counted and fails for every route', async () => {
@@ -676,6 +765,8 @@ test('doctor says whether the board has the catalogue this machine probed, and n
     skills: [{ name: 'review' }],
     dirs: {},
     agents: { version: null, hashes: {}, replaced: [] },
+    settings: { applied: 1 },
+    autoUpdate: 'incompatible',
   };
   const serving = (catalogIndex?: string): Partial<DoctorDeps> => ({
     verifyServer: async () => ({
@@ -928,11 +1019,10 @@ test('on macOS checkouts under the protected folders are warned about', async ()
     defaultCwd: `${MAC_HOME}/code`,
     dirs: { [`${MAC_HOME}/Documents/work`]: {}, [`${MAC_HOME}/Library/Mobile Documents/x`]: {} },
     repos: { 'acme/app': `${MAC_HOME}/Downloads/app` },
-    lanes: { desk: { default: true, slots: 1, cwd: `${MAC_HOME}/Desktop` } },
   };
   const results = await runChecks(mac(agentFiles(), config));
   const folders = results.filter((result) => result.name === 'folders');
-  assert.equal(folders.length, 4, folders.map(formatResult).join('\n'));
+  assert.equal(folders.length, 3, folders.map(formatResult).join('\n'));
   assert.ok(folders.every((result) => result.level === 'warn'));
   const fine = await runChecks(mac(agentFiles()));
   assert.equal(
@@ -944,12 +1034,12 @@ test('on macOS checkouts under the protected folders are warned about', async ()
 const usageResults = (results: CheckResult[]): CheckResult[] =>
   results.filter((result) => result.name === 'usage limits');
 
-test('doctor says nothing about usage limits unless the config sets them', async () => {
+test('doctor says nothing about usage limits unless the settings on the board set them', async () => {
   assert.deepEqual(usageResults(await runChecks(machine(GOOD))), []);
 });
 
 test('doctor shows the thresholds, that no run has reported usage yet, and that nothing is held', async () => {
-  const files = withConfig({ machine: 'box', usageLimits: { fiveHour: 80 } });
+  const files = withConfig({ machine: 'box' }, { usageLimits: { fiveHour: 80 } });
   const [result, ...rest] = usageResults(await runChecks(machine(files)));
   assert.deepEqual(rest, []);
   assert.equal(result?.level, 'ok');
@@ -960,7 +1050,7 @@ test('doctor shows the thresholds, that no run has reported usage yet, and that 
 });
 
 test('doctor shows the last reading with its time, and what is held until when', async () => {
-  const files = withConfig({ machine: 'box', usageLimits: { fiveHour: 80, sevenDay: 90, priority: 'high' } });
+  const files = withConfig({ machine: 'box' }, { usageLimits: { fiveHour: 80, sevenDay: 90, priority: 'high' } });
   const results = usageResults(
     await runChecks(
       machine(files, {

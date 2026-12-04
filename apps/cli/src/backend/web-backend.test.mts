@@ -375,7 +375,8 @@ test('the keys are derived for the owner the server names, with the blind index 
 });
 
 test('an old server answer without owner and key id is a one-line failure', async () => {
-  const fetcher: Fetch = async () => new Response(JSON.stringify({ result: { contract: 9 } }));
+  const fetcher: Fetch = async () =>
+    new Response(JSON.stringify({ result: { contract: 10, api: { version: 10, minClient: 10 } } }));
   const backend = createWebBackend({ loadConfig: () => config, fetch: fetcher });
   await assert.rejects(backend.listTasks(), /version: version.owner must be a string/);
 });

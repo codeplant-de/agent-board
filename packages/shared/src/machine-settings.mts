@@ -1,17 +1,23 @@
 import { MACHINE_NAME_PATTERN, PRIORITIES } from './contract.mts';
 import type { Priority } from './contract.mts';
 
-// The keys of a machine's config.json, described once: the CLI reads its defaults and limits from here, and the JSON Schema,
-// the tables of docs/setup.md and `board config describe` are generated from it. The parser (apps/cli/src/config/config.mts)
-// is still the code that decides what the file may hold; its tests hold this registry to the same values.
+// The settings of a machine, described once: the CLI reads its defaults and limits from here, and the JSON Schema of config.json,
+// the tables of docs/setup.md and `board config describe` are generated from it. A setting has a scope: `local` keys live in the
+// machine's config.json, `board` keys (the tuning of the machine) live in the document the board holds for it, see
+// machine-settings-document.mts. The parsers (apps/cli/src/config/config.mts, machine-settings-document.mts) decide what each
+// may hold; their tests hold this registry to the same values.
 
 export type SettingType = 'string' | 'integer' | 'boolean' | 'object' | 'array';
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
+/** Where a setting lives: in the machine's config.json, or in the settings document the board holds for the machine. */
+export type SettingScope = 'board' | 'local';
+
 export interface MachineSetting {
   /** The dotted path. `<name>` stands for a key the user chooses (a lane, an agent, a directory); the root is `''`. */
   path: string;
+  scope: SettingScope;
   type: SettingType;
   /** Other types the key takes besides `type`. */
   alsoTypes?: readonly SettingType[];
@@ -76,6 +82,8 @@ export const USAGE_HOLD_PRIORITIES: readonly Priority[] = PRIORITIES.filter((pri
 export const MIN_USAGE_PERCENT = 1;
 export const MAX_USAGE_PERCENT = 100;
 export const MAX_DIRS = 200;
+// The catalogue a machine sends names its lanes, and takes no more.
+export const MAX_LANES = 20;
 export const MAX_IGNORE_PATTERNS = 20;
 export const MAX_IGNORE_CHARS = 100;
 // The instructions for a title travel in the prompt of a short, cheap call.
@@ -96,6 +104,9 @@ const ENV_NAME_PATTERN = '^[A-Za-z_][A-Za-z0-9_]*$';
 const MODEL_NAME_PATTERN = '^[A-Za-z0-9][A-Za-z0-9._\\-\\[\\]]{0,63}$';
 const ONE_LINE_PATTERN = '^[^\\u0000-\\u001f\\u007f]*$';
 
+// A setting as it is written below: its scope follows from its path (see BOARD_KEYS).
+type Entry = Omit<MachineSetting, 'scope'>;
+
 const SETUP = 'setup.md';
 const LANES = { href: 'workers.md#lanes', label: 'Lanes' };
 const USAGE = { href: 'workers.md#usage-limits', label: 'Usage limits' };
@@ -103,7 +114,7 @@ const AGENTS = { href: 'workers.md#agents', label: 'Agents' };
 const DIRS = { href: `${SETUP}#dirs`, label: 'dirs' };
 const INTAKE = { href: 'usage.md#intake-scripts', label: 'Intake scripts' };
 
-const stringList = (description: string, extra: Partial<MachineSetting> = {}): Omit<MachineSetting, 'path'> => ({
+const stringList = (description: string, extra: Partial<Entry> = {}): Omit<Entry, 'path'> => ({
   type: 'array',
   description,
   docs: AGENTS,
@@ -111,7 +122,7 @@ const stringList = (description: string, extra: Partial<MachineSetting> = {}): O
   ...extra,
 });
 
-const agentSettings: readonly MachineSetting[] = [
+const agentSettings: readonly Entry[] = [
   {
     path: 'agents.<name>.description',
     type: 'string',
@@ -182,7 +193,7 @@ const agentSettings: readonly MachineSetting[] = [
   },
 ];
 
-const dirSettings: readonly MachineSetting[] = [
+const dirSettings: readonly Entry[] = [
   {
     path: 'dirs.<path>.label',
     type: 'string',
@@ -190,7 +201,7 @@ const dirSettings: readonly MachineSetting[] = [
     minLength: 1,
     maxLength: 64,
     description:
-      'A short name the New task form shows with the path. 1 to 64 characters, no control characters, no space around it. The only setting the board is sent.',
+      'A short name the New task form shows with the path. 1 to 64 characters, no control characters, no space around it. It lives in the settings the board holds for the machine, not in config.json.',
     docs: DIRS,
   },
   {
@@ -198,7 +209,8 @@ const dirSettings: readonly MachineSetting[] = [
     type: 'string',
     trimmed: true,
     pattern: REPO_NAME,
-    description: "`owner/name`. The directory is that repository's checkout, like a `repos` entry.",
+    description:
+      "`owner/name`. The directory is that repository's checkout, like a `repos` entry. Never sent to the board.",
     docs: DIRS,
   },
   {
@@ -213,7 +225,7 @@ const dirSettings: readonly MachineSetting[] = [
     type: 'string',
     trimmed: true,
     description:
-      "A lane of this config. That lane's tasks without a directory run here, like the lane's `cwd`. At most one entry per lane.",
+      "A lane of the machine's settings on the board. That lane's tasks without a directory run here. At most one entry per lane. A lane the board does not have is ignored with a warning.",
     docs: DIRS,
   },
   {
@@ -223,12 +235,12 @@ const dirSettings: readonly MachineSetting[] = [
     maxItems: MAX_IGNORE_PATTERNS,
     items: { minLength: 1, maxLength: MAX_IGNORE_CHARS },
     description:
-      'Check names that `board watch --ci` leaves out when started in this directory or below. Stays on this machine: the board is not sent it.',
+      'Check names that `board watch --ci` leaves out when started in this directory or below. Stays on this machine: the board is never sent it.',
     docs: { href: `${SETUP}#ciignore`, label: 'ciIgnore' },
   },
 ];
 
-const intakeSettings: readonly MachineSetting[] = [
+const intakeSettings: readonly Entry[] = [
   {
     path: 'intakeScripts.<name>.command',
     type: 'array',
@@ -284,7 +296,7 @@ const intakeSettings: readonly MachineSetting[] = [
   },
 ];
 
-export const MACHINE_SETTINGS: readonly MachineSetting[] = [
+const settings: readonly Entry[] = [
   {
     path: '',
     type: 'object',
@@ -307,8 +319,9 @@ export const MACHINE_SETTINGS: readonly MachineSetting[] = [
     keyPattern: `^${MACHINE_NAME_PATTERN}$`,
     default: { [MACHINE_DEFAULTS.defaultLane.name]: { slots: 3, default: true } },
     defaultText: '`general`, 3 slots, the default.',
+    maxProperties: MAX_LANES,
     description:
-      'Lane name to `{ "slots": n, "cwd": "<path>", "default": true }`. `cwd` is optional, and at most one lane is marked `default` (without a mark, the first lane is).',
+      'Lane name to `{ "slots": n, "default": true }`. At most one lane is marked `default` (without a mark, the first lane is). A lane\'s directory is the `lane` setting of a `dirs` entry.',
     docs: LANES,
   },
   {
@@ -331,14 +344,6 @@ export const MACHINE_SETTINGS: readonly MachineSetting[] = [
     type: 'boolean',
     description: 'Marks the lane that owns the tasks naming no lane. At most one lane is marked.',
     docs: LANES,
-  },
-  {
-    path: 'lanes.<name>.cwd',
-    type: 'string',
-    pattern: ABSOLUTE_PATH,
-    description:
-      "Where the lane's tasks run when they have no directory of their own and their prompt names no PR of a known repo. An absolute path (or `~/...`).",
-    docs: { href: 'workers.md#a-lanes-directory', label: "A lane's directory" },
   },
   {
     path: 'defaultCwd',
@@ -486,6 +491,26 @@ export const MACHINE_SETTINGS: readonly MachineSetting[] = [
   },
   ...intakeSettings,
 ];
+
+/**
+ * The tuning keys that live on the board, as paths. Everything below one (and the label of a directory) is the board's too.
+ * Everything else stays in config.json: `repo` and `ciIgnore` never leave the machine.
+ */
+export const BOARD_KEYS = ['lanes', 'pauseAfterMinutes', 'inactivityMinutes', 'maxRunHours', 'usageLimits'] as const;
+export type BoardKey = (typeof BOARD_KEYS)[number];
+
+const BOARD_PATHS: readonly string[] = [...BOARD_KEYS, 'dirs.<path>.label'];
+
+/** Where the setting at `path` lives. */
+export const scopeOf = (path: string): SettingScope =>
+  BOARD_PATHS.some((board) => path === board || path.startsWith(`${board}.`)) ? 'board' : 'local';
+
+export const MACHINE_SETTINGS: readonly MachineSetting[] = settings.map((setting) => ({
+  ...setting,
+  scope: scopeOf(setting.path),
+}));
+
+export const isBoardKey = (key: string): key is BoardKey => BOARD_KEYS.some((board) => board === key);
 
 const placeholder = /^<[^>]*>$/;
 const segmentsOf = (path: string): string[] => (path === '' ? [] : path.split('.'));

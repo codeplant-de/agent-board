@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  BOARD_KEYS,
   MACHINE_SETTINGS,
   TOP_LEVEL_KEYS,
   childKeys,
+  isBoardKey,
   isNamedEntry,
   limitsOf,
   machineConfigSchema,
@@ -46,7 +48,7 @@ test('the top-level keys are the ones the parser reads, in the order its message
 test('a typed key finds its setting, a name with dots included, and the longest registry path wins', () => {
   assert.equal(settingOfKey('maxRunHours')?.path, 'maxRunHours');
   assert.equal(settingOfKey('lanes.reviews.slots')?.path, 'lanes.<name>.slots');
-  assert.equal(settingOfKey('lanes.docs.v2.cwd')?.path, 'lanes.<name>.cwd');
+  assert.equal(settingOfKey('lanes.docs.v2.slots')?.path, 'lanes.<name>.slots');
   assert.equal(settingOfKey('dirs.~/work/app.js.ciIgnore')?.path, 'dirs.<path>.ciIgnore');
   assert.equal(settingOfKey('repos.acme/app.js')?.path, 'repos.<owner/name>');
   assert.equal(settingOfKey('agents.<name>.tools')?.path, 'agents.<name>.tools');
@@ -58,7 +60,7 @@ test('a typed key finds its setting, a name with dots included, and the longest 
 test('named entries and fixed keys are told apart', () => {
   assert.ok(isNamedEntry('lanes.<name>') && !isNamedEntry('lanes') && !isNamedEntry('lanes.<name>.slots'));
   assert.deepEqual(childKeys('lanes'), []);
-  assert.deepEqual(childKeys('lanes.<name>'), ['slots', 'default', 'cwd']);
+  assert.deepEqual(childKeys('lanes.<name>'), ['slots', 'default']);
   assert.deepEqual(childKeys('usageLimits'), ['fiveHour', 'sevenDay', 'priority']);
 });
 
@@ -85,16 +87,37 @@ test('the schema is draft 2020-12, names itself, and is strict only where the CL
   assert.equal(schema['properties']['$schema'].type, 'string');
   assert.deepEqual(
     Object.keys(schema['properties']),
-    ['$schema', ...TOP_LEVEL_KEYS],
-    'one property per key, in the order of the registry',
+    ['$schema', ...TOP_LEVEL_KEYS.filter((key) => !isBoardKey(key))],
+    'one property per key that lives in the file, in the order of the registry',
   );
   assert.equal(schema['additionalProperties'], undefined, 'the top level only warns about an unknown key');
-  assert.equal(schema['properties']['lanes'].additionalProperties.additionalProperties, undefined);
-  assert.equal(schema['properties']['usageLimits'].additionalProperties, undefined);
+  assert.equal(schema['properties']['dirs'].additionalProperties.properties.label, undefined, "a label is the board's");
   assert.equal(schema['properties']['agents'].additionalProperties.additionalProperties, false);
   assert.equal(schema['properties']['dirs'].additionalProperties.additionalProperties, false);
   assert.equal(schema['properties']['intakeScripts'].additionalProperties.additionalProperties, false);
   assert.deepEqual(schema['properties']['agents'].additionalProperties.required, ['description', 'tools']);
-  assert.deepEqual(schema['properties']['usageLimits'].properties.priority.enum, ['urgent', 'high', 'normal']);
-  assert.equal(schema['properties']['maxRunHours'].default, 6);
+  assert.equal(schema['properties']['autoUpdate'].default, 'incompatible');
+});
+
+test('the tuning keys and the label of a directory live on the board, everything else in the file', () => {
+  assert.deepEqual(BOARD_KEYS, ['lanes', 'pauseAfterMinutes', 'inactivityMinutes', 'maxRunHours', 'usageLimits']);
+  const onBoard = MACHINE_SETTINGS.filter((setting) => setting.scope === 'board').map((setting) => setting.path);
+  assert.deepEqual(onBoard, [
+    'lanes',
+    'lanes.<name>',
+    'lanes.<name>.slots',
+    'lanes.<name>.default',
+    'pauseAfterMinutes',
+    'inactivityMinutes',
+    'maxRunHours',
+    'dirs.<path>.label',
+    'usageLimits',
+    'usageLimits.fiveHour',
+    'usageLimits.sevenDay',
+    'usageLimits.priority',
+  ]);
+  for (const key of ['machine', 'dirs', 'agents', 'autoUpdate', 'repos', 'defaultCwd', 'titlePrompt', 'intakeScripts'])
+    assert.equal(machineSetting(key)?.scope, 'local', key);
+  for (const path of ['dirs.<path>.repo', 'dirs.<path>.ciIgnore', 'dirs.<path>.default', 'dirs.<path>.lane'])
+    assert.equal(machineSetting(path)?.scope, 'local', `${path} never leaves the machine`);
 });

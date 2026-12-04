@@ -14,6 +14,7 @@ import {
   openFields,
   openNote,
   openPrs,
+  openMachineSettings,
   openSharedAgents,
   openWatches,
   groupIndex,
@@ -27,6 +28,7 @@ import {
   sealInput,
   sealMachineCatalog,
   sealMachineDirs,
+  sealMachineSettings,
   sealMachineUsage,
   sealNote,
   sealPr,
@@ -474,6 +476,28 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
         throw invalid('set-agents', 'the version must be one more than the version it replaces');
       const sealed = await checked('set-agents', () => sealSharedAgents(sealer, document));
       await inner.setAgents({ document: sealed, version: document.version, expectedVersion });
+    },
+    async machineSettingsVersion() {
+      const { supported, version } = await inner.settingsState();
+      return supported ? version : 'unsupported';
+    },
+    async getMachineSettings(machine) {
+      const wire = await inner.getSettings();
+      if (wire === null) return null;
+      const result = await openMachineSettings(openerFor(await getKeys()), machine, wire.version, wire.document);
+      return 'document' in result
+        ? {
+            version: wire.version,
+            document: result.document,
+            ...(result.ignored.length === 0 ? {} : { ignored: result.ignored }),
+          }
+        : { version: wire.version, unreadable: true, problem: result.problem };
+    },
+    async setMachineSettings(machine, document, expectedVersion) {
+      if (expectedVersion !== 0 && document.version !== expectedVersion + 1)
+        throw invalid('set-settings', 'the version must be one more than the version it replaces');
+      const sealed = await checked('set-settings', () => sealMachineSettings(sealer, machine, document));
+      await inner.setSettings({ document: sealed, version: document.version, expectedVersion });
     },
     async pause(id, note) {
       return opened(await inner.pause(id, await noteInput('pause', id, 'system', note.trim())), openTask);

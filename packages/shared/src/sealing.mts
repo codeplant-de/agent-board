@@ -13,6 +13,7 @@
 //   machine.dirs   machine:<name> (the directory list the machine's CLI sends, one JSON document)
 //   machine.catalog machine:<name> (the skills and models the machine's CLI found, one JSON document)
 //   machine.usage  machine:<name> (the usage limits, readings and held tasks the machine's CLI found, one JSON document)
+//   machine.settings machine:<name>:settings:v<version> (the tuning of one machine: lanes, time limits, usage limits and directory labels, one JSON document; see machine-settings-document.mts)
 //   agents.shared  agents:v<version> (every agent definition the user pushed to the board, one JSON document; see sharedAgents.mts)
 //   links          links:v<version> (the link rules the user set in the browser, one JSON document; see linkRules.mts)
 //   note.*         note:<taskId>:<author>:<kind>
@@ -41,8 +42,10 @@ import {
   DIR_LABEL_RULE,
   isAgentName,
   isSafeDirLabel,
+  isSafeLane,
   isSafeTaskId,
   isSafeWorkdir,
+  MACHINE_NAME_RULE,
   NOTE_SUGGESTION_CHARS,
   notePreview,
   UNREADABLE_TITLE,
@@ -254,26 +257,35 @@ export const MAX_MACHINE_DIRS = 200;
 
 /** The one document a machine's list is sealed as, and the bytes its blind index is made of. */
 export const machineDirsJson = (dirs: readonly MachineDir[]): string =>
-  JSON.stringify({ dirs: dirs.map(({ path, label }) => (label === undefined ? { path } : { path, label })) });
+  JSON.stringify({
+    dirs: dirs.map(({ path, label, default: isDefault, lane }) => ({
+      path,
+      ...(label === undefined ? {} : { label }),
+      ...(isDefault === true ? { default: true } : {}),
+      ...(lane === undefined ? {} : { lane }),
+    })),
+  });
 
 /** A machine's `dirs` as the board stores it: the blind index of `dirs:<machine>:<document>`, to tell whether a list changed. */
 export const machineDirsIndex = (keys: Keys, machine: string, dirs: readonly MachineDir[]): Promise<string> =>
   blindIndex(keys, `dirs:${machine}:${machineDirsJson(dirs)}`);
 
-/** Seals the directory list of `machine`; refuses more than the board takes, a path that is not a safe absolute one and a label that is not a safe one. */
+/** Seals the directory list of `machine`; refuses more than the board takes, a path that is not a safe absolute one, and a label or lane that is not a safe one. */
 export async function sealMachineDirs(seal: Sealer, machine: string, dirs: readonly MachineDir[]): Promise<string> {
   if (dirs.length > MAX_MACHINE_DIRS) throw new ContractError(`the list has more than ${MAX_MACHINE_DIRS} directories`);
   if (!dirs.every(({ path }) => isSafeWorkdir(path)))
     throw new ContractError('a listed directory must be an absolute path');
   if (!dirs.every(({ label }) => label === undefined || isSafeDirLabel(label)))
     throw new ContractError(`a directory label must be ${DIR_LABEL_RULE}`);
+  if (!dirs.every(({ lane }) => lane === undefined || isSafeLane(lane)))
+    throw new ContractError(`a directory's lane must be a name of ${MACHINE_NAME_RULE}`);
   return sealChecked(seal, machineDirsBinding(machine), machineDirsJson(dirs), 'the directory list');
 }
 
 /**
  * The directories a machine sent, or undefined when the list is unreadable: it does not open under exactly this machine's
  * binding, is not `{"dirs":[{"path":…}]}`, has more than 200 entries or a path that is not a safe absolute one. An entry's
- * `label` is kept when it is a safe one and dropped otherwise, without losing the list. Other keys are ignored, so a later
+ * `label` and `lane` are kept when they are safe ones and dropped otherwise, without losing the list, and `default` when it is true. Other keys are ignored, so a later
  * CLI can add some. The list is advice for what a form offers and is never acted on.
  */
 export async function openMachineDirs(
@@ -297,7 +309,13 @@ export async function openMachineDirs(
     const path = isRecord(entry) ? entry['path'] : undefined;
     if (!isRecord(entry) || typeof path !== 'string' || !isSafeWorkdir(path)) return undefined;
     const label = entry['label'];
-    opened.push(typeof label === 'string' && isSafeDirLabel(label) ? { path, label } : { path });
+    const lane = entry['lane'];
+    opened.push({
+      path,
+      ...(typeof label === 'string' && isSafeDirLabel(label) ? { label } : {}),
+      ...(entry['default'] === true ? { default: true as const } : {}),
+      ...(typeof lane === 'string' && isSafeLane(lane) ? { lane } : {}),
+    });
   }
   return opened;
 }

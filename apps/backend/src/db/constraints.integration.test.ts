@@ -163,6 +163,12 @@ describe('what the application role can store afterwards', () => {
       insert into machine (name, token_hash, dirs, dirs_index, catalog, catalog_index, usage, usage_index)
       values ('laptop', 'hash', ${o.dirs ?? null}, ${o.dirsIndex ?? null}, ${o.catalog ?? null}, ${o.catalogIndex ?? null}, ${o.usage ?? null}, ${o.usageIndex ?? null})`);
 
+  // Its machine is inserted first: the settings are the machine's.
+  const machineSettings = async (tx: Tx, document: string) => {
+    await machine(tx);
+    await tx.execute(sql`insert into machine_settings (machine, version, document) values ('laptop', 1, ${document})`);
+  };
+
   const sharedAgents = (tx: Tx, document: string) =>
     tx.execute(sql`insert into shared_agents (version, document) values (1, ${document})`);
 
@@ -198,6 +204,11 @@ describe('what the application role can store afterwards', () => {
     ['machine_usage_sealed', 'a plain usage status', (tx) => machine(tx, { usage: '{"windows":{}}' })],
     ['machine_usage_index_blind', 'a plain usage index', (tx) => machine(tx, { usageIndex: 'abcdef' })],
     ['machine_usage_index_blind', 'an envelope as a usage index', (tx) => machine(tx, { usageIndex: ENVELOPE })],
+    [
+      'machine_settings_document_sealed',
+      'plain machine settings',
+      (tx) => machineSettings(tx, '{"version":1,"lanes":{}}'),
+    ],
     ['shared_agents_document_sealed', 'plain shared agents', (tx) => sharedAgents(tx, '{"version":1,"agents":{}}')],
     ['link_rules_document_sealed', 'plain link rules', (tx) => linkRules(tx, '{"version":1,"rules":[]}')],
     ['task_title_sealed', 'a too short envelope', (tx) => task(tx, { title: 'abe1.AAAA' })],
@@ -267,6 +278,9 @@ describe('what the application role can store afterwards', () => {
         usage: ENVELOPE,
         usageIndex: BLIND_INDEX,
       });
+      await tx.execute(
+        sql`insert into machine_settings (machine, version, document) values ('laptop', 1, ${ENVELOPE})`,
+      );
       await sharedAgents(tx, ENVELOPE);
       await linkRules(tx, ENVELOPE);
     });

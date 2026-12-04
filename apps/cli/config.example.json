@@ -1,14 +1,5 @@
 {
   "machine": "laptop",
-  "lanes": {
-    "general": {
-      "slots": 3,
-      "default": true
-    }
-  },
   "defaultCwd": "~",
-  "pauseAfterMinutes": 5,
-  "inactivityMinutes": 15,
-  "maxRunHours": 6,
   "autoUpdate": "incompatible"
 }

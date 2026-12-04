@@ -4,24 +4,36 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { defaultMachineSettings } from '@agent-board/shared';
+import type { MachineSettings } from '@agent-board/shared';
+import type { BoardSettingsState } from './board-settings.mts';
 import {
   ConfigError,
   configWarnings,
+  IGNORED_BOARD_KEY,
+  IGNORED_DIR_LABEL,
+  isIgnoredBoardKeyWarning,
+  isMissingLaneWarning,
   isOverrideWarning,
   isSafeMode,
+  MISSING_LANE,
   loadConfig,
   loadConfigWarnings,
   parseConfig,
   readSecretFile,
   REMOVED_INTAKE,
-  IGNORED_LANE_SKILLS,
   defaultLane,
-  isIgnoredSkillsWarning,
 } from './config.mts';
 
 const valid = {
   repos: { 'cosuno/cosuno': '~/x' },
 };
+
+// The board's settings as this machine applied them, with `overrides` on the defaults.
+const board = (overrides: Partial<MachineSettings> = {}, version = 3): BoardSettingsState => ({
+  version,
+  settings: { ...defaultMachineSettings(), ...overrides },
+});
 
 test('a valid config gets defaults', () => {
   const config = parseConfig(valid);
@@ -44,12 +56,6 @@ test('titlePrompt is optional text of bounded length, kept as written', () => {
 test('invalid configs are refused with a pointed message', () => {
   const cases: [unknown, RegExp][] = [
     ['nope', /top level/],
-    [{ ...valid, inactivityMinutes: 0 }, /inactivityMinutes/],
-    [{ ...valid, lanes: { a: { default: true }, b: { default: true } } }, /lanes a, b are all marked default/],
-    [{ ...valid, lanes: { a: { default: 'yes' } } }, /lanes.a.default must be true or false/],
-    [{ ...valid, lanes: { a: { skills: ['*'] }, b: { skills: ['*'] } } }, /"\*" is in lanes a, b/],
-    [{ ...valid, lanes: { 'a b': { default: true } } }, /lane name/],
-    [{ ...valid, lanes: { a: { default: true, slots: 0 } } }, /lanes.a.slots/],
     [{ ...valid, defaultCwd: 'relative' }, /defaultCwd/],
     [{ ...valid, repos: { bad: '/x' } }, /owner\/name/],
   ];
@@ -67,10 +73,6 @@ test('a machine name that is too long is refused with the limit, and one of 64 c
       error instanceof ConfigError && /1 to 64 characters/.test(error.message) && /65 characters/.test(error.message),
   );
   assert.equal(parseConfig({ ...valid, machine: 'm'.repeat(64) }).machine, 'm'.repeat(64));
-  assert.throws(
-    () => parseConfig({ ...valid, lanes: { ['l'.repeat(65)]: { default: true } } }),
-    (error) => error instanceof ConfigError && /1 to 64 characters/.test(error.message),
-  );
 });
 
 test('only modes 600 and 400 pass', () => {
@@ -123,7 +125,7 @@ test('a missing config.json is the defaults only when the command allows it; any
     assert.deepEqual(loadConfig(path, { optionalConfig: true }).lanes, [{ name: 'general', slots: 3, default: true }]);
     writeFileSync(path, '{ nope');
     assert.throws(() => loadConfig(path, { optionalConfig: true }), /not valid JSON/);
-    writeFileSync(path, '{"lanes": 3}');
+    writeFileSync(path, '{"defaultCwd": 3}');
     assert.throws(() => loadConfig(path, { optionalConfig: true }), ConfigError);
     rmSync(path);
     mkdirSync(path);
@@ -185,35 +187,39 @@ test('a bad dirs entry is refused with a pointed message', () => {
     );
 });
 
-test('a dirs entry takes label, repo, default and lane, and keeps what it is given', () => {
-  const config = parseConfig({
-    ...valid,
-    lanes: { reviews: { slots: 1 }, general: { slots: 1, default: true } },
-    dirs: {
-      '/srv/a': { label: '  Board  ', repo: 'acme/board', default: true, lane: 'reviews' },
-      '/srv/b': { label: 'Other' },
-      '/srv/c': {},
+test('a dirs entry takes repo, default and lane, and its label comes from the board, never from the file', () => {
+  const config = parseConfig(
+    {
+      ...valid,
+      dirs: {
+        '/srv/a': { label: '  Board  ', repo: 'acme/board', default: true, lane: 'reviews' },
+        '/srv/b': { label: 'Other' },
+        '/srv/c': {},
+      },
     },
-  });
+    board({
+      lanes: { reviews: { slots: 1 }, general: { slots: 1, default: true } },
+      labels: { '/srv/a': 'Board label', '/srv/c': 'C' },
+    }),
+  );
   assert.deepEqual(config.dirs, [
-    { path: '/srv/a', label: 'Board', repo: 'acme/board', default: true, lane: 'reviews' },
-    { path: '/srv/b', label: 'Other' },
-    { path: '/srv/c' },
+    { path: '/srv/a', label: 'Board label', repo: 'acme/board', default: true, lane: 'reviews' },
+    { path: '/srv/b' },
+    { path: '/srv/c', label: 'C' },
   ]);
 });
 
-test('a dirs setting is folded into repos, defaultCwd and the lane cwd, and wins over the old key', () => {
-  const lanes = {
-    reviews: { slots: 1, cwd: '/old/reviews' },
-    general: { slots: 1, default: true },
-  };
-  const config = parseConfig({
-    ...valid,
-    defaultCwd: '/old/default',
-    repos: { 'acme/board': '/old/board', 'acme/other': '/srv/other' },
-    lanes,
-    dirs: { '/srv/a': { repo: 'acme/board', default: true, lane: 'reviews' } },
-  });
+test('a dirs setting is folded into repos, defaultCwd and the lane directory, and wins over the old key', () => {
+  const lanes = { reviews: { slots: 1 }, general: { slots: 1, default: true as const } };
+  const config = parseConfig(
+    {
+      ...valid,
+      defaultCwd: '/old/default',
+      repos: { 'acme/board': '/old/board', 'acme/other': '/srv/other' },
+      dirs: { '/srv/a': { repo: 'acme/board', default: true, lane: 'reviews' } },
+    },
+    board({ lanes }),
+  );
   assert.deepEqual(config.repos, { 'acme/board': '/srv/a', 'acme/other': '/srv/other' });
   assert.equal(config.defaultCwd, '/srv/a');
   assert.deepEqual(
@@ -223,26 +229,33 @@ test('a dirs setting is folded into repos, defaultCwd and the lane cwd, and wins
       ['general', undefined],
     ],
   );
-  const without = parseConfig({ ...valid, defaultCwd: '/old/default', lanes, dirs: { '/srv/a': { label: 'A' } } });
+  const without = parseConfig({ ...valid, defaultCwd: '/old/default', dirs: { '/srv/a': {} } }, board({ lanes }));
   assert.equal(without.defaultCwd, '/old/default');
-  assert.equal(without.lanes[0]?.cwd, '/old/reviews');
+  assert.equal(without.lanes[0]?.cwd, undefined);
+});
+
+test('a directory whose lane the board lacks is a warning and routes nothing; the lane may be any name', () => {
+  const raw = { ...valid, dirs: { '/srv/a': { lane: 'gone' }, '/srv/b': { lane: 'reviews' } } };
+  const settings = board({ lanes: { reviews: { slots: 1, default: true } } });
+  const config = parseConfig(raw, settings);
+  assert.deepEqual(
+    config.lanes.map(({ cwd }) => cwd),
+    ['/srv/b'],
+  );
+  assert.deepEqual(configWarnings(raw, settings.settings), [MISSING_LANE('/srv/a', 'gone')]);
+  assert.equal(isMissingLaneWarning(MISSING_LANE('/srv/a', 'gone')), true);
+  assert.deepEqual(configWarnings(raw), [], 'without the board lanes there is nothing to judge by');
+  assert.throws(() => parseConfig({ dirs: { '/a': { lane: 'bad name' } } }), /\.lane must be a lane name/);
 });
 
 test('a bad dirs setting is refused, pointing at the entry and the setting', () => {
-  const lanes = { reviews: { slots: 1 }, other: { slots: 1, default: true } };
   const cases: [Record<string, unknown>, RegExp][] = [
-    [{ '/a': { label: '' } }, /dirs\["\/a"\]\.label must be a label of 1 to 64 characters/],
-    [{ '/a': { label: '   ' } }, /\.label must be a label/],
-    [{ '/a': { label: 'x'.repeat(65) } }, /\.label must be a label/],
-    [{ '/a': { label: 'a\nb' } }, /\.label must be a label/],
-    [{ '/a': { label: 1 } }, /\.label must be a label/],
     [{ '/a': { repo: 'board' } }, /\.repo must look like owner\/name/],
     [{ '/a': { repo: 'a/b/c' } }, /\.repo must look like owner\/name/],
     [{ '/a': { repo: 3 } }, /\.repo must look like owner\/name/],
     [{ '/a': { default: false } }, /\.default must be true \(leave the key out/],
     [{ '/a': { default: 'true' } }, /\.default must be true/],
-    [{ '/a': { lane: 'nope' } }, /\.lane must name a lane of this config \(reviews, other\)/],
-    [{ '/a': { lane: 4 } }, /\.lane must name a lane/],
+    [{ '/a': { lane: 4 } }, /\.lane must be a lane name/],
     [{ '/a': { cwd: '/x' } }, /no setting "cwd" \(it takes label, repo, default, lane, ciIgnore\)/],
     [{ '/a': { repo: 'o/n' }, '/b': { repo: 'o/n' } }, /both set repo "o\/n"/],
     [
@@ -253,79 +266,34 @@ test('a bad dirs setting is refused, pointing at the entry and the setting', () 
   ];
   for (const [dirs, message] of cases)
     assert.throws(
-      () => parseConfig({ ...valid, lanes, dirs }),
+      () => parseConfig({ ...valid, dirs }),
       (error) => error instanceof ConfigError && message.test(error.message),
       JSON.stringify(dirs),
     );
-  assert.doesNotThrow(() =>
-    parseConfig({ ...valid, lanes, dirs: { '/a': { lane: 'reviews' }, '/b': { lane: 'other' } } }),
-  );
+  assert.doesNotThrow(() => parseConfig({ ...valid, dirs: { '/a': { lane: 'reviews' }, '/b': { lane: 'other' } } }));
+});
+
+test('a label left in a dirs entry is not checked, since it is ignored', () => {
+  for (const label of ['', '   ', 'x'.repeat(65), 'a\nb', 1])
+    assert.doesNotThrow(() => parseConfig({ ...valid, dirs: { '/a': { label } } }), JSON.stringify(label));
 });
 
 test('a dirs setting over a different old path is a warning; the same path is none', () => {
   const raw = {
     repos: { 'acme/board': '/old/board', 'acme/same': '~/same' },
     defaultCwd: '/old/default',
-    lanes: { reviews: { default: true, cwd: '/old/reviews' }, deep: { cwd: '/srv/lane' } },
     dirs: {
-      '/srv/a': { repo: 'acme/board', default: true, lane: 'reviews' },
+      '/srv/a': { repo: 'acme/board', default: true },
       [`${homedir()}/same`]: { repo: 'acme/same' },
-      '/srv/lane': { lane: 'deep' },
     },
   };
   assert.deepEqual(configWarnings(raw), [
     'repos.acme/board is overridden by dirs["/srv/a"].repo',
     'defaultCwd is overridden by dirs["/srv/a"].default',
-    'lanes.reviews.cwd is overridden by dirs["/srv/a"].lane',
   ]);
-  assert.deepEqual(
-    configWarnings({ ...raw, repos: {}, defaultCwd: undefined, lanes: { reviews: { default: true } } }),
-    [],
-  );
+  assert.deepEqual(configWarnings({ ...raw, repos: {}, defaultCwd: undefined }), []);
   assert.equal(isOverrideWarning('repos.a/b is overridden by dirs["/x"].repo'), true);
   assert.equal(isOverrideWarning('unknown key "x", ignored'), false);
-});
-
-test('a lane config of the earlier release (skills, no default) still loads: the lane with "*" is the default', () => {
-  const lanes = (raw: unknown) => parseConfig({ ...valid, lanes: raw }).lanes.map(({ name, default: d }) => [name, d]);
-  assert.deepEqual(lanes({ reviews: { skills: ['review-pr'], slots: 2 }, general: { skills: ['*'], slots: 3 } }), [
-    ['reviews', false],
-    ['general', true],
-  ]);
-  assert.deepEqual(lanes({ reviews: { skills: ['review-pr'] }, docs: { skills: ['docs'] } }), [
-    ['reviews', true],
-    ['docs', false],
-  ]);
-});
-
-test('a lane marked default wins over a "*" in skills, which are ignored with a warning', () => {
-  const raw = {
-    lanes: { reviews: { skills: ['*'], default: false }, general: { skills: ['review-pr'], default: true } },
-  };
-  assert.deepEqual(
-    parseConfig(raw).lanes.map(({ name, default: d }) => [name, d]),
-    [
-      ['reviews', false],
-      ['general', true],
-    ],
-  );
-  assert.deepEqual(configWarnings(raw), [IGNORED_LANE_SKILLS('reviews'), IGNORED_LANE_SKILLS('general')]);
-  assert.equal(isIgnoredSkillsWarning(IGNORED_LANE_SKILLS('reviews')), true);
-  assert.equal(isIgnoredSkillsWarning('unknown key "x", ignored'), false);
-});
-
-test('without a lane marked default the first lane is the default, and the mark can move', () => {
-  const marks = (raw: unknown) => parseConfig({ ...valid, lanes: raw }).lanes.map(({ default: d }) => d);
-  assert.deepEqual(marks({ general: { slots: 2 } }), [true]);
-  assert.deepEqual(marks({ a: { slots: 1 }, b: { slots: 1 } }), [true, false]);
-  assert.deepEqual(marks({ a: { default: false }, b: { default: true } }), [false, true]);
-});
-
-test('defaultLane is the lane marked default', () => {
-  assert.equal(
-    defaultLane(parseConfig({ lanes: { a: { slots: 1 }, b: { slots: 1, default: true } } }).lanes).name,
-    'b',
-  );
 });
 
 test('dirs holds at most 200 entries', () => {
@@ -336,17 +304,12 @@ test('dirs holds at most 200 entries', () => {
 });
 
 test('a misspelt key at any level is a warning naming the nearest known key, not an error', () => {
-  const raw = {
-    ...valid,
-    inactivityMinuts: 60,
-    lane: { reviews: { default: true } },
-    lanes: { reviews: { default: true, slot: 2 } },
-  };
+  const raw = { ...valid, inactivityMinuts: 60, lane: { reviews: { default: true } }, autoUpdat: 'never' };
   assert.doesNotThrow(() => parseConfig(raw));
   assert.deepEqual(configWarnings(raw), [
     'unknown key "inactivityMinuts", ignored; did you mean "inactivityMinutes"?',
     'unknown key "lane", ignored; did you mean "lanes"?',
-    'unknown key "lanes.reviews.slot", ignored; did you mean "lanes.reviews.slots"?',
+    'unknown key "autoUpdat", ignored; did you mean "autoUpdate"?',
   ]);
 });
 
@@ -359,7 +322,6 @@ test('an unknown key close to no known one lists the keys of its level', () => {
 test('a config with only known keys, or no object at all, has no warnings', () => {
   assert.deepEqual(configWarnings(valid), []);
   assert.deepEqual(configWarnings({ dirs: { '/srv/a': {} } }), []);
-  assert.deepEqual(configWarnings({ lanes: { a: { default: true, slots: 2, cwd: '~' } } }), []);
   for (const raw of [undefined, null, [], 'x']) assert.deepEqual(configWarnings(raw), []);
 });
 
@@ -370,8 +332,8 @@ test('loadConfigWarnings reads the file and is quiet when it is missing or broke
     assert.deepEqual(loadConfigWarnings(path), []);
     writeFileSync(path, '{ nope');
     assert.deepEqual(loadConfigWarnings(path), []);
-    writeFileSync(path, '{"maxRunHour": 2}');
-    assert.deepEqual(loadConfigWarnings(path), ['unknown key "maxRunHour", ignored; did you mean "maxRunHours"?']);
+    writeFileSync(path, '{"autoUpdat": "never"}');
+    assert.deepEqual(loadConfigWarnings(path), ['unknown key "autoUpdat", ignored; did you mean "autoUpdate"?']);
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -489,44 +451,71 @@ test('an intake key is ignored with a warning that names the replacement, whatev
   assert.equal('intake' in parseConfig({ ...valid, intake: {} }), false);
 });
 
-const limited = (usageLimits: unknown) => parseConfig({ ...valid, usageLimits });
-
-test('usageLimits is absent by default, and a limit without a priority holds all but urgent', () => {
+test('the tuning of the board is what the config applies: lanes, limits and usage limits', () => {
   assert.equal(parseConfig(valid).usageLimits, undefined);
   assert.equal('usageLimits' in parseConfig(valid), false);
-  assert.deepEqual(limited({ fiveHour: 80 }).usageLimits, { fiveHour: 80, priority: 'urgent' });
-  assert.deepEqual(limited({}).usageLimits, { priority: 'urgent' });
-  assert.deepEqual(limited({ fiveHour: 1, sevenDay: 100, priority: 'normal' }).usageLimits, {
-    fiveHour: 1,
-    sevenDay: 100,
-    priority: 'normal',
+  const config = parseConfig(
+    valid,
+    board({
+      lanes: { reviews: { slots: 2 }, general: { slots: 3, default: true } },
+      pauseAfterMinutes: 7,
+      inactivityMinutes: 20,
+      maxRunHours: 9,
+      usageLimits: { fiveHour: 80 },
+    }),
+  );
+  assert.deepEqual(config.lanes, [
+    { name: 'reviews', slots: 2, default: false },
+    { name: 'general', slots: 3, default: true },
+  ]);
+  assert.deepEqual([config.pauseAfterMinutes, config.inactivityMinutes, config.maxRunHours], [7, 20, 9]);
+  assert.deepEqual(config.usageLimits, { fiveHour: 80, priority: 'urgent' });
+  assert.deepEqual(config.boardSettings, { version: 3 });
+  assert.deepEqual(parseConfig(valid).boardSettings, { version: null }, 'no settings applied yet: the defaults');
+  assert.deepEqual(parseConfig(valid, { ...board(), problem: 'refused' }).boardSettings, {
+    version: 3,
+    problem: 'refused',
   });
 });
 
-test('usageLimits refuses wrong types and ranges, and says why low is refused', () => {
-  for (const [input, message] of [
-    ['80', /usageLimits must be an object/],
-    [{ fiveHour: 0 }, /usageLimits.fiveHour must be a whole percent from 1 to 100/],
-    [{ fiveHour: 101 }, /usageLimits.fiveHour/],
-    [{ sevenDay: 80.5 }, /usageLimits.sevenDay/],
-    [{ sevenDay: '80' }, /usageLimits.sevenDay/],
-    [{ priority: 'low' }, /priority must not be low.*nothing would be held/],
-    [{ priority: 'soon' }, /priority must be one of urgent, high, normal/],
-    [{ priority: 3 }, /priority must be one of/],
-  ] as const) {
-    assert.throws(
-      () => limited(input),
-      (error) => error instanceof ConfigError && message.test(error.message),
-      JSON.stringify(input),
-    );
-  }
+test('without a lane marked default the first lane is the default', () => {
+  const marks = (lanes: MachineSettings['lanes']) => parseConfig({}, board({ lanes })).lanes.map(({ default: d }) => d);
+  assert.deepEqual(marks({ general: { slots: 2 } }), [true]);
+  assert.deepEqual(marks({ a: { slots: 1 }, b: { slots: 1 } }), [true, false]);
+  assert.deepEqual(marks({ a: { slots: 1 }, b: { slots: 1, default: true } }), [false, true]);
+  assert.equal(
+    defaultLane(parseConfig({}, board({ lanes: { a: { slots: 1 }, b: { slots: 1, default: true } } })).lanes).name,
+    'b',
+  );
 });
 
-test('an unknown key inside usageLimits is a warning, and usageLimits itself is known', () => {
-  assert.deepEqual(configWarnings({ ...valid, usageLimits: { fiveHour: 80 } }), []);
-  const warnings = configWarnings({ ...valid, usageLimits: { fivehour: 80 } });
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0] ?? '', /usageLimits\.fivehour.*fiveHour/);
+test('a tuning key left in config.json is ignored with a warning, and so is a label', () => {
+  const raw = {
+    ...valid,
+    lanes: { reviews: { slots: 9, cwd: '/x' } },
+    maxRunHours: 99,
+    pauseAfterMinutes: 1,
+    inactivityMinutes: 1,
+    usageLimits: { fiveHour: 1 },
+    dirs: { '/srv/a': { label: 'A' } },
+  };
+  const config = parseConfig(raw);
+  assert.deepEqual(config.lanes, [{ name: 'general', slots: 3, default: true }]);
+  assert.equal(config.maxRunHours, 6);
+  assert.equal(config.usageLimits, undefined);
+  assert.equal(config.dirs?.[0]?.label, undefined);
+  const warnings = configWarnings(raw);
+  assert.deepEqual(warnings, [
+    IGNORED_BOARD_KEY('lanes'),
+    IGNORED_BOARD_KEY('pauseAfterMinutes'),
+    IGNORED_BOARD_KEY('inactivityMinutes'),
+    IGNORED_BOARD_KEY('maxRunHours'),
+    IGNORED_BOARD_KEY('usageLimits'),
+    IGNORED_DIR_LABEL('/srv/a'),
+  ]);
+  assert.ok(warnings.every((warning) => isIgnoredBoardKeyWarning(warning)));
+  assert.equal(isIgnoredBoardKeyWarning('unknown key "x", ignored'), false);
+  assert.match(IGNORED_BOARD_KEY('maxRunHours'), /lives in the settings the board holds for this machine/);
 });
 
 test('a dirs entry takes ciIgnore, a list of 1 to 20 valid check-name patterns', () => {

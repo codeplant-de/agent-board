@@ -16,7 +16,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { BackendError } from '../backend/backend.mts';
+import { defaultMachineSettings } from '@agent-board/shared';
+import type { MachineSettings } from '@agent-board/shared';
+import { BackendError, dryRunBackend } from '../backend/backend.mts';
+import { readBoardSettingsState, writeBoardSettingsState } from '../config/board-settings.mts';
 import { UsageError } from '../cli.mts';
 import type { LinkingContext } from '../cli.mts';
 import { runBoard } from './program.mts';
@@ -83,7 +86,7 @@ function runner(fx: Fixture, cwd: string = fx.root): Run {
   const printed: string[] = [];
   const makeContext = (dryRun: boolean): LinkingContext => ({
     config: CONFIG,
-    backend,
+    backend: dryRun ? dryRunBackend(backend, (line) => printed.push(line)) : backend,
     dryRun,
     taskLink: linkTo,
     print: (line) => printed.push(line),
@@ -102,6 +105,15 @@ function runner(fx: Fixture, cwd: string = fx.root): Run {
 }
 
 const said = (run: Run): string => run.printed.join('\n');
+
+// The board holds `overrides` on the defaults as this machine's settings at `version`, and this machine applied them.
+function holdSettings(run: Run, fx: Fixture, overrides: Partial<MachineSettings> = {}, version = 2): void {
+  const settings = { ...defaultMachineSettings(), ...overrides };
+  run.backend.boardSettings.held = { version, document: { version, ...settings } };
+  writeBoardSettingsState(fx.configFile, { version, settings });
+}
+
+const LANES = { reviews: { slots: 1 }, general: { slots: 1, default: true as const } };
 
 test('the writer changes only the dirs key: other keys keep their values and order, the mode stays, no temp file is left', (context) => {
   const fx = fixture(context, {
@@ -138,9 +150,9 @@ test('the writer refuses a missing file, a file that is not JSON and a config th
   assert.throws(() => changeDirs(broken.configFile, () => [record('/x')]), /not valid JSON/);
   assert.equal(broken.text(), '{ "machine": ');
 
-  const invalid = fixture(context, JSON.stringify({ machine: 'here', lanes: {} }));
-  assert.throws(() => changeDirs(invalid.configFile, () => [record('/x')]), /lanes/);
-  assert.equal(invalid.text(), JSON.stringify({ machine: 'here', lanes: {} }));
+  const invalid = fixture(context, JSON.stringify({ machine: 'here', defaultCwd: 'relative' }));
+  assert.throws(() => changeDirs(invalid.configFile, () => [record('/x')]), /defaultCwd/);
+  assert.equal(invalid.text(), JSON.stringify({ machine: 'here', defaultCwd: 'relative' }));
   assert.deepEqual(readdirSync(join(invalid.root, 'config')), ['config.json']);
 });
 
@@ -308,17 +320,15 @@ test('add --from-config lists what the config routes to, skipping what is missin
   const inside = fx.make('checkout/inner');
   const config = {
     machine: 'here',
-    defaultCwd: fx.home,
-    lanes: { reviews: { slots: 1, cwd: lane }, general: { slots: 1, default: true } },
     repos: { 'a/checkout': checkout, 'a/inner': inside, 'a/gone': join(fx.root, 'gone'), 'a/root': '/' },
+    defaultCwd: lane,
   };
   writeFileSync(fx.configFile, JSON.stringify(config));
   const run = runner(fx);
   await run.go(['dirs', 'add', '--from-config']);
   assert.deepEqual(dirsOf(fx), [lane, checkout]);
   const text = said(run);
-  assert.match(text, /skipped defaultCwd: .*your home directory/);
-  assert.match(text, new RegExp(`listed lane reviews cwd: ${lane}`));
+  assert.match(text, new RegExp(`listed defaultCwd: ${lane}`));
   assert.match(text, new RegExp(`skipped repos a/inner: ${inside} \\(already allowed through ${checkout}\\)`));
   assert.match(text, /skipped repos a\/gone: .*not an existing directory/);
   assert.match(text, /skipped repos a\/root: \/ \(\/ would allow too much/);
@@ -598,27 +608,26 @@ const settingsOf = (fx: Fixture): Record<string, unknown> => (fx.config()['dirs'
 
 test('add and rm keep the settings of the other entries, and their order', async (context) => {
   const fx = fixture(context, {
-    lanes: { reviews: { slots: 1, default: true } },
     dirs: {
-      '/srv/a': { repo: 'acme/a', label: 'A', default: true },
+      '/srv/a': { repo: 'acme/a', default: true },
       '/srv/b': { lane: 'reviews' },
-      '/srv/c': { label: 'C' },
+      '/srv/c': { ciIgnore: ['x'] },
     },
   });
   const added = fx.make('added');
   const run = runner(fx);
   await run.go(['dirs', 'add', added]);
   assert.deepEqual(settingsOf(fx), {
-    '/srv/a': { repo: 'acme/a', label: 'A', default: true },
+    '/srv/a': { repo: 'acme/a', default: true },
     '/srv/b': { lane: 'reviews' },
-    '/srv/c': { label: 'C' },
+    '/srv/c': { ciIgnore: ['x'] },
     [added]: {},
   });
-  assert.deepEqual(Object.keys(settingsOf(fx)['/srv/a'] as object), ['repo', 'label', 'default']);
+  assert.deepEqual(Object.keys(settingsOf(fx)['/srv/a'] as object), ['repo', 'default']);
   await run.go(['dirs', 'rm', '--force', '/srv/b']);
   assert.deepEqual(settingsOf(fx), {
-    '/srv/a': { repo: 'acme/a', label: 'A', default: true },
-    '/srv/c': { label: 'C' },
+    '/srv/a': { repo: 'acme/a', default: true },
+    '/srv/c': { ciIgnore: ['x'] },
     [added]: {},
   });
   const other = fx.make('other');
@@ -632,28 +641,69 @@ test('set writes one setting of one listed directory, and says so when it is the
   const b = fx.make('b');
   const run = runner(fx, a);
   listDirs(fx, run, [a, b]);
-  await run.go(['dirs', 'set', 'label', '  Board  ']);
-  assert.deepEqual(settingsOf(fx), { [a]: { label: 'Board' }, [b]: {} });
-  assert.match(said(run), /set label of /);
   await run.go(['dirs', 'set', 'repo', 'acme/board', b]);
-  await run.go(['dirs', 'set', 'label', 'Renamed']);
-  assert.deepEqual(settingsOf(fx), { [a]: { label: 'Renamed' }, [b]: { repo: 'acme/board' } });
+  assert.deepEqual(settingsOf(fx), { [a]: {}, [b]: { repo: 'acme/board' } });
+  assert.match(said(run), /set repo of /);
   const before = fx.text();
   run.printed.length = 0;
-  await run.go(['dirs', 'set', 'label', 'Renamed']);
+  await run.go(['dirs', 'set', 'repo', 'acme/board', b]);
   assert.equal(fx.text(), before);
-  assert.match(said(run), /already has label=Renamed/);
-  assert.deepEqual(written(run.backend), [`dirs here: ${a}=Board,${b}`, `dirs here: ${a}=Renamed,${b}`]);
+  assert.match(said(run), /already has repo=acme\/board/);
+});
+
+test('set label saves the board settings, keyed by the path, and leaves config.json alone', async (context) => {
+  const fx = fixture(context, {});
+  const a = fx.make('a');
+  const b = fx.make('b');
+  const run = runner(fx, a);
+  listDirs(fx, run, [a, b]);
+  holdSettings(run, fx, { labels: { [b]: 'Other' } }, 5);
+  const before = fx.text();
+  await run.go(['dirs', 'set', 'label', '  Board  ']);
+  assert.equal(fx.text(), before);
+  const held = run.backend.boardSettings.held;
+  assert.ok(held !== null && 'document' in held);
+  assert.equal(held.version, 6);
+  assert.deepEqual(held.document.labels, { [b]: 'Other', [a]: 'Board' });
+  assert.equal(readBoardSettingsState(fx.configFile).version, 6);
+  assert.match(said(run), /set label of .* on the board \(settings v6\)/);
+  assert.deepEqual(written(run.backend).at(-1), `dirs here: ${a}=Board,${b}=Other`);
+  run.printed.length = 0;
+  await run.go(['dirs', 'set', 'label', 'Board']);
+  assert.match(said(run), /already has label=Board/);
+  await run.go(['dirs', 'unset', 'label', b]);
+  const after = run.backend.boardSettings.held;
+  assert.ok(after !== null && 'document' in after);
+  assert.deepEqual(after.document.labels, { [a]: 'Board' });
+  assert.equal(after.version, 7);
+  await run.go(['dirs']);
+  assert.ok(said(run).includes(`${a}  label=Board`));
+});
+
+test('set label on a board without settings imports config.json first; a lost race writes nothing', async (context) => {
+  const fx = fixture(context, { maxRunHours: 3 });
+  const a = fx.make('a');
+  const run = runner(fx, a);
+  listDirs(fx, run, [a]);
+  await run.go(['dirs', 'set', 'label', 'A']);
+  const held = run.backend.boardSettings.held;
+  assert.ok(held !== null && 'document' in held);
+  assert.equal(held.version, 2);
+  assert.equal(held.document.maxRunHours, 3, 'the import kept the limit of the file');
+  assert.deepEqual(held.document.labels, { [a]: 'A' });
+  assert.equal('maxRunHours' in fx.config(), false);
+  run.backend.boardSettings.conflicts = 1;
+  await assert.rejects(run.go(['dirs', 'set', 'label', 'B']), /changed while this ran.*nothing was written/);
+  assert.deepEqual(readBoardSettingsState(fx.configFile).settings.labels, { [a]: 'A' });
 });
 
 test('set default and set lane are refused on a second directory, naming the first, and lane must exist', async (context) => {
-  const fx = fixture(context, {
-    lanes: { reviews: { slots: 1 }, general: { slots: 1, default: true } },
-  });
+  const fx = fixture(context, {});
   const a = fx.make('a');
   const b = fx.make('b');
   const run = runner(fx);
   listDirs(fx, run, [a, b]);
+  holdSettings(run, fx, { lanes: LANES });
   await run.go(['dirs', 'set', 'default', 'true', a]);
   await run.go(['dirs', 'set', 'lane', 'reviews', a]);
   await run.go(['dirs', 'set', 'repo', 'o/n', a]);
@@ -668,7 +718,7 @@ test('set default and set lane are refused on a second directory, naming the fir
   await assert.rejects(run.go(['dirs', 'set', 'repo', 'o/n', b]), /has repo o\/n already/);
   await assert.rejects(
     run.go(['dirs', 'set', 'lane', 'nope', b]),
-    /lane must name a lane of this config \(reviews, general\)/,
+    /lane must name a lane of this machine's settings on the board \(reviews, general\)/,
   );
   await run.go(['dirs', 'set', 'lane', 'general', b]);
   assert.deepEqual(settingsOf(fx), { [a]: { default: true, lane: 'reviews', repo: 'o/n' }, [b]: { lane: 'general' } });
@@ -703,14 +753,16 @@ test('unset removes one setting, says so when it is not set, and leaves the othe
   const a = fx.make('a');
   const run = runner(fx, a);
   listDirs(fx, run, [a]);
-  await run.go(['dirs', 'set', 'label', 'A']);
+  await run.go(['dirs', 'set', 'ciIgnore', 'x']);
   await run.go(['dirs', 'set', 'repo', 'o/n']);
-  await run.go(['dirs', 'unset', 'label']);
+  await run.go(['dirs', 'unset', 'ciIgnore']);
   assert.deepEqual(settingsOf(fx), { [a]: { repo: 'o/n' } });
   const before = fx.text();
   run.printed.length = 0;
-  await run.go(['dirs', 'unset', 'label']);
+  await run.go(['dirs', 'unset', 'ciIgnore']);
   assert.equal(fx.text(), before);
+  assert.match(said(run), /has no ciIgnore/);
+  await run.go(['dirs', 'unset', 'label']);
   assert.match(said(run), /has no label/);
   await run.go(['dirs', 'unset', 'repo', a]);
   assert.deepEqual(settingsOf(fx), { [a]: {} });
@@ -723,30 +775,30 @@ test('set and unset refuse inside a board run, and a dry run writes and sends no
   const a = fx.make('a');
   const run = runner(fx, a);
   listDirs(fx, run, [a]);
+  holdSettings(run, fx);
   const inRun = { env: { AGENT_BOARD_TASK: 'Zt0Test1', AGENT_BOARD_CONFIG_DIR: join(fx.root, 'config') } };
   await assert.rejects(run.go(['dirs', 'set', 'label', 'A'], inRun), /not available inside a board run/);
   await assert.rejects(run.go(['dirs', 'unset', 'label'], inRun), /not available inside a board run/);
   const before = fx.text();
+  const writes = [...run.backend.writes];
   await run.go(['dirs', 'set', 'label', 'A', '--dry-run']);
-  assert.match(said(run), /DRY set label of /);
-  await run.go(['dirs', 'set', 'label', 'A']);
-  const set = fx.text();
-  await run.go(['dirs', 'unset', 'label', '--dry-run']);
-  assert.match(said(run), /DRY unset label of /);
-  assert.notEqual(before, set);
-  assert.equal(fx.text(), set);
-  assert.deepEqual(written(run.backend), [`dirs here: ${a}=A`]);
+  assert.match(said(run), /DRY set-settings here v3 \(replacing v2\)/);
+  await run.go(['dirs', 'set', 'repo', 'o/n', '--dry-run']);
+  assert.match(said(run), /DRY set repo of /);
+  assert.equal(fx.text(), before);
+  assert.deepEqual(run.backend.writes, writes);
+  assert.equal(readBoardSettingsState(fx.configFile).version, 2);
 });
 
 test('list shows the settings of each entry on its line', async (context) => {
   const fx = fixture(context, {
-    lanes: { reviews: { slots: 1, default: true } },
     dirs: {
-      '/srv/a': { lane: 'reviews', default: true, repo: 'acme/a', label: 'Board' },
+      '/srv/a': { lane: 'reviews', default: true, repo: 'acme/a' },
       '/srv/b': {},
     },
   });
   const run = runner(fx);
+  holdSettings(run, fx, { lanes: { reviews: { slots: 1, default: true } }, labels: { '/srv/a': 'Board' } });
   await run.go(['dirs']);
   assert.deepEqual(run.printed.slice(1), [
     '  /srv/a  missing  label=Board  repo=acme/a  default  lane=reviews',
@@ -756,14 +808,17 @@ test('list shows the settings of each entry on its line', async (context) => {
 
 test('rm says which of repo, default and lane go with the entry, and nothing for a label alone', async (context) => {
   const fx = fixture(context, {
-    lanes: { reviews: { slots: 1, default: true } },
     dirs: {
-      '/srv/a': { repo: 'acme/a', default: true, lane: 'reviews', label: 'A' },
-      '/srv/b': { label: 'B' },
+      '/srv/a': { repo: 'acme/a', default: true, lane: 'reviews' },
+      '/srv/b': {},
       '/srv/c': { repo: 'o/n' },
     },
   });
   const run = runner(fx);
+  holdSettings(run, fx, {
+    lanes: { reviews: { slots: 1, default: true } },
+    labels: { '/srv/a': 'A', '/srv/b': 'B' },
+  });
   await run.go(['dirs', 'rm', '--force', '/srv/a']);
   assert.match(
     said(run),
@@ -892,22 +947,22 @@ test('re-adding a listed directory sets or corrects its repo and keeps its other
   const fx = fixture(context, {});
   const app = checkout(fx, 'app', 'git@github.com:acme/app.git');
   await runner(fx).go(['dirs', 'add', '--no-repo', app]);
-  await runner(fx).go(['dirs', 'set', 'label', 'App', app]);
+  await runner(fx).go(['dirs', 'set', 'ciIgnore', 'x', app]);
   await runner(fx).go(['dirs', 'set', 'default', 'true', app]);
   const noRepo = runner(fx);
   await noRepo.go(['dirs', 'add', '--no-repo', app]);
   assert.match(said(noRepo), /already listed/);
-  assert.deepEqual(entryOf(fx, app), { label: 'App', default: true });
+  assert.deepEqual(entryOf(fx, app), { ciIgnore: ['x'], default: true });
 
   const dry = runner(fx);
   await dry.go(['--dry-run', 'dirs', 'add', app]);
   assert.match(said(dry), /would set repo of .*: acme\/app/);
-  assert.deepEqual(entryOf(fx, app), { label: 'App', default: true });
+  assert.deepEqual(entryOf(fx, app), { ciIgnore: ['x'], default: true });
 
   const set = runner(fx);
   await set.go(['dirs', 'add', app]);
   assert.match(said(set), new RegExp(`set repo of ${app}: acme/app`));
-  assert.deepEqual(entryOf(fx, app), { label: 'App', default: true, repo: 'acme/app' });
+  assert.deepEqual(entryOf(fx, app), { ciIgnore: ['x'], default: true, repo: 'acme/app' });
 
   const same = runner(fx);
   await same.go(['dirs', 'add', app]);
@@ -921,7 +976,7 @@ test('re-adding a listed directory sets or corrects its repo and keeps its other
   const changed = runner(fx);
   await changed.go(['dirs', 'add', app]);
   assert.match(said(changed), new RegExp(`changed repo of ${app}: old/name \u2192 acme/app`));
-  assert.deepEqual(entryOf(fx, app), { label: 'App', default: true, repo: 'acme/app' });
+  assert.deepEqual(entryOf(fx, app), { ciIgnore: ['x'], default: true, repo: 'acme/app' });
 });
 
 test('re-adding keeps the entry and says why when another entry or repos has the repo', async (context) => {
@@ -979,8 +1034,7 @@ test('add --from-config sets repo of each checkout it lists, once per repo, and 
   const config = {
     machine: 'here',
     defaultCwd: fx.home,
-    lanes: { reviews: { skills: ['/review-pr'], slots: 1, cwd: lane }, general: { skills: ['*'], slots: 1 } },
-    repos: { 'acme/one': one, 'acme/twin': twin },
+    repos: { 'acme/one': one, 'acme/twin': twin, 'acme/lane': lane },
   };
   writeFileSync(fx.configFile, JSON.stringify(config));
   const run = runner(fx);

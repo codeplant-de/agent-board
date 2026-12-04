@@ -1,9 +1,28 @@
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
-import { MACHINE_SETTINGS, childKeys, isNamedEntry, isRecord, limitsOf, settingOfKey } from '@agent-board/shared';
-import type { Backend, MachineSetting } from '@agent-board/shared';
+import {
+  ContractError,
+  MACHINE_SETTINGS,
+  childKeys,
+  isBoardKey,
+  isNamedEntry,
+  isRecord,
+  limitsOf,
+  parseMachineSettings,
+  settingOfKey,
+} from '@agent-board/shared';
+import type { Backend, MachineSetting, MachineSettings } from '@agent-board/shared';
 import { UsageError } from '../cli.mts';
-import { ConfigError, DEFAULT_LANES, TOP_KEYS, configWarnings, nearestKey, parseConfig } from '../config/config.mts';
+import { readBoardSettingsState } from '../config/board-settings.mts';
+import type { BoardSettingsState } from '../config/board-settings.mts';
+import {
+  ConfigError,
+  TOP_KEYS,
+  configWarnings,
+  isMissingLaneWarning,
+  nearestKey,
+  parseConfig,
+} from '../config/config.mts';
 import type { Config } from '../config/config.mts';
 import { configTarget, readConfigFile, readConfigText, writeConfigFile } from '../config/config-file.mts';
 import { UNCOVERED_HINT, isAllowedDir, isDirectory, routedDirs } from '../config/dirs.mts';
@@ -11,6 +30,8 @@ import { SCHEMA_REF, configSchema, configSchemaText, schemaFileOf } from '../con
 import { plainLine } from '../output/terminal.mts';
 import { errorText } from '../output/text.mts';
 import { reportDirsSync } from './dirs.mts';
+import { currentBoardSettings, saveBoardSettings } from './settings-write.mts';
+import type { SettingsWriteDeps } from './settings-write.mts';
 
 export interface ConfigDeps {
   configFile: string;
@@ -18,8 +39,11 @@ export interface ConfigDeps {
   print: (line: string) => void;
   // JSON on stdout alone, for `show --json`.
   printJson: (value: unknown) => void;
-  // A change to `dirs` is sent to the board like `board dirs` does.
-  backend: Pick<Backend, 'checkDirs' | 'setDirs'>;
+  // A change to `dirs` is sent to the board like `board dirs` does; the tuning keys are read from and saved to the board.
+  backend: Pick<
+    Backend,
+    'checkDirs' | 'setDirs' | 'machineSettingsVersion' | 'getMachineSettings' | 'setMachineSettings'
+  >;
   // $VISUAL, else $EDITOR: the command line of the editor, read by the shell, or undefined when neither is set.
   editor: string | undefined;
   // Whether stdin is a terminal, which an editor needs.
@@ -28,20 +52,13 @@ export interface ConfigDeps {
   runEditor: (argv: string[]) => number | undefined;
 }
 
-// The settings with a default of their own, which `get` answers for when the file leaves them out.
-const DEFAULTED = [
-  'machine',
-  'defaultCwd',
-  'pauseAfterMinutes',
-  'inactivityMinutes',
-  'maxRunHours',
-  'autoUpdate',
-] as const;
+// The settings of the file with a default of their own, which `get` answers for when the file leaves them out.
+const DEFAULTED = ['machine', 'defaultCwd', 'autoUpdate'] as const;
 type Defaulted = (typeof DEFAULTED)[number];
 const isDefaulted = (key: string): key is Defaulted => DEFAULTED.some((name) => name === key);
 
 const DIRS_POINTER =
-  'the entries of dirs are changed with "board dirs" (add, rm, set, unset); "board config set dirs <json>" replaces the whole list';
+  'the entries of dirs are changed with "board dirs" (add, rm, set, unset), a label too (it lives on the board); "board config set dirs <json>" replaces the whole list';
 
 const shown = (text: string): string => plainLine(text).slice(0, 80);
 const compact = (value: unknown): string => plainLine(JSON.stringify(value) ?? 'undefined');
@@ -49,6 +66,8 @@ const compact = (value: unknown): string => plainLine(JSON.stringify(value) ?? '
 function warn(deps: Pick<ConfigDeps, 'print'>, line: string): void {
   deps.print(`warning: ${plainLine(line)}`);
 }
+
+const boardOf = (deps: Pick<ConfigDeps, 'configFile'>): BoardSettingsState => readBoardSettingsState(deps.configFile);
 
 // What a typed key means as a path into the document. A name that holds dots (a lane, a `dirs` path, `owner/name.js` under
 // `repos`) is told from the dots between names by what the document has: the longest key that fits wins.
@@ -128,18 +147,23 @@ function brokenRoutes(config: Config, known: Config | undefined): string[] {
  * default, an agent that would not load is refused because a task naming it would fail closed, and a route that was fine and
  * now is not a directory or not in the `dirs` list is refused because the work sent there would stop in Needs me.
  */
-function refusal(before: Config, beforeRaw: unknown, after: Record<string, unknown>): string | undefined {
+function refusal(
+  before: Config,
+  beforeRaw: unknown,
+  after: Record<string, unknown>,
+  board: BoardSettingsState,
+): string | undefined {
   let config: Config;
   try {
-    config = parseConfig(after);
+    config = parseConfig(after, board);
   } catch (error) {
     if (error instanceof ConfigError) return error.message;
     throw error;
   }
   const brokenAgent = Object.keys(config.agentErrors).find((name) => !(name in before.agentErrors));
   if (brokenAgent !== undefined) return config.agentErrors[brokenAgent];
-  const known = configWarnings(beforeRaw);
-  const unknown = configWarnings(after).find(
+  const known = configWarnings(beforeRaw, board.settings);
+  const unknown = configWarnings(after, board.settings).find(
     (warning) => warning.startsWith('unknown key') && !known.includes(warning),
   );
   return unknown ?? brokenRoutes(config, before)[0];
@@ -192,27 +216,58 @@ async function afterChange(
 
 const label = (name: string): string => name.padEnd(19);
 
+// Where a key's value comes from: the board's settings (at the version applied), the file, or the default.
+const boardSource = (board: BoardSettingsState): string =>
+  board.version === null ? '(default)' : `(board v${board.version})`;
+
 function lineOf(config: Config, raw: Record<string, unknown>, key: Defaulted): string {
   const value = config[key];
   const fromDirs = key === 'defaultCwd' && config.dirs?.some((entry) => entry.default === true) === true;
-  const origin = key in raw ? '' : fromDirs ? '  (from dirs)' : '  (default)';
+  const origin = key in raw ? '  (local)' : fromDirs ? '  (from dirs)' : '  (default)';
   return `${label(key)}${plainLine(String(value))}${origin}`;
+}
+
+/** The settings the board holds for this machine as the file's own keys write them: the tuning keys, without the labels. */
+function boardDocument(settings: MachineSettings): Record<string, unknown> {
+  const { labels: _labels, usageLimits, ...rest } = settings;
+  return { ...rest, ...(usageLimits === undefined ? {} : { usageLimits }) };
 }
 
 export function configShow(deps: ConfigDeps, flags: { json?: boolean } = {}): void {
   const { raw } = readConfigFile(deps.configFile);
+  const board = boardOf(deps);
   if (flags.json) {
-    deps.printJson(raw);
+    const local = Object.fromEntries(Object.entries(raw).filter(([key]) => !isBoardKey(key)));
+    deps.printJson({ ...local, ...boardDocument(board.settings) });
     return;
   }
-  const config = parseConfig(raw);
+  const config = parseConfig(raw, board);
+  const source = boardSource(board);
   deps.print(plainLine(deps.configFile));
-  for (const key of DEFAULTED) deps.print(lineOf(config, raw, key));
-  deps.print(`${label('lanes')}${'lanes' in raw ? '' : '(default)'}`.trimEnd());
+  deps.print(lineOf(config, raw, 'machine'));
+  deps.print(lineOf(config, raw, 'defaultCwd'));
+  for (const key of ['pauseAfterMinutes', 'inactivityMinutes', 'maxRunHours'] as const)
+    deps.print(`${label(key)}${config[key]}  ${source}`);
+  deps.print(lineOf(config, raw, 'autoUpdate'));
+  deps.print(`${label('lanes')}${source}`);
   for (const lane of config.lanes)
     deps.print(
-      `  ${plainLine(lane.name)}  slots ${lane.slots}${lane.default ? '  default' : ''}${lane.cwd === undefined ? '' : `  cwd ${plainLine(lane.cwd)}`}`,
+      `  ${plainLine(lane.name)}  slots ${lane.slots}${lane.default ? '  default' : ''}${lane.cwd === undefined ? '' : `  dir ${plainLine(lane.cwd)}`}`,
     );
+  const limits = config.usageLimits;
+  deps.print(
+    `${label('usageLimits')}${
+      limits === undefined
+        ? `none  ${source}`
+        : `${[
+            limits.fiveHour === undefined ? undefined : `5-hour ${limits.fiveHour}%`,
+            limits.sevenDay === undefined ? undefined : `7-day ${limits.sevenDay}%`,
+            `holds below ${limits.priority}`,
+          ]
+            .filter((part) => part !== undefined)
+            .join(', ')}  ${source}`
+    }`,
+  );
   const repos = Object.entries(config.repos);
   deps.print(`${label('repos')}${repos.length === 0 ? 'none' : ''}`.trimEnd());
   for (const [repo, dir] of repos) deps.print(`  ${plainLine(repo)}  ${plainLine(dir)}`);
@@ -225,11 +280,21 @@ export function configShow(deps: ConfigDeps, flags: { json?: boolean } = {}): vo
   deps.print(
     `${label('dirs')}${config.dirs === undefined ? 'not set: workers on this machine may run in any directory' : `${config.dirs.length} listed, enforced: workers run only in them`}  ("board dirs" shows and changes them)`,
   );
-  for (const warning of configWarnings(raw)) warn(deps, warning);
+  if (board.version === null)
+    deps.print(
+      'no settings from the board are applied yet: the defaults apply until the next dispatch tick imports the tuning keys of config.json',
+    );
+  if (board.problem !== undefined) warn(deps, `the board's newer settings are not applied: ${board.problem}`);
+  for (const warning of configWarnings(raw, board.settings)) warn(deps, warning);
 }
 
 export function configGet(deps: ConfigDeps, key: string): void {
-  const { raw } = readConfigFile(deps.configFile);
+  const { raw: file } = readConfigFile(deps.configFile);
+  const board = boardOf(deps);
+  const [first] = key.split('.');
+  const onBoard = first !== undefined && isBoardKey(first);
+  // A tuning key is read from the settings this machine applied, not from the file, which no longer holds it.
+  const raw = onBoard ? boardDocument(board.settings) : file;
   const path = checkedPath(raw, key);
   const found = valueAt(raw, path);
   if (found.found) {
@@ -238,19 +303,15 @@ export function configGet(deps: ConfigDeps, key: string): void {
   }
   const [top] = path;
   if (path.length === 1 && top !== undefined && isDefaulted(top)) {
-    deps.print(bare(parseConfig(raw)[top]));
+    deps.print(bare(parseConfig(raw, board)[top]));
     return;
   }
-  if (path.length === 1 && top === 'lanes') {
-    deps.print(bare(defaultLanesInFile()));
-    return;
-  }
-  throw new UsageError(`${shown(key)} is not set in ${plainLine(deps.configFile)}`);
+  throw new UsageError(
+    onBoard
+      ? `${shown(key)} is not set in the board's settings of this machine`
+      : `${shown(key)} is not set in ${plainLine(deps.configFile)}`,
+  );
 }
-
-// The default lanes the way config.json spells them: an object by lane name.
-const defaultLanesInFile = (): Record<string, unknown> =>
-  Object.fromEntries(DEFAULT_LANES.map(({ name, ...lane }) => [name, lane]));
 
 function guardWrite(path: string[]): void {
   if (path[0] === 'dirs' && path.length > 1) throw new UsageError(DIRS_POINTER);
@@ -295,34 +356,129 @@ function write(deps: ConfigDeps, line: string, next: Record<string, unknown>, mo
   else writeConfigFile(deps.configFile, next, mode);
 }
 
+const isTuningKey = (key: string): boolean => {
+  const [first] = key.split('.');
+  return first !== undefined && isBoardKey(first);
+};
+
+function settingsDeps(deps: ConfigDeps, config: Config): SettingsWriteDeps {
+  return {
+    backend: deps.backend,
+    machine: config.machine,
+    configFile: deps.configFile,
+    dryRun: deps.dryRun,
+    print: deps.print,
+  };
+}
+
+/** What stops `next` from replacing the board's settings, or undefined: the whole document is checked, the labels it keeps included. */
+function settingsRefusal(current: MachineSettings, next: Record<string, unknown>): string | undefined {
+  try {
+    parseMachineSettings({ ...next, labels: current.labels });
+    return undefined;
+  } catch (error) {
+    if (error instanceof ContractError) return error.message;
+    throw error;
+  }
+}
+
+const settingsOf = (current: MachineSettings, next: Record<string, unknown>): MachineSettings =>
+  parseMachineSettings({ ...next, labels: current.labels });
+
+// What saving new settings means for this machine: the limits reach runs that are going, the rest counts from the next claim.
+function noteSettingsChange(deps: ConfigDeps, before: MachineSettings, after: MachineSettings, version: number): void {
+  const moved = LIMITS.filter(({ key }) => before[key] !== after[key]);
+  deps.print(
+    `saved settings v${version} on the board; this machine applies them from its next dispatch tick, as every other machine of the board does`,
+  );
+  if (moved.length > 0)
+    deps.print(
+      `the dispatcher applies the new ${moved.map(({ key, effect }) => `${key} (${effect})`).join(' and ')} to runs that are already going from its next tick`,
+    );
+  deps.print(
+    'the lanes and slots count from the next claim; a run that is already going keeps the other settings it started with',
+  );
+}
+
+function warnMissingLanes(deps: ConfigDeps, raw: Record<string, unknown>, after: MachineSettings): void {
+  for (const warning of configWarnings(raw, after).filter(isMissingLaneWarning)) warn(deps, warning);
+}
+
+async function setOnBoard(deps: ConfigDeps, key: string, change: { text: string } | { unset: true }): Promise<void> {
+  const { raw: file } = readConfigFile(deps.configFile);
+  const board = boardOf(deps);
+  const config = parseConfig(file, board);
+  const write = settingsDeps(deps, config);
+  const current = await currentBoardSettings(write);
+  const document = boardDocument(current.settings);
+  const path = checkedPath(document, key);
+  const name = shown(path.join('.'));
+  let next: Record<string, unknown>;
+  if ('unset' in change) {
+    if (!valueAt(document, path).found) {
+      deps.print(`${name} is not set`);
+      return;
+    }
+    next = withoutValue(document, path);
+  } else {
+    const value = parseValue(change.text);
+    const held = valueAt(document, path);
+    if (held.found && isDeepStrictEqual(held.value, value)) {
+      deps.print(`${name} is already ${compact(value)}`);
+      return;
+    }
+    next = withValue(document, path, value);
+  }
+  const problem = settingsRefusal(current.settings, next);
+  const verb =
+    'unset' in change
+      ? `${name} cannot be removed`
+      : `${name} cannot be ${compact(parseValue(change.text)).slice(0, 80)}`;
+  if (problem !== undefined) refuse(`${verb}: ${problem}`);
+  const after = settingsOf(current.settings, next);
+  if (isDeepStrictEqual(after, current.settings)) {
+    deps.print(`${name} is already ${'unset' in change ? 'at its default' : 'that'}`);
+    return;
+  }
+  const version = await saveBoardSettings(write, current, after);
+  if (deps.dryRun) return;
+  deps.print(
+    'unset' in change
+      ? `unset ${name}; the default applies again`
+      : `set ${name} to ${compact(parseValue(change.text))}`,
+  );
+  noteSettingsChange(deps, current.settings, after, version);
+  warnMissingLanes(deps, file, after);
+}
+
 export async function configSet(deps: ConfigDeps, key: string, text: string): Promise<void> {
+  if (isTuningKey(key)) return setOnBoard(deps, key, { text });
   const { raw: file, mode } = readConfigFile(deps.configFile);
-  const before = parseConfig(file);
+  const board = boardOf(deps);
+  const before = parseConfig(file, board);
   // Writing one lane into a file without lanes would leave that lane alone, so the default lane is written out first.
-  const writesDefaultLanes = key.startsWith('lanes.') && !('lanes' in file);
-  const raw = writesDefaultLanes ? { ...file, lanes: defaultLanesInFile() } : file;
-  const path = checkedPath(raw, key);
+  const path = checkedPath(file, key);
   guardWrite(path);
   const value = parseValue(text);
-  const current = valueAt(raw, path);
+  const current = valueAt(file, path);
   const name = shown(path.join('.'));
   if (current.found && isDeepStrictEqual(current.value, value)) {
     deps.print(`${name} is already ${compact(value)}`);
     return;
   }
-  const next = withValue(raw, path, value);
-  const problem = refusal(before, file, next);
+  const next = withValue(file, path, value);
+  const problem = refusal(before, file, next, board);
   if (problem !== undefined) refuse(`${name} cannot be ${compact(value).slice(0, 80)}: ${problem}`);
   write(deps, `set ${name} to ${compact(value)}`, next, mode);
   if (!deps.dryRun) deps.print(`set ${name} to ${compact(value)}`);
-  if (writesDefaultLanes)
-    deps.print(`the default lane ${DEFAULT_LANES.map(({ name: lane }) => lane).join(', ')} is written out too`);
-  await afterChange(deps, { raw: file, config: before }, { raw: next, config: parseConfig(next) });
+  await afterChange(deps, { raw: file, config: before }, { raw: next, config: parseConfig(next, board) });
 }
 
 export async function configUnset(deps: ConfigDeps, key: string): Promise<void> {
+  if (isTuningKey(key)) return setOnBoard(deps, key, { unset: true });
   const { raw, mode } = readConfigFile(deps.configFile);
-  const before = parseConfig(raw);
+  const board = boardOf(deps);
+  const before = parseConfig(raw, board);
   const path = checkedPath(raw, key);
   guardWrite(path);
   const name = shown(path.join('.'));
@@ -331,11 +487,11 @@ export async function configUnset(deps: ConfigDeps, key: string): Promise<void> 
     return;
   }
   const next = withoutValue(raw, path);
-  const problem = refusal(before, raw, next);
+  const problem = refusal(before, raw, next, board);
   if (problem !== undefined) refuse(`${name} cannot be removed: ${problem}`);
   write(deps, `unset ${name}`, next, mode);
   if (!deps.dryRun) deps.print(`unset ${name}; the default applies again`);
-  await afterChange(deps, { raw, config: before }, { raw: next, config: parseConfig(next) });
+  await afterChange(deps, { raw, config: before }, { raw: next, config: parseConfig(next, board) });
 }
 
 export function configPath(deps: Pick<ConfigDeps, 'configFile' | 'print'>): void {
@@ -343,7 +499,7 @@ export function configPath(deps: Pick<ConfigDeps, 'configFile' | 'print'>): void
 }
 
 // The text a hand-edited config.json would have to be, or why it is not.
-function editedConfig(text: string): { raw: Record<string, unknown>; config: Config } {
+function editedConfig(text: string, board: BoardSettingsState): { raw: Record<string, unknown>; config: Config } {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -351,13 +507,13 @@ function editedConfig(text: string): { raw: Record<string, unknown>; config: Con
     throw new ConfigError(`it is not valid JSON (${errorText(error).slice(0, 120)})`);
   }
   if (!isRecord(raw)) throw new ConfigError('its top level must be an object');
-  return { raw, config: parseConfig(raw) };
+  return { raw, config: parseConfig(raw, board) };
 }
 
 function readableBefore(configFile: string): { raw: Record<string, unknown>; config: Config } | undefined {
   try {
     const { raw } = readConfigFile(configFile);
-    return { raw, config: parseConfig(raw) };
+    return { raw, config: parseConfig(raw, readBoardSettingsState(configFile)) };
   } catch (error) {
     if (error instanceof ConfigError) return undefined;
     throw error;
@@ -394,7 +550,7 @@ export async function configEdit(deps: ConfigDeps): Promise<void> {
     keep = true;
     let after: { raw: Record<string, unknown>; config: Config };
     try {
-      after = editedConfig(edited);
+      after = editedConfig(edited, boardOf(deps));
     } catch (error) {
       throw new UsageError(
         `${plainLine(deps.configFile)} is unchanged: ${plainLine(errorText(error))}. Your edits are kept in ${plainLine(copy)}`,
@@ -408,11 +564,75 @@ export async function configEdit(deps: ConfigDeps): Promise<void> {
     renameSync(copy, target);
     keep = false;
     deps.print(`edited ${plainLine(deps.configFile)}`);
-    for (const warning of configWarnings(after.raw)) warn(deps, warning);
+    for (const warning of configWarnings(after.raw, boardOf(deps).settings)) warn(deps, warning);
     for (const [name, problem] of Object.entries(after.config.agentErrors))
       warn(deps, `agents.${shown(name)} cannot be used, tasks that name it will fail: ${problem}`);
     for (const route of brokenRoutes(after.config, before?.config)) warn(deps, route);
     await afterChange(deps, before, after);
+  } finally {
+    if (!keep) rmSync(copy, { force: true });
+  }
+}
+
+/**
+ * Opens the board's settings of this machine as JSON in the editor and saves the result as the next version, after the same
+ * checks as `set`. The directory labels are not in the text (`board dirs set label` changes them) and neither is the version. A
+ * save from the browser while the editor was open wins: the edit is refused and its copy kept.
+ */
+export async function configEditBoard(deps: ConfigDeps): Promise<void> {
+  if (deps.dryRun)
+    throw new UsageError('--dry-run does not apply to edit: nothing is saved until the editor is closed');
+  const command = deps.editor?.trim() ?? '';
+  const [program] = command.split(/\s+/);
+  if (command === '' || program === undefined)
+    throw new UsageError('no editor: set $VISUAL or $EDITOR (board config edit does not guess one)');
+  if (!deps.interactive) throw new UsageError('board config edit needs a terminal');
+  const { raw: file } = readConfigFile(deps.configFile);
+  const config = parseConfig(file, boardOf(deps));
+  const write = settingsDeps(deps, config);
+  const current = await currentBoardSettings(write);
+  const text = `${JSON.stringify(boardDocument(current.settings), null, 2)}\n`;
+  const copy = `${configTarget(deps.configFile)}.edit-board-${process.pid}.json`;
+  rmSync(copy, { force: true });
+  writeFileSync(copy, text, { mode: 0o600, flag: 'wx' });
+  chmodSync(copy, 0o600);
+  let keep = false;
+  try {
+    const status = deps.runEditor(['/bin/sh', '-c', `${command} "$@"`, 'editor', copy]);
+    if (status === undefined) throw new UsageError(`could not start the editor "${shown(program)}"`);
+    if (status !== 0)
+      throw new UsageError(`the editor ended with status ${status}; the settings on the board are unchanged`);
+    const edited = readFileSync(copy, 'utf8');
+    if (edited === text) {
+      deps.print('unchanged');
+      return;
+    }
+    keep = true;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(edited);
+    } catch (error) {
+      throw new UsageError(
+        `the settings on the board are unchanged: it is not valid JSON (${plainLine(errorText(error)).slice(0, 120)}). Your edits are kept in ${plainLine(copy)}`,
+      );
+    }
+    const problem = isRecord(parsed) ? settingsRefusal(current.settings, parsed) : 'its top level must be an object';
+    if (problem !== undefined || !isRecord(parsed))
+      throw new UsageError(
+        `the settings on the board are unchanged: ${plainLine(problem ?? '')}. Your edits are kept in ${plainLine(copy)}`,
+      );
+    const after = settingsOf(current.settings, parsed);
+    try {
+      const version = await saveBoardSettings(write, current, after);
+      keep = false;
+      deps.print('edited the settings on the board');
+      noteSettingsChange(deps, current.settings, after, version);
+      warnMissingLanes(deps, file, after);
+    } catch (error) {
+      if (error instanceof UsageError)
+        throw new UsageError(`${error.message}. Your edits are kept in ${plainLine(copy)}`);
+      throw error;
+    }
   } finally {
     if (!keep) rmSync(copy, { force: true });
   }
@@ -432,11 +652,12 @@ export function configSchemaCommand(deps: ConfigDeps, flags: { write?: boolean }
   let named: { next: Record<string, unknown>; mode: number } | undefined;
   if (existsSync(deps.configFile)) {
     const { raw, mode } = readConfigFile(deps.configFile);
-    const before = parseConfig(raw);
+    const board = boardOf(deps);
+    const before = parseConfig(raw, board);
     const current = raw['$schema'];
     if (current === undefined) {
       const next = { $schema: SCHEMA_REF, ...raw };
-      const problem = refusal(before, raw, next);
+      const problem = refusal(before, raw, next, board);
       if (problem !== undefined) refuse(`$schema cannot be added: ${problem}`);
       named = { next, mode };
     } else if (current !== SCHEMA_REF)
@@ -495,12 +716,21 @@ function describedFields(setting: MachineSetting): Record<string, unknown> {
   return { key: path, ...rest, docs: docsLink(setting) };
 }
 
+function whereText(setting: MachineSetting): string {
+  if (setting.scope === 'local')
+    return 'this machine\'s config.json ("board config set", "board config edit", or the file)';
+  return setting.path.startsWith('dirs.')
+    ? 'the settings the board holds for this machine ("board dirs set <path> label <text>")'
+    : 'the settings the board holds for this machine ("board config set", "board config edit --board")';
+}
+
 function describeLines(setting: MachineSetting): string[] {
   const limits = limitsOf(setting);
   const fallback = setting.default === undefined ? 'none' : compact(setting.default);
   return [
     setting.path,
     `  ${setting.description}`,
+    `  where    ${whereText(setting)}`,
     `  type     ${[setting.type, ...(setting.alsoTypes ?? [])].join(' or ')}${setting.required === true ? ' (required)' : ''}`,
     `  default  ${setting.defaultText ?? fallback}`,
     ...(limits.length === 0 ? [] : [`  limits   ${limits.join('; ')}`]),
@@ -526,7 +756,8 @@ export function configDescribe(
   else if (found !== undefined) for (const line of describeLines(found)) deps.print(line);
   else {
     const width = Math.max(...all.map((setting) => setting.path.length));
-    for (const setting of all) deps.print(`${setting.path.padEnd(width)}  ${setting.description}`);
+    for (const setting of all)
+      deps.print(`${setting.path.padEnd(width)}  ${setting.scope.padEnd(5)}  ${setting.description}`);
     deps.print('"board config describe <key>" shows the type, default, limits and the docs link of one');
   }
 }
