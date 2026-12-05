@@ -53,3 +53,11 @@ test('answers format as one line per question', () => {
     '- Scope: Review the migration too? → Yes; and the seed',
   );
 });
+
+test('a multi-line text stays under its question, indented', () => {
+  const questions = parseQuestions([scope, { ...scope, header: 'Retry' }]);
+  assert.equal(
+    formatAnswers(questions, [{ selected: [], other: 'only the API\nretry only on 5xx' }, { selected: ['No'] }]),
+    '- Scope: Review the migration too? → only the API\n  retry only on 5xx\n- Retry: Review the migration too? → No',
+  );
+});
