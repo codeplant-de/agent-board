@@ -25,6 +25,7 @@ import {
   sealWatches,
   taskLabels,
   textBeforeEdit,
+  textBeforeRename,
 } from '@agent-board/shared';
 import type { Sealer } from '@agent-board/shared';
 import type {
@@ -32,8 +33,10 @@ import type {
   MachineCatalog,
   MachineDir,
   MachineUsage,
+  MachineSettingsOnBoard,
   SharedAgentsOnBoard,
   Note,
+  RunInbox,
   Schedule,
   Task,
   WireSchedule,
@@ -43,6 +46,8 @@ import type {
 export function task(overrides: Partial<Task> & { id: string }): Task {
   return {
     title: `task ${overrides.id}`,
+    titleSet: true,
+    titleBy: 'user',
     input: '',
     labels: [],
     status: 'todo',
@@ -126,7 +131,7 @@ export interface FakeBackend extends Backend {
   schedules: Schedule[];
   notes: Map<string, Note[]>;
   // What the user sent each running task and no worker has acknowledged.
-  inboxes: Map<string, { stop: boolean; stopMessage?: string; messages: Note[] }>;
+  inboxes: Map<string, RunInbox>;
   writes: string[];
   // Claims of these ids are lost, as if another machine got there first.
   lostClaims: string[];
@@ -147,6 +152,16 @@ export interface FakeBackend extends Backend {
     reported?: number | null;
     // Pushes that fail with 409 before the next one goes through, as if another CLI pushed in between.
     conflicts: number;
+  };
+  // This machine's tuning settings on the board: the document, or a version that does not open; `reported` is the version the
+  // `version` answer names. `conflicts` saves fail with 409 before the next one goes through, as if the browser saved in between;
+  // `failure` is thrown by every call, as if the board were unreachable.
+  boardSettings: {
+    supported: boolean;
+    held: MachineSettingsOnBoard;
+    reported?: number | null;
+    conflicts: number;
+    failure: Error | undefined;
   };
 }
 
@@ -181,6 +196,32 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
     boardCatalog: { supported: true, held: undefined, failure: undefined },
     boardUsage: { supported: true, held: undefined, failure: undefined },
     boardAgents: { supported: true, held: null, conflicts: 0 },
+    boardSettings: { supported: true, held: null, conflicts: 0, failure: undefined },
+    async machineSettingsVersion() {
+      const { supported, held, reported, failure } = state.boardSettings;
+      if (failure !== undefined) throw failure;
+      if (!supported) return 'unsupported';
+      return reported !== undefined ? reported : (held?.version ?? null);
+    },
+    async getMachineSettings() {
+      const { supported, held, failure } = state.boardSettings;
+      if (failure !== undefined) throw failure;
+      if (!supported) throw new BackendError('get-settings: not supported', 404, true);
+      return structuredClone(held);
+    },
+    async setMachineSettings(machine, document, expectedVersion) {
+      const settings = state.boardSettings;
+      if (settings.failure !== undefined) throw settings.failure;
+      if (!settings.supported) throw new BackendError('set-settings: not supported', 404, true);
+      const current = settings.held?.version ?? 0;
+      if (settings.conflicts > 0 || current !== expectedVersion) {
+        settings.conflicts = Math.max(0, settings.conflicts - 1);
+        throw new BackendError(`set-settings: the board holds version ${current}`, 409, true);
+      }
+      state.writes.push(`settings ${machine} v${document.version}`);
+      settings.held = { version: document.version, document: structuredClone(document) };
+      delete settings.reported;
+    },
     async sharedAgentsVersion() {
       if (!state.boardAgents.supported) return 'unsupported';
       const { held, reported } = state.boardAgents;
@@ -231,7 +272,7 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
     },
     async addTask(draft) {
       state.writes.push(
-        `create ${draft.title} | ${draft.input} | ${taskLabels({ input: draft.input, createdBy: draft.createdBy ?? 'user' }).join(',')}${draft.dedupeKey ? ` | key ${draft.dedupeKey}` : ''}`,
+        `create ${draft.title} | ${draft.input} | ${taskLabels({ input: draft.input, createdBy: draft.createdBy ?? 'user' }).join(',')}${draft.dedupeKey ? ` | key ${draft.dedupeKey}` : ''}${draft.group === undefined ? '' : ` | group ${draft.group}`}`,
       );
       const { dedupeKey } = draft;
       const existing = state.tasks.find((candidate) => {
@@ -255,6 +296,7 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
         task: task({
           id: 'new',
           ...fields,
+          titleBy: fields.titleSet === false ? 'default' : 'user',
           requestedLane: lane ?? null,
           createdBy: createdBy ?? 'user',
           machine: machine ?? null,
@@ -276,11 +318,52 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
       if (patch.input !== undefined) state.writes.push(`input ${id}: ${patch.input}`);
       if (patch.sessionId !== undefined) state.writes.push(`session ${id}: ${patch.sessionId}`);
       if (patch.next !== undefined) state.writes.push(`next ${id}: ${patch.next}`);
+      if (patch.group !== undefined) state.writes.push(`group ${id}: ${patch.group}`);
       if (patch.workdir !== undefined) state.writes.push(`workdir ${id}: ${patch.workdir}`);
       if (patch.notBefore !== undefined)
         state.writes.push(`notBefore ${id}: ${patch.notBefore?.toISOString() ?? 'cleared'}`);
       const { expect: _expect, ...fields } = patch;
       Object.assign(found, fields);
+      return { ...found };
+    },
+    // The server's rules: a task in Todo or Waiting starts over in Todo; a running one keeps running with its stop requested.
+    async supersedeTask(id, request) {
+      const found = state.tasks.find((t) => t.id === id);
+      if (!found) throw new BackendError(`supersede-task: no task ${id}`, 404, true);
+      if (found.status !== request.expect || found.closed) {
+        state.writes.push(`supersede ${id} refused: ${found.status}, not ${request.expect}`);
+        throw new BackendError(`the task is ${found.status}, not ${request.expect}`, 409);
+      }
+      if (found.status === 'running') {
+        state.writes.push(`supersede ${id} (stopping): ${request.head}`);
+        Object.assign(found, { head: request.head, stopRequested: true });
+      } else {
+        state.writes.push(`supersede ${id}: ${request.head}`);
+        Object.assign(found, {
+          status: 'todo',
+          next: 'fresh',
+          head: request.head,
+          notBefore: request.notBefore ?? found.notBefore,
+        });
+      }
+      return { ...found };
+    },
+    // The server's rules: Todo, Waiting and Needs me go to Done; a running task keeps running with its stop requested.
+    async closeTask(id, request) {
+      const found = state.tasks.find((t) => t.id === id);
+      if (!found) throw new BackendError(`close-task: no task ${id}`, 404, true);
+      if (found.status !== request.expect || found.status === 'backlog') {
+        state.writes.push(`close ${id} refused: ${found.status}, not ${request.expect}`);
+        throw new BackendError(`the task is ${found.status}, not ${request.expect}`, 409);
+      }
+      if (found.closed || found.status === 'done') return { ...found };
+      if (found.status === 'running') {
+        state.writes.push(`close ${id} (stopping)`);
+        Object.assign(found, { stopRequested: true });
+      } else {
+        state.writes.push(`close ${id}`);
+        Object.assign(found, { status: 'done' });
+      }
       return { ...found };
     },
     // The server's rules, for a token of the machine `CONFIG.machine`: a new place drops the session and pins to this machine.
@@ -353,6 +436,36 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
       ]);
       Object.assign(found, edit);
       return { ...found };
+    },
+    // The server's rules for a rename, minus the sealing: any status, the old title lands in a note of the user's.
+    async renameTask(id, { title }) {
+      const found = state.tasks.find((t) => t.id === id);
+      if (!found) throw new BackendError(`rename-task: no task ${id}`, 404, true);
+      if (title === null && found.scheduleId !== null)
+        throw new BackendError('a card of a schedule keeps the title you give it', 409, true);
+      state.writes.push(`rename-task ${id}: ${title ?? '(the agent names it)'}`);
+      state.notes.set(id, [
+        ...(state.notes.get(id) ?? []),
+        {
+          id: `rename-${(state.notes.get(id) ?? []).length}`,
+          createdAt: new Date(),
+          kind: 'event',
+          author: 'user',
+          text: textBeforeRename(found.title),
+          unreadable: false,
+        },
+      ]);
+      if (title === null) {
+        Object.assign(found, { title: parseFirstLine(found.input), titleSet: false, titleBy: 'default' });
+      } else Object.assign(found, { title, titleSet: true, titleBy: 'user' });
+      return { ...found };
+    },
+    async setAgentTitle(id, title) {
+      const found = state.tasks.find((t) => t.id === id);
+      if (!found) throw new BackendError(`set-title: no task ${id}`, 404, true);
+      if (found.titleSet || found.titleBy === 'agent') throw new BackendError('set-title: refused', 409, true);
+      state.writes.push(`set-title ${id}: ${title}`);
+      Object.assign(found, { title, titleBy: 'agent' });
     },
     async claimTask(id, machine) {
       const found = state.tasks.find((t) => t.id === id);
@@ -520,6 +633,9 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
       state.inboxes.set(id, {
         stop: ack.stop === true ? false : inbox.stop,
         ...(ack.stop === true || inbox.stopMessage === undefined ? {} : { stopMessage: inbox.stopMessage }),
+        // As on the server: the supersede mark stays until the run leaves Running.
+        ...(inbox.superseded === true ? { superseded: true } : {}),
+        ...(inbox.closing === true ? { closing: true } : {}),
         messages: inbox.messages.filter((message) => !ack.ids.includes(message.id)),
       });
     },
@@ -623,6 +739,9 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
     async indexHead(sha) {
       return sha;
     },
+    async indexGroup(group) {
+      return group;
+    },
   };
   return state;
 }
@@ -691,6 +810,7 @@ export async function wireTask(overrides: Partial<Task> & { id: string }): Promi
   const {
     labels: _labels,
     unreadable: _unreadable,
+    titleBy: _titleBy,
     title,
     input,
     workdir,

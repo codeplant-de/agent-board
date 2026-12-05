@@ -57,17 +57,18 @@ board schedules                      # list, pause, resume, rm
 
 A schedule keeps exactly one pending card in Todo. A machine that was off for a week finds one card, not a pile. `--cron` can be given several times, `--max-concurrent` limits how many cards run at once, and `--after` starts a schedule when a card of another one finishes. See [Scheduling](usage.md#scheduling).
 
-**Scripts with a key.** A script that watches something outside the board calls `board schedule --key <key> --version <v> --json -- <prompt>`. The board keeps one task per key however often the script runs, and a new version sends a finished task back to Todo. The call needs no terminal and its output says what happened: `created`, `requeued` or `exists`. Run the script from a systemd timer or cron. See [Scripts](usage.md#scripts).
+**Intake scripts.** A script that watches something outside the board prints one JSON line per item, with a `key`, a `prompt` and optionally a `version`. You register it with `board intake add`, and the intake unit runs it on a timer. The board keeps one task per key however often the script runs, a new version sends a finished task back to Todo, and a task whose item went away is closed. A script that calls `board schedule --key <key> --version <v> --json -- <prompt>` itself gets the same one task per key and a result it can read: `created`, `requeued` or `exists`. See [Scripts](usage.md#scripts).
 
 The shipped example turns GitHub review requests into review tasks:
 
 ```sh
 board agents add example:reviewer    # the narrow agent the reviews run as; shows what it grants before it writes
 board example github-reviews.sh > ~/.local/bin/github-reviews.sh && chmod +x ~/.local/bin/github-reviews.sh
-github-reviews.sh acme/app=~/workspace/acme/app
+board intake add github-reviews --every 10m --close open -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app
+board setup --enable                 # once: installs the intake unit that runs it
 ```
 
-Each open PR that requests your review becomes one task that runs `/review-pr <url> --auto` as the `reviewer` agent, and a new head commit queues a fresh review. The reviewer cannot push, merge or approve. It stages a draft review that you submit. [Review requests from GitHub](usage.md#review-requests-from-github) has the timer unit, and the script is short enough to copy for other sources: Shortcut stories with a label, failing nightly builds, Sentry issues.
+Each open PR that requests your review becomes one task that runs `/review-pr <url> --auto` as the `reviewer` agent, and a new head commit queues a fresh review. The reviewer cannot push, merge or approve. It stages a draft review that you submit. [Review requests from GitHub](usage.md#review-requests-from-github) has the details, and the script is short enough to copy for other sources: Shortcut stories with a label, failing nightly builds, Sentry issues.
 
 **Reacting to the board.** `board events --json` prints one line per change, for scripts that go the other way, such as a `notify-send` when a task enters Needs me. See [Board events](usage.md#board-events).
 
@@ -75,19 +76,19 @@ Anything a script schedules unattended should name an agent with `--agent`. With
 
 ## Configuration worth knowing
 
-Machine settings are in `~/.config/agent-board/config.json`. [Config](setup.md#config) lists every key. `board doctor` checks the file and names a misspelt key.
+Machine settings are in two places: `~/.config/agent-board/config.json` for what decides where work runs, and settings the board holds for the machine for its tuning (lanes, limits, directory labels). `board config` shows both. [Config](setup.md#config) lists every key. `board doctor` checks them and names a misspelt key.
 
-| What                  | How                                                                                                                                        | Why you want it                                                                                                                                       |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Directories           | `board dirs add` in each checkout, then `board dirs set label App`, `set repo acme/app`, `set default true`, `set lane reviews`            | The New task form offers them by label. A task that names a PR of `acme/app` runs in that checkout. Tasks without a directory run in the default one. |
-| Lanes                 | `"lanes": { "reviews": { "slots": 2 }, "general": { "slots": 3, "default": true } }`, then `--lane reviews` on the tasks that belong there | Reviews never wait behind long tasks, and the slot count caps how many runs your machine and your quota carry at once. [Lanes](workers.md#lanes)      |
-| Usage limits          | `"usageLimits": { "fiveHour": 80, "sevenDay": 90, "priority": "urgent" }`                                                                  | Past 80% of the 5-hour window only urgent tasks start, so the board leaves quota for your own sessions. [Usage limits](workers.md#usage-limits)       |
-| Agents                | `board agents`, `board agents add <file, URL or example:name>`                                                                             | Unattended tasks with a fixed tool list. Share a definition as a YAML file. [Sharing and importing agents](workers.md#sharing-and-importing-agents)   |
-| Run limits            | `"inactivityMinutes": 15`, `"maxRunHours": 6`                                                                                              | A run with no tool call for 15 minutes, or longer than 6 hours, is stopped. Raise them for long jobs. [Liveness](workers.md#liveness-and-limits)      |
-| CLI updates           | `"autoUpdate": "always"`, or `board self-update` by hand                                                                                   | The default only updates when the board refuses the CLI as too old. `always` follows every release. [Updating the CLI](setup.md#updating-the-cli)     |
-| Runs after logout     | `loginctl enable-linger $USER` on Linux                                                                                                    | User units stop when you log out otherwise. A Mac runs tasks only while you are logged in and awake.                                                  |
-| Desktop notifications | The switch on **Settings › Notifications**                                                                                                 | An OS notification when a task enters Needs me. [Desktop notifications](usage.md#desktop-notifications)                                               |
-| Shell completion      | `board completion bash`, `zsh` or `fish`                                                                                                   | Completes commands and flags.                                                                                                                         |
+| What                  | How                                                                                                                             | Why you want it                                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Directories           | `board dirs add` in each checkout, then `board dirs set label App`, `set repo acme/app`, `set default true`, `set lane reviews` | The New task form offers them by label. A task that names a PR of `acme/app` runs in that checkout. Tasks without a directory run in the default one. |
+| Lanes                 | `board config set lanes.reviews '{"slots":2}'`, then `--lane reviews` on the tasks that belong there                            | Reviews never wait behind long tasks, and the slot count caps how many runs your machine and your quota carry at once. [Lanes](workers.md#lanes)      |
+| Usage limits          | `board config set usageLimits '{"fiveHour":80,"sevenDay":90}'`                                                                  | Past 80% of the 5-hour window only urgent tasks start, so the board leaves quota for your own sessions. [Usage limits](workers.md#usage-limits)       |
+| Agents                | `board agents`, `board agents add <file, URL or example:name>`                                                                  | Unattended tasks with a fixed tool list. Share a definition as a YAML file. [Sharing and importing agents](workers.md#sharing-and-importing-agents)   |
+| Run limits            | `board config set maxRunHours 8`                                                                                                | A run with no tool call for 15 minutes, or longer than 6 hours, is stopped. Raise them for long jobs. [Liveness](workers.md#liveness-and-limits)      |
+| CLI updates           | `"autoUpdate": "always"`, or `board self-update` by hand                                                                        | The default only updates when the board refuses the CLI as too old. `always` follows every release. [Updating the CLI](setup.md#updating-the-cli)     |
+| Runs after logout     | `loginctl enable-linger $USER` on Linux                                                                                         | User units stop when you log out otherwise. A Mac runs tasks only while you are logged in and awake.                                                  |
+| Desktop notifications | The switch on **Settings › Notifications**                                                                                      | An OS notification when a task enters Needs me. [Desktop notifications](usage.md#desktop-notifications)                                               |
+| Shell completion      | `board completion bash`, `zsh` or `fish`                                                                                        | Completes commands and flags.                                                                                                                         |
 
 Two things about `dirs` surprise people:
 

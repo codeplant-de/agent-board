@@ -211,7 +211,7 @@ describe('machine API', () => {
     const { status, json } = await ctx.call('laptop', 'version');
     expect(status).toBe(200);
     expect(json.result).toEqual({
-      contract: LEGACY_CONTRACT,
+      contract: Math.max(LEGACY_CONTRACT, MIN_CLIENT),
       owner: 'jascha',
       keyId: null,
       api: { version: API_VERSION, minClient: MIN_CLIENT },
@@ -220,6 +220,7 @@ describe('machine API', () => {
       catalogIndex: null,
       usageIndex: null,
       agentsVersion: null,
+      settingsVersion: null,
     });
     expect(LEGACY_CONTRACT).toBe(9);
     expect(json.result.features).toContain('task.configure');

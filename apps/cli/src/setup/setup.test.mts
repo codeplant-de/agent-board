@@ -17,6 +17,7 @@ import { test } from 'node:test';
 import { runBoard } from '../commands/program.mts';
 import {
   parseExecStart,
+  REMOVED_UNIT_FILES,
   quoteExecArg,
   renderUnits,
   setup,
@@ -43,6 +44,7 @@ test('the rendered units are the ones the checkout shipped, with the lock path o
     'agent-board-dispatch.timer',
     'agent-board-listen.service',
     'agent-board-watch.service',
+    'agent-board-intake-scripts.service',
   ]);
   assert.equal(
     units['agent-board-dispatch.service'],
@@ -117,6 +119,35 @@ WantedBy=default.target
   );
 });
 
+test('the intake unit is a long-running service that stops its scripts itself and is not named like the removed intake', () => {
+  const units = Object.fromEntries(
+    renderUnits({ flock: '/usr/bin/flock', command }).map((unit) => [unit.file, unit.text]),
+  );
+  assert.equal(
+    units['agent-board-intake-scripts.service'],
+    `[Unit]
+Description=agent-board intake unit: runs the intake scripts of config.json and schedules what they print
+# systemd must keep restarting it, not give up.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# PATH is for the scripts it runs, which find gh and board on it.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/node/bin/node /opt/board/apps/cli/src/main.mts internal intake-scripts
+Restart=always
+RestartSec=5
+# Stopping signals the unit only; it ends the scripts itself (SIGTERM, then SIGKILL after 10 s).
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
+`,
+  );
+  for (const removed of REMOVED_UNIT_FILES) assert.ok(!(removed in units), 'setup would delete it');
+});
+
 test('arguments with spaces, quotes, % and $ are quoted the way systemd reads them', () => {
   assert.equal(quoteExecArg('/opt/node/bin/node'), '/opt/node/bin/node');
   assert.equal(quoteExecArg('/home/my user/board/main.mts'), '"/home/my user/board/main.mts"');
@@ -164,13 +195,14 @@ function fixture(overrides: Partial<SetupDeps> = {}) {
   return { dir, unitDir, printed, calls, deps };
 }
 
-test('setup writes four unit copies, reloads systemd and prints the enable line', async () => {
+test('setup writes five unit copies, reloads systemd and prints the enable line', async () => {
   const { dir, unitDir, printed, calls, deps } = fixture();
   try {
     await setup(deps, {});
     assert.deepEqual(readdirSync(unitDir).sort(), [
       'agent-board-dispatch.service',
       'agent-board-dispatch.timer',
+      'agent-board-intake-scripts.service',
       'agent-board-listen.service',
       'agent-board-watch.service',
     ]);
@@ -178,16 +210,17 @@ test('setup writes four unit copies, reloads systemd and prints the enable line'
       'systemctl --user daemon-reload',
       'systemctl --user try-restart agent-board-listen.service',
       'systemctl --user try-restart agent-board-watch.service',
+      'systemctl --user try-restart agent-board-intake-scripts.service',
     ]);
     assert.ok(printed.some((line) => line.includes(ENABLE_COMMAND)));
     assert.equal(
       ENABLE_COMMAND,
-      'systemctl --user enable --now agent-board-dispatch.timer agent-board-listen.service agent-board-watch.service',
+      'systemctl --user enable --now agent-board-dispatch.timer agent-board-listen.service agent-board-watch.service agent-board-intake-scripts.service',
     );
     for (const file of readdirSync(unitDir)) assert.equal(lstatSync(join(unitDir, file)).isSymbolicLink(), false);
     printed.length = 0;
     await setup(deps, {});
-    assert.equal(printed.filter((line) => line.startsWith('unchanged ')).length, 4);
+    assert.equal(printed.filter((line) => line.startsWith('unchanged ')).length, 5);
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -201,6 +234,7 @@ test('setup restarts a running listener when it wrote a changed unit, and only t
       'systemctl --user daemon-reload',
       'systemctl --user try-restart agent-board-listen.service',
       'systemctl --user try-restart agent-board-watch.service',
+      'systemctl --user try-restart agent-board-intake-scripts.service',
     ]);
     assert.ok(printed.some((line) => line.startsWith('restarted agent-board-listen.service')));
     assert.ok(printed.some((line) => line.startsWith('restarted agent-board-watch.service')));
@@ -220,7 +254,8 @@ test('setup --enable also enables and starts the timers and the listener', async
       'systemctl --user daemon-reload',
       'systemctl --user try-restart agent-board-listen.service',
       'systemctl --user try-restart agent-board-watch.service',
-      'systemctl --user enable --now agent-board-dispatch.timer agent-board-listen.service agent-board-watch.service',
+      'systemctl --user try-restart agent-board-intake-scripts.service',
+      'systemctl --user enable --now agent-board-dispatch.timer agent-board-listen.service agent-board-watch.service agent-board-intake-scripts.service',
     ]);
   } finally {
     rmSync(dir, { recursive: true });
@@ -231,7 +266,7 @@ test('setup --print shows the units and changes nothing', async () => {
   const { dir, unitDir, printed, calls, deps } = fixture();
   try {
     await setup(deps, { print: true });
-    assert.equal(printed.length, 4);
+    assert.equal(printed.length, 5);
     assert.match(printed[0] ?? '', /^# .*agent-board-dispatch\.service\n\[Unit\]/);
     assert.deepEqual(calls, []);
     assert.throws(() => readdirSync(unitDir));
@@ -290,11 +325,12 @@ test('board setup goes through the command line into a temp unit dir and is refu
   };
   try {
     await runBoard(['setup'], options);
-    assert.equal(readdirSync(join(dir, 'xdg', 'systemd', 'user')).length, 4);
+    assert.equal(readdirSync(join(dir, 'xdg', 'systemd', 'user')).length, 5);
     assert.deepEqual(calls, [
       'systemctl --user daemon-reload',
       'systemctl --user try-restart agent-board-listen.service',
       'systemctl --user try-restart agent-board-watch.service',
+      'systemctl --user try-restart agent-board-intake-scripts.service',
     ]);
     mkdirSync(join(dir, 'cfg'));
     writeFileSync(join(dir, 'cfg', 'config.json'), '{"intake": {}, "lanes": 3}');
@@ -302,7 +338,7 @@ test('board setup goes through the command line into a temp unit dir and is refu
     await runBoard(['setup'], options);
     assert.equal(
       readdirSync(join(dir, 'xdg', 'systemd', 'user')).length,
-      4,
+      5,
       'a config the CLI cannot read does not stop setup',
     );
     assert.deepEqual(calls, ['systemctl --user daemon-reload']);
@@ -331,11 +367,23 @@ test('with the timers, the listener and the watch unit enabled already, setup do
     assert.ok(!printed.some((line) => line.includes('Enable the timer')));
     assert.ok(printed.some((line) => line.includes('enabled already')));
     await setup(partly.deps, {});
-    assert.ok(partly.printed.some((line) => line.includes('Enable the timer, the listener and the watch unit')));
+    assert.ok(
+      partly.printed.some((line) =>
+        line.includes('Enable the timer, the listener, the watch unit and the intake unit'),
+      ),
+    );
     await setup(noListener.deps, {});
-    assert.ok(noListener.printed.some((line) => line.includes('Enable the timer, the listener and the watch unit')));
+    assert.ok(
+      noListener.printed.some((line) =>
+        line.includes('Enable the timer, the listener, the watch unit and the intake unit'),
+      ),
+    );
     await setup(noWatch.deps, {});
-    assert.ok(noWatch.printed.some((line) => line.includes('Enable the timer, the listener and the watch unit')));
+    assert.ok(
+      noWatch.printed.some((line) =>
+        line.includes('Enable the timer, the listener, the watch unit and the intake unit'),
+      ),
+    );
   } finally {
     rmSync(dir, { recursive: true });
     rmSync(partly.dir, { recursive: true });
@@ -355,7 +403,7 @@ test('setup from a tree that is not the installed one refuses without --force, a
     assert.equal(calls.length, 0, '--print changes nothing and needs no --force');
     await setup(deps, { force: true });
     assert.ok(printed.includes(`warning: ${problem}`));
-    assert.equal(readdirSync(unitDir).length, 4);
+    assert.equal(readdirSync(unitDir).length, 5);
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -390,13 +438,14 @@ test('a binary run from the temp directory is not installed without --force; one
   assert.equal(treeProblem({}, { compiled: true, execPath: '/home/me/.local/bin/board' }), undefined);
 });
 
-test('setup renders, writes and enables only dispatch, the listener and the watch unit', async () => {
+test('setup renders, writes and enables only dispatch, the listener, the watch unit and the intake unit', async () => {
   const { dir, unitDir, printed, calls, deps } = fixture();
   try {
     await setup(deps, { enable: true });
     assert.deepEqual(readdirSync(unitDir).sort(), [
       'agent-board-dispatch.service',
       'agent-board-dispatch.timer',
+      'agent-board-intake-scripts.service',
       'agent-board-listen.service',
       'agent-board-watch.service',
     ]);
@@ -404,10 +453,13 @@ test('setup renders, writes and enables only dispatch, the listener and the watc
       'systemctl --user daemon-reload',
       'systemctl --user try-restart agent-board-listen.service',
       'systemctl --user try-restart agent-board-watch.service',
-      'systemctl --user enable --now agent-board-dispatch.timer agent-board-listen.service agent-board-watch.service',
+      'systemctl --user try-restart agent-board-intake-scripts.service',
+      'systemctl --user enable --now agent-board-dispatch.timer agent-board-listen.service agent-board-watch.service agent-board-intake-scripts.service',
     ]);
-    assert.ok(printed.includes('enabled and started the dispatch timer, the listener and the watch unit'));
-    assert.ok(printed.every((line) => !line.includes('intake')));
+    assert.ok(
+      printed.includes('enabled and started the dispatch timer, the listener, the watch unit and the intake unit'),
+    );
+    assert.ok(printed.every((line) => !line.includes('agent-board-intake.')));
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -424,6 +476,7 @@ test('setup disables and stops the timer of the removed intake, deletes its unit
     assert.deepEqual(readdirSync(unitDir).sort(), [
       'agent-board-dispatch.service',
       'agent-board-dispatch.timer',
+      'agent-board-intake-scripts.service',
       'agent-board-listen.service',
       'agent-board-watch.service',
     ]);
@@ -457,7 +510,7 @@ test('the units of the removed intake are deleted even when systemctl cannot dis
     mkdirSync(unitDir, { recursive: true });
     writeFileSync(join(unitDir, 'agent-board-intake.timer'), 'old\n');
     await setup(deps, {});
-    assert.ok(!readdirSync(unitDir).some((file) => file.includes('intake')));
+    assert.ok(!readdirSync(unitDir).some((file) => file.startsWith('agent-board-intake.')));
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -503,12 +556,13 @@ function macFixture(overrides: Partial<SetupDeps> = {}, loaded: (name: string) =
   return { ...base, deps, calls, agentsDir: deps.launchd.agentsDir };
 }
 
-test('on macOS setup writes the three agents and the directories, and prints the bootstrap lines instead of loading', async () => {
+test('on macOS setup writes the four agents and the directories, and prints the bootstrap lines instead of loading', async () => {
   const { dir, printed, calls, deps, agentsDir } = macFixture();
   try {
     await setup(deps, {});
     assert.deepEqual(readdirSync(agentsDir).sort(), [
       'de.codeplant.agent-board.dispatch.plist',
+      'de.codeplant.agent-board.intake-scripts.plist',
       'de.codeplant.agent-board.listen.plist',
       'de.codeplant.agent-board.watch.plist',
     ]);
@@ -531,7 +585,7 @@ test('on macOS setup writes the three agents and the directories, and prints the
     );
     printed.length = 0;
     await setup(deps, {});
-    assert.equal(printed.filter((line) => line.startsWith('unchanged ')).length, 3);
+    assert.equal(printed.filter((line) => line.startsWith('unchanged ')).length, 4);
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -553,6 +607,8 @@ test('on macOS --enable boots each agent out (a failure is fine) and in again', 
       `launchctl bootstrap gui/501 ${join(agentsDir, 'de.codeplant.agent-board.listen.plist')}`,
       'launchctl bootout gui/501/de.codeplant.agent-board.watch',
       `launchctl bootstrap gui/501 ${join(agentsDir, 'de.codeplant.agent-board.watch.plist')}`,
+      'launchctl bootout gui/501/de.codeplant.agent-board.intake-scripts',
+      `launchctl bootstrap gui/501 ${join(agentsDir, 'de.codeplant.agent-board.intake-scripts.plist')}`,
     ]);
   } finally {
     rmSync(dir, { recursive: true });
@@ -563,7 +619,7 @@ test('on macOS an agent that is loaded is loaded again only when its file change
   const { dir, printed, calls, deps } = macFixture({}, () => true);
   try {
     await setup(deps, {});
-    assert.equal(calls.filter((call) => call.includes('bootstrap')).length, 3, 'new files: all reloaded');
+    assert.equal(calls.filter((call) => call.includes('bootstrap')).length, 4, 'new files: all reloaded');
     assert.ok(printed.some((line) => line.includes('loaded already')));
     calls.length = 0;
     await setup(deps, {});
@@ -607,8 +663,8 @@ test('board setup on macOS goes through the command line into a temp home', asyn
   };
   try {
     await runBoard(['setup', '--enable'], options);
-    assert.deepEqual(readdirSync(join(dir, 'home', 'Library', 'LaunchAgents')).length, 3);
-    assert.equal(calls.length, 6);
+    assert.deepEqual(readdirSync(join(dir, 'home', 'Library', 'LaunchAgents')).length, 4);
+    assert.equal(calls.length, 8);
     const plist = readFileSync(
       join(dir, 'home', 'Library', 'LaunchAgents', 'de.codeplant.agent-board.dispatch.plist'),
       'utf8',

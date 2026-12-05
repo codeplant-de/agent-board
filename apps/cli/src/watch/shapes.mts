@@ -1,4 +1,6 @@
 // The shapes a watch's name and PR must have before they reach a file name, argv or a message to the agent.
+import { MAX_IGNORE_CHARS, MAX_IGNORE_PATTERNS } from '@agent-board/shared';
+
 export { isWatchName } from '@agent-board/shared';
 
 // What `gh` prints for a PR.
@@ -30,8 +32,7 @@ export function isSettledDigest(digest: string): boolean {
   return /^[0-9a-f]{16}$/.test(digest);
 }
 
-export const MAX_IGNORE_PATTERNS = 20;
-export const MAX_IGNORE_CHARS = 100;
+export { MAX_IGNORE_CHARS, MAX_IGNORE_PATTERNS };
 
 /** A `--ignore` pattern: a check name with `*` for any run of characters, non-empty, short and without control characters. */
 export function isIgnorePattern(pattern: string): boolean {

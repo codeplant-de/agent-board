@@ -145,3 +145,12 @@ describe('sealApply', () => {
     expect(text).toContain('````\nbefore\n```\ncode\n```\nafter\n````');
   });
 });
+
+describe('sealNewTask and the title', () => {
+  it('leaves the naming to the agent for a task without a title, and only for one task', async () => {
+    expect((await sealNewTask(keys, { input: 'Find out why X is slow' })).titleSet).toBe(false);
+    expect((await sealNewTask(keys, { title: '  ', input: 'q' })).titleSet).toBe(false);
+    expect(await sealNewTask(keys, { title: 'Mine', input: 'q' })).not.toHaveProperty('titleSet');
+    expect(await sealNewTask(keys, { input: 'q', when: { every: 3_600_000 } })).not.toHaveProperty('titleSet');
+  });
+});

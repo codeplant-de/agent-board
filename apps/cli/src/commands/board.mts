@@ -37,7 +37,15 @@ import { SystemError } from '../setup/system.mts';
 import { requireTaskId } from '../task-id.mts';
 import { plainLine, plainText } from '../output/terminal.mts';
 import type { Style } from '../output/style.mts';
-import { haikuDuplicateCheck, localTime, parseScheduleArgs, parseStart, schedule, scheduleAfter } from './schedule.mts';
+import {
+  checkedGroup,
+  haikuDuplicateCheck,
+  localTime,
+  parseScheduleArgs,
+  parseStart,
+  schedule,
+  scheduleAfter,
+} from './schedule.mts';
 import { resolveScheduleId } from './ids.mts';
 import type { Choice, Scheduled, ScheduledAfter, ScheduleFlags } from './schedule.mts';
 import { publishWatches } from '../watch/publish.mts';
@@ -170,7 +178,11 @@ export function formatTasks(found: Task[], flags: TasksFlags, style: Style): str
         const labels = task.labels.length > 0 ? `  [${plainLine(task.labels.join(','))}]` : '';
         const hints = [
           task.notBefore ? `starts ${localTime(task.notBefore)}` : undefined,
-          task.held ? 'waits for a free slot of its schedule' : undefined,
+          task.held
+            ? task.heldBy === undefined
+              ? 'waits for a free slot of its schedule'
+              : `waits for ${task.heldBy}, which holds its group`
+            : undefined,
           task.wakeAt ? `${task.waitCheck ? 'checks, gives up' : 'wakes'} ${localTime(task.wakeAt)}` : undefined,
           task.closed ? 'closed' : undefined,
           task.unreadable.length > 0 ? `cannot decrypt: ${task.unreadable.join(', ')}` : undefined,
@@ -337,6 +349,7 @@ export interface AddFlags {
   parent?: string;
   priority?: string;
   lane?: string;
+  group?: string;
   // Propose in the working directory instead of the parent's.
   here?: boolean;
 }
@@ -347,9 +360,10 @@ export function parseAddFlags(flags: AddFlags): {
   parent: string | undefined;
   priority: Priority | undefined;
   lane: string | undefined;
+  group: string | undefined;
 } {
   const title = flags.title?.trim();
-  const { file, parent, priority, lane } = flags;
+  const { file, parent, priority, lane, group } = flags;
   if (!title) throw new UsageError('--title needs a title');
   if (!file) throw new UsageError('--file is required');
   if (parent !== undefined) requireTaskId(parent, UsageError);
@@ -357,7 +371,8 @@ export function parseAddFlags(flags: AddFlags): {
     throw new UsageError(`unknown priority "${priority.slice(0, 20)}"; use one of ${PRIORITIES.join(', ')}`);
   if (lane !== undefined && !isSafeLane(lane))
     throw new UsageError(`"${lane.slice(0, 40)}" is not a lane name (${MACHINE_NAME_RULE})`);
-  return { title, file, parent, priority, lane };
+  if (group !== undefined) checkedGroup(group);
+  return { title, file, parent, priority, lane, group };
 }
 
 /**
@@ -409,7 +424,7 @@ export async function add(
   // `runTask`: AGENT_BOARD_TASK, the task of the run that proposes.
   where: { cwd: string; startDir?: string; runTask?: string },
 ): Promise<Task> {
-  const { title, file, parent, priority, lane } = parseAddFlags(flags);
+  const { title, file, parent, priority, lane, group } = parseAddFlags(flags);
   // A follow-up runs where its parent does, unless --here asks for this directory.
   const inherited = parent === undefined || flags.here === true ? undefined : await parentDir(context, parent, where);
   const workdir = inherited ?? proposalDir(context.config, where);
@@ -423,6 +438,7 @@ export async function add(
     ...(parent ? { parentId: parent } : {}),
     ...(priority ? { priority } : {}),
     ...(lane === undefined ? {} : { lane }),
+    ...(group === undefined ? {} : { group }),
   };
   const { task } = await context.backend.addTask(draft);
   confirm(context, `proposed ${task.id} ${context.taskLink(task.id)}`);

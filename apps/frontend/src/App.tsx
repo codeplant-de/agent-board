@@ -19,6 +19,7 @@ import { SchedulesPage } from './pages/SchedulesPage';
 import { AccountSettings } from './pages/settings/AccountSettings';
 import { EncryptionSettings } from './pages/settings/EncryptionSettings';
 import { LinksSettings } from './pages/settings/LinksSettings';
+import { MachineSettingsPage } from './pages/settings/machine/MachineSettingsPage';
 import { MachinesSettings } from './pages/settings/MachinesSettings';
 import { NotificationsSettings } from './pages/settings/NotificationsSettings';
 import { SettingsLayout } from './pages/settings/SettingsLayout';
@@ -84,6 +85,7 @@ function SignedInApp() {
                 <Route path="settings" element={<SettingsLayout />}>
                   <Route index element={<Navigate to="/settings/machines" replace />} />
                   <Route path="machines" element={<MachinesSettings />} />
+                  <Route path="machines/:name" element={<MachineSettingsPage />} />
                   <Route path="notifications" element={<NotificationsSettings />} />
                   <Route path="encryption" element={<EncryptionSettings />} />
                   <Route path="agents" element={<AgentsPage />} />

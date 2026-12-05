@@ -6,8 +6,10 @@ import type { DispatchDeps } from './dispatch.mts';
 import { BackendError } from '../backend/backend.mts';
 import type { Fetch } from '../backend/backend.mts';
 import { createWebBackend } from '../backend/web-backend.mts';
-import { API_VERSION, MIN_SERVER } from '@agent-board/shared';
-import type { TaskWatch } from '@agent-board/shared';
+import { API_VERSION, defaultMachineSettings, MIN_SERVER } from '@agent-board/shared';
+import type { MachineSettings, TaskWatch } from '@agent-board/shared';
+import { AGENT_UNUSABLE } from '../config/board-agents.mts';
+import { readBoardSettingsState, writeBoardSettingsState } from '../config/board-settings.mts';
 import { RETRY_AFTER_FAILURE_MS, RETRY_AFTER_UNPUBLISHED_MS } from '../self/auto-update.mts';
 import type { UpdateDeps } from '../self/auto-update.mts';
 import type { AutoUpdate, Config } from '../config/config.mts';
@@ -36,7 +38,7 @@ import { GitHubError } from './github.mts';
 import type { GitHub } from './github.mts';
 import { createPrRefreshState, PR_REFRESH_INTERVAL_MS, prRefreshFile } from './pr-states.mts';
 import type { PrRefreshState } from './pr-states.mts';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createWatchStore } from '../watch/store.mts';
 import type { WatchEvent } from '../watch/store.mts';
 import { commandDef, commandResult, timerDef } from '../__tests__/helpers/watch.mts';
@@ -711,6 +713,17 @@ test('the next due time is the first delayed Todo task this machine could serve'
   await runDispatch(deps);
   assert.equal(files.next?.getTime(), at(3 * MIN).getTime());
   assert.ok(logs.includes(`TICK started=0 general=0/2 next=${at(3 * MIN).toISOString()}`), logs.join('\n'));
+});
+
+test('a worker that outlives its task’s run (writing a title) makes dispatch look again in 5 s, not at all for a running one', async () => {
+  const done = task({ id: 'w1', input: '/selftest go', status: 'needs-me', machine: 'here', workdir: '/x' });
+  const lingering = setup([done], ['agent-board-w1']);
+  await runDispatch(lingering.deps);
+  assert.equal(lingering.files.next?.getTime(), lingering.deps.now().getTime() + 5000);
+  const running = task({ id: 'w2', input: '/selftest go', status: 'running', machine: 'here', workdir: '/x' });
+  const busy = setup([running], ['agent-board-w2']);
+  await runDispatch(busy.deps);
+  assert.equal(busy.files.next, undefined);
 });
 
 test('the next due time counts the end of a wait here, not one on another machine', async () => {
@@ -1889,4 +1902,198 @@ test('a task the board cannot be asked about keeps its watches; a dry run drops 
   await runDispatch(dry.deps);
   assert.deepEqual(dry.watches.tasks(), ['d1']);
   assert.ok(dry.logs.includes('DROP-WATCHES d1 its task is done'));
+});
+
+// A config directory for the tick's board settings: config.json as `file` says, and the settings of the board.
+function settingsDir(
+  context: { after: (fn: () => void) => void },
+  file: Record<string, unknown> = { machine: 'here' },
+) {
+  const dir = mkdtempSync('/tmp/board-dispatch-settings-');
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const configFile = join(dir, 'config.json');
+  writeFileSync(configFile, `${JSON.stringify(file)}\n`);
+  const reload = (): Config => {
+    const { lanes, pauseAfterMinutes, inactivityMinutes, maxRunHours, usageLimits, boardSettings, dirs } =
+      loadConfig(configFile);
+    return {
+      ...CONFIG,
+      lanes,
+      pauseAfterMinutes,
+      inactivityMinutes,
+      maxRunHours,
+      ...(usageLimits === undefined ? {} : { usageLimits }),
+      ...(dirs === undefined ? {} : { dirs }),
+      ...(boardSettings === undefined ? {} : { boardSettings }),
+    };
+  };
+  return { dir, configFile, reload };
+}
+
+const SETTINGS = (overrides: Partial<MachineSettings> = {}): MachineSettings => ({
+  ...defaultMachineSettings(),
+  ...overrides,
+});
+
+test('a newer version of the board’s settings is applied before the starts: the slots of the new lanes count in the same tick', async (context) => {
+  const { configFile, reload } = settingsDir(context);
+  const { deps, started, backend, logs } = setup([todo('t1'), todo('t2'), todo('t3'), todo('t4')]);
+  const settings = SETTINGS({ lanes: { general: { slots: 2, default: true } }, maxRunHours: 9 });
+  backend.boardSettings.held = { version: 4, document: { version: 4, ...settings } };
+  deps.settings = { configFile, reload };
+  await runDispatch(deps);
+  assert.ok(logs.includes('APPLIED settings v4'));
+  assert.deepEqual(started, ['t1', 't2'], 'two slots, not the three of the defaults');
+  assert.equal(readBoardSettingsState(configFile).version, 4);
+  await runDispatch(deps);
+  assert.equal(
+    logs.filter((line) => line.startsWith('APPLIED settings')).length,
+    1,
+    'the same version is not fetched again',
+  );
+  assert.equal(
+    backend.writes.filter((write) => write.startsWith('settings ')).length,
+    0,
+    'applying a version writes nothing to the board',
+  );
+});
+
+test('a document the machine cannot read keeps the settings it has, logs why, records it, and the tick goes on', async (context) => {
+  const { configFile, reload } = settingsDir(context);
+  writeBoardSettingsState(configFile, {
+    version: 2,
+    settings: SETTINGS({ lanes: { general: { slots: 1, default: true } } }),
+  });
+  const { deps, started, backend, logs } = setup([todo('t1'), todo('t2')]);
+  deps.config = reload();
+  deps.settings = { configFile, reload };
+  backend.boardSettings.held = {
+    version: 3,
+    unreadable: true,
+    problem: 'lanes must be an object with at least one lane',
+  };
+  await runDispatch(deps);
+  assert.ok(
+    logs.includes(
+      "WARN the board's settings v3 are refused: lanes must be an object with at least one lane; keeping settings v2",
+    ),
+  );
+  assert.deepEqual(started, ['t1'], 'the one slot of v2 counts');
+  const state = readBoardSettingsState(configFile);
+  assert.equal(state.version, 2);
+  assert.match(state.problem ?? '', /refused: lanes must be an object/);
+});
+
+test('a version that is not newer than the applied one is never applied', async (context) => {
+  const { configFile, reload } = settingsDir(context);
+  writeBoardSettingsState(configFile, { version: 5, settings: SETTINGS({ maxRunHours: 9 }) });
+  const { deps, backend, logs } = setup([todo('t1')]);
+  deps.settings = { configFile, reload };
+  backend.boardSettings.held = { version: 3, document: { version: 3, ...SETTINGS({ maxRunHours: 1 }) } };
+  await runDispatch(deps);
+  assert.ok(logs.includes('WARN the board names settings v3, older than v5 applied here; keeping v5'));
+  assert.equal(readBoardSettingsState(configFile).settings.maxRunHours, 9);
+  backend.boardSettings.held = { version: 5, document: { version: 5, ...SETTINGS({ maxRunHours: 2 }) } };
+  await runDispatch(deps);
+  assert.equal(readBoardSettingsState(configFile).settings.maxRunHours, 9, 'the same version changes nothing either');
+  backend.boardSettings.held = { version: 6, document: { version: 6, ...SETTINGS({ maxRunHours: 2 }) } };
+  backend.boardSettings.reported = 7;
+  await runDispatch(deps);
+  assert.ok(logs.some((line) => line.includes('the board serves settings v6') || line.includes('APPLIED settings v6')));
+});
+
+test('a board that cannot be reached costs one WARN line: the tick runs on the last settings, or on the defaults', async (context) => {
+  const withCache = settingsDir(context);
+  writeBoardSettingsState(withCache.configFile, {
+    version: 2,
+    settings: SETTINGS({ lanes: { general: { slots: 1, default: true } } }),
+  });
+  const cached = setup([todo('t1'), todo('t2')]);
+  cached.deps.config = withCache.reload();
+  cached.deps.settings = { configFile: withCache.configFile, reload: withCache.reload };
+  cached.backend.boardSettings.failure = new BackendError('offline', 0, true);
+  await runDispatch(cached.deps);
+  assert.ok(
+    cached.logs.includes('WARN applying the board’s settings failed: offline') ||
+      cached.logs.some((line) => line.startsWith('WARN applying the board')),
+  );
+  assert.deepEqual(cached.started, ['t1'], 'the cached one-slot lane');
+  assert.ok(cached.logs.some((line) => line.startsWith('TICK ')));
+
+  const bare = settingsDir(context);
+  const fresh = setup([todo('t1'), todo('t2'), todo('t3'), todo('t4')]);
+  fresh.deps.config = bare.reload();
+  fresh.deps.settings = { configFile: bare.configFile, reload: bare.reload };
+  fresh.backend.boardSettings.failure = new BackendError('offline', 0, true);
+  await runDispatch(fresh.deps);
+  assert.deepEqual(fresh.started, ['t1', 't2', 't3'], 'the defaults: three slots');
+});
+
+test('a server without machine settings leaves the tick as it is', async (context) => {
+  const { configFile, reload } = settingsDir(context);
+  const { deps, backend, logs, started } = setup([todo('t1')]);
+  deps.settings = { configFile, reload };
+  backend.boardSettings.supported = false;
+  await runDispatch(deps);
+  assert.deepEqual(started, ['t1']);
+  assert.ok(!logs.some((line) => line.includes('settings')));
+});
+
+test('the first tick imports the tuning keys of config.json, takes them out of it, and starts with them', async (context) => {
+  const { configFile, reload } = settingsDir(context, {
+    machine: 'here',
+    lanes: { general: { slots: 1, default: true } },
+    maxRunHours: 12,
+  });
+  const { deps, backend, logs, started } = setup([todo('t1'), todo('t2')]);
+  deps.settings = { configFile, reload };
+  await runDispatch(deps);
+  assert.ok(logs.includes('IMPORTED config.json tuning keys as settings v1'));
+  assert.deepEqual(
+    backend.writes.filter((write) => write.startsWith('settings ')),
+    ['settings here v1'],
+  );
+  const held = backend.boardSettings.held;
+  assert.ok(held !== null && 'document' in held);
+  assert.equal(held.document.maxRunHours, 12);
+  assert.deepEqual(Object.keys(held.document.lanes), ['general']);
+  assert.deepEqual(started, ['t1'], 'the imported one-slot default lane');
+  assert.deepEqual(JSON.parse(readFileSync(configFile, 'utf8')), { machine: 'here' });
+  assert.ok(existsSync(`${configFile}.pre-settings`));
+  const second = setup([todo('t1')]);
+  second.deps.settings = { configFile, reload };
+  second.backend.boardSettings.held = held;
+  await runDispatch(second.deps);
+  assert.equal(second.backend.writes.filter((write) => write.startsWith('settings ')).length, 0, 'imported once');
+});
+
+test('the import loses to a save of the browser: the board’s document is taken and the file’s tuning keys are moved out, not imported', async (context) => {
+  const { configFile, reload } = settingsDir(context, { machine: 'here', maxRunHours: 12 });
+  const { deps, backend, logs } = setup([todo('t1')]);
+  deps.settings = { configFile, reload };
+  const browser = SETTINGS({ maxRunHours: 3 });
+  // The `version` answer said none, and then the browser saved before the import's PUT.
+  backend.boardSettings.reported = null;
+  backend.boardSettings.held = { version: 1, document: { version: 1, ...browser } };
+  await runDispatch(deps);
+  assert.ok(logs.some((line) => line.startsWith("ADOPTED the board's settings v1")));
+  assert.equal(readBoardSettingsState(configFile).settings.maxRunHours, 3);
+  assert.equal(JSON.parse(readFileSync(configFile, 'utf8')).maxRunHours, undefined);
+});
+
+test('the catalogue carries the settings status, the update policy and why an agent cannot be used', async (context) => {
+  const { configFile, reload } = settingsDir(context);
+  writeBoardSettingsState(configFile, { version: 2, settings: SETTINGS() });
+  const { deps, backend } = withCatalog([todo('t1')], FOUND);
+  deps.settings = { configFile, reload };
+  deps.sharedAgents = { configFile, reload };
+  backend.boardSettings.held = { version: 3, unreadable: true, problem: 'x' };
+  deps.config = { ...listed, agentErrors: { broken: 'config: agents.broken has no key "tool"' } };
+  await runDispatch(deps);
+  const sent = backend.boardCatalog.held;
+  assert.deepEqual(sent?.settings, { applied: 2, error: "the board's settings v3 are refused: x" });
+  assert.equal(sent?.autoUpdate, 'incompatible');
+  assert.deepEqual(sent?.agents?.errors, { broken: AGENT_UNUSABLE });
+  assert.equal(JSON.stringify(sent).includes('tool'), false, 'no fragment of a definition');
+  assert.equal(JSON.stringify(sent).includes('repo'), false);
 });

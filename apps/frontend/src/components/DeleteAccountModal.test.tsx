@@ -23,6 +23,7 @@ const SUMMARY = {
   notes: 40,
   taskPrs: 3,
   machines: 2,
+  machineSettings: 0,
   sharedAgents: 1,
   linkRules: 1,
   transcriptRuns: 7,

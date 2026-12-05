@@ -36,6 +36,7 @@ vi.mock('../lib/trpc', () => {
         applyPolish: idle,
         fork: idle,
         edit: idle,
+        rename: idle,
       },
       schedules: { list: { queryOptions: () => ({ queryKey: ['schedules.list'] }) } },
       machines: {
@@ -54,6 +55,8 @@ const task = (id: string, title: string): BoardTask =>
   ({
     id,
     title,
+    titleSet: true,
+    titleBy: 'user',
     input: 'do it',
     labels: [],
     status: 'needs-me',
@@ -147,6 +150,30 @@ describe('TaskPage', () => {
     expect(screen.getByText(/Waits for a free slot: its schedule runs at most 3 at once/)).toBeInTheDocument();
     first.unmount();
     render(view(free.id));
+    expect(screen.queryByText(/Waits for a free slot/)).not.toBeInTheDocument();
+  });
+
+  it('names the task of its group a card waits for, with a link, and not the schedule limit', async () => {
+    const held = { ...task('aaaa1111', 'Task A'), status: 'todo', held: true, heldBy: 'cccc3333' } as BoardTask;
+    const holder = { ...task('cccc3333', 'Review PR'), status: 'running' } as BoardTask;
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+    client.setQueryData(['tasks.get', held.id], { task: held, thread: [], followUps: [], parent: null });
+    client.setQueryData(['tasks.get', holder.id], { task: holder, thread: [], followUps: [], parent: null });
+    render(
+      <MemoryRouter initialEntries={[`/t/${held.id}`]}>
+        <MantineProvider>
+          <ModalsProvider>
+            <QueryClientProvider client={client}>
+              <Routes>
+                <Route path="/t/:id" element={<TaskPage />} />
+              </Routes>
+            </QueryClientProvider>
+          </ModalsProvider>
+        </MantineProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('link', { name: 'Review PR' })).toHaveAttribute('href', '/t/cccc3333');
+    expect(screen.getByText(/in the same group/)).toBeInTheDocument();
     expect(screen.queryByText(/Waits for a free slot/)).not.toBeInTheDocument();
   });
 

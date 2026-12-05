@@ -61,6 +61,8 @@ export const TRANSCRIPT_RUN_ID = /^[A-Za-z0-9-]{8,64}$/;
 export const taskRowSchema = z.object({
   id,
   title: sealed('title', 'title'),
+  titleSet: z.boolean().default(true),
+  agentTitle: nullable(sealed('title', 'agentTitle')),
   input: sealed('input', 'input'),
   status: z.enum(taskStatus.enumValues).default('todo'),
   priority: z.enum(taskPriority.enumValues).default('normal'),
@@ -90,6 +92,7 @@ export const taskRowSchema = z.object({
   waitCheck: z.boolean().default(false),
   wokenAt: nullable(timestamp),
   head: nullable(blindIndex('head')),
+  groupIndex: nullable(blindIndex('groupIndex')),
   openQuestionNoteId: nullable(id),
   dedupeKey: nullable(blindIndex('dedupeKey')),
   parentId: nullable(id),
@@ -219,6 +222,14 @@ export const machineRowSchema = z.object({
   usage: nullable(sealed('machine.usage', 'usage')),
   usageIndex: nullable(blindIndex('usageIndex')),
   usageUpdatedAt: nullable(timestamp),
+});
+
+/** The machine is in the binding of the document, with the version, so both come in as they were; the machine must be on the board. */
+export const machineSettingsRowSchema = z.object({
+  machine: machineName,
+  version: z.number().int().min(1).max(MAX_INT32),
+  document: sealed('machine.settings', 'document'),
+  updatedAt: timestamp,
 });
 
 /** The version is in the binding of the document, so it comes in as it was; a board that has its own keeps it. */

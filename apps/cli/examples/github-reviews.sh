@@ -1,50 +1,61 @@
 #!/bin/sh
-# Review requests to board tasks: a script you run yourself, on a timer (it replaces the removed built-in intake).
+# Review requests as intake lines: a script for `board intake` that prints one JSON line per pull request.
 #
 #   github-reviews.sh owner/name=dir [owner/name=dir ...]
 #
-# For every open, non-draft PR in those repositories that asks for your review (review-requested:@me) and whose head commit
-# is at least 10 minutes old, it runs `board schedule --agent reviewer --lane reviews --key <PR URL> --version <head sha>` in the repository's
-# directory `dir` (its checkout on this machine; `~` is expanded, and the directory must be one that `board dirs` lists): the
-# board makes one task per PR, bound to this machine and that directory, and a new head sends a task that waits in Needs me or
-# is Done back to Todo. A task still waiting in Todo for a PR that no longer asks for the review is moved to Done.
-# Needs: gh (logged in), board, a POSIX sh.
+# Register it, and the intake unit (board setup --enable) runs it every 10 minutes. Register it with `--close open`: a review that
+# is queued, waiting or running is no longer wanted when the PR was merged, the request moved to a teammate, or you submitted your
+# review, and the task's own work never makes the request go away (a staged pending draft does not remove it):
+#
+#   board intake add github-reviews --every 10m --close open -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app
+#
+# For every open, non-draft PR in those repositories that asks for your review (review-requested:@me), it checks live that the
+# PR is still open and not a draft, and that the request still stands:
+# the PR's reviewRequests must still name you, or a team you are a member of (when the membership cannot be read, any team request
+# counts as yours). A PR without such a request prints nothing, which is how a request that GitHub's search index still shows,
+# or one that moved to a teammate, loses its task. A PR whose newest review-request change (a request made or withdrawn) is less
+# than 10 minutes old is only kept, so a team request that a rotation replaces within minutes never makes a task. Of the rest, a
+# PR whose head commit is at least 10 minutes old gets a schedule line: the PR URL as the key, the head sha as the version,
+# `/review-pr <url> --auto` as the prompt, and `dir` (the repository's checkout on this machine; `~` is expanded, and the
+# directory must be one that `board dirs` lists). The board makes one task per PR, and a new head sends a task that waits in
+# Needs me or is Done back to Todo. With `"supersede": true` a new head also replaces a review that is queued, waiting or running
+# (a running one is stopped first), so the review of a stale commit does not run; that needs a board server that lists
+# `task.supersede`. A PR that is listed but skipped (its head or its request is too new, or gh gave no readable head or time)
+# prints `{"keep": <key>}`, so its task is not closed. When the script ends with exit code 0, the intake unit closes the task of
+# every key it did not print. When the search fails the script exits 1, and nothing is closed.
+# The script keeps no state. Needs: gh (logged in), a POSIX sh.
 #
 # Environment:
 #   BOARD_AGENT   the agent of this machine's config.json the reviews run as (default: reviewer)
 #   BOARD_LANE    the lane the reviews ask for (default: reviews); a machine without that lane runs them in its default lane
 #   KEY_PREFIX    put in front of the PR URL to make the task's key (default: none, the bare URL)
 #
-# The task of every PR it scheduled is remembered in ${XDG_STATE_HOME:-~/.local/state}/agent-board/github-reviews.tsv (PR URL,
-# task id), because the board's keys cannot be read back: that file is how it finds the Todo tasks to close.
+# The lines are built by gh's --jq, which reads the settings from the environment (gojq and jq both have `env`), so the shell
+# never writes JSON. Run it by hand to see them: github-reviews.sh acme/app=~/workspace/acme/app
 #
-# Moving from the built-in intake, which was removed: delete the `intake` key from config.json (doctor fails on it). Tasks it made
-# without an agent no longer run (they fail with a note): close them. They have the same key (the bare URL) as this script
-# uses, so it answers `exists (other-agent)` for their PRs and never reviews them again, and closing them does not help (a
-# closed key stays closed): set KEY_PREFIX=github-review: to start with new keys, which reviews every PR that is open now once
-# more. Tasks it made with `intake.agent` requeue like this script's own.
+# Moving from the script that kept github-reviews.tsv and ran on a timer of its own: see "Upgrading" in docs/setup.md. The keys
+# are the same, so the tasks it made keep deduping.
 set -u
 
-agent=${BOARD_AGENT:-reviewer}
-lane=${BOARD_LANE:-reviews}
-key_prefix=${KEY_PREFIX-}
 settle_seconds=600
+tab=$(printf '\t')
+newline='
+'
 
 if [ "$#" -eq 0 ]; then
   echo "usage: $0 owner/name=dir [owner/name=dir ...]" >&2
   exit 2
 fi
-work=$(mktemp -d "${TMPDIR:-/tmp}/github-reviews.XXXXXX") || exit 1
-tab=$(printf '\t')
-newline='
-'
 refuse() {
   echo "github-reviews: $*" >&2
-  rm -rf "$work"
   exit 2
 }
+command -v gh >/dev/null 2>&1 || refuse "gh is not installed or not on PATH"
+
 # One line per repository: the repository, a tab, its directory.
-: >"$work/repos"
+dirs=
+owners=
+search="is:pr is:open draft:false review-requested:@me"
 for arg in "$@"; do
   case $arg in
     *=*) repo=${arg%%=*} dir=${arg#*=} ;;
@@ -64,147 +75,123 @@ for arg in "$@"; do
     '' | *"$tab"* | *"$newline"*) refuse "the directory of $repo is empty or has a tab or newline in it" ;;
   esac
   [ -d "$dir" ] || refuse "'$dir' (for $repo) is not a directory"
-  printf '%s%s%s\n' "$repo" "$tab" "$dir" >>"$work/repos"
-done
-for tool in gh board; do
-  command -v "$tool" >/dev/null 2>&1 || {
-    echo "github-reviews: $tool is not installed or not on PATH" >&2
-    rm -rf "$work"
-    exit 2
-  }
+  dirs="$dirs$repo$tab$dir$newline"
+  owner=$(printf '%s' "${repo%%/*}" | tr '[:upper:]' '[:lower:]')
+  case "$newline$owners" in *"$newline$owner$newline"*) ;; *) owners="$owners$owner$newline" ;; esac
+  search="$search repo:$repo"
 done
 
-state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/agent-board
-state=$state_dir/github-reviews.tsv
+# The teams you are a member of, one "org/slug" per line, from the owners of the repositories. An owner whose teams cannot be read
+# (no read:org scope, a user account, more than 100 teams) is listed in GR_NO_TEAMS: a team request in it counts as yours.
+teams=
+no_teams=
+if me=$(gh api user --jq .login 2>/dev/null) && [ -n "$me" ]; then
+  # shellcheck disable=SC2016 # the query's $variables are GraphQL's
+  teams_query='query($org: String!, $login: String!) {
+    organization(login: $org) { teams(userLogins: [$login], first: 100) { pageInfo { hasNextPage } nodes { slug } } }
+  }'
+  teams_jq='.data.organization.teams | (.nodes[].slug), (if .pageInfo.hasNextPage then "?" else empty end)'
+  while IFS= read -r owner; do
+    [ -n "$owner" ] || continue
+    if slugs=$(gh api graphql -f query="$teams_query" -f org="$owner" -f login="$me" --jq "$teams_jq" 2>/dev/null) &&
+      ! printf '%s\n' "$slugs" | grep -qx '?'; then
+      while IFS= read -r slug; do
+        [ -n "$slug" ] && teams="$teams$owner/$(printf '%s' "$slug" | tr '[:upper:]' '[:lower:]')$newline"
+      done <<EOF_SLUGS
+$slugs
+EOF_SLUGS
+    else
+      echo "github-reviews: cannot read your teams in $owner; a team request there counts as yours" >&2
+      no_teams="$no_teams$owner$newline"
+    fi
+  done <<EOF_OWNERS
+$owners
+EOF_OWNERS
+else
+  echo "github-reviews: cannot read your GitHub login; a team request counts as yours" >&2
+  no_teams=$owners
+fi
 
-# A signal ends the script before the state is changed or a task is closed, whatever it was doing.
-trap 'rm -rf "$work"; rm -f "$state.new.$$"' EXIT
-trap 'exit 1' HUP INT TERM
+GR_AGENT=${BOARD_AGENT:-reviewer}
+GR_LANE=${BOARD_LANE:-reviews}
+GR_PREFIX=${KEY_PREFIX-}
+GR_SETTLE=$settle_seconds
+GR_NOW=$(date +%s)
+GR_DIRS=$dirs
+GR_TEAMS=$teams
+GR_NO_TEAMS=$no_teams
+export GR_AGENT GR_LANE GR_PREFIX GR_SETTLE GR_NOW GR_DIRS GR_TEAMS GR_NO_TEAMS
 
-status=0
-log() { printf 'github-reviews: %s\n' "$*"; }
-is_number() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
-is_hex() { case $1 in '' | *[!0-9a-f]*) return 1 ;; esac; }
+# The jq program: one line per PR, as a string (gh prints strings as they are). A PR that is not open, is a draft, or no longer requests you,
+# or a team of yours, prints nothing. One whose head is not a sha, whose commit or request-change time cannot be read, or that is younger than
+# GR_SETTLE in either, gets a keep line. Control characters leave the title as spaces.
+# shellcheck disable=SC2016 # the program's $variables are jq's
+jq_program='
+  (env.GR_NOW | tonumber) as $now
+  | (env.GR_SETTLE | tonumber) as $settle
+  | (env.GR_DIRS | split("\n") | map(select(length > 0) | split("\t") | {(.[0] | ascii_downcase): .[1]}) | add) as $dirs
+  | (env.GR_TEAMS | split("\n") | map(select(length > 0))) as $teams
+  | (env.GR_NO_TEAMS | split("\n") | map(select(length > 0))) as $noTeams
+  | (.data.viewer.login // "" | ascii_downcase) as $me
+  | def requested:
+      [.reviewRequests.nodes[]?.requestedReviewer | select(. != null)]
+      | any(
+          if .__typename == "User" then (.login // "" | ascii_downcase) == $me
+          elif .__typename == "Team" then
+            ((.organization.login // "" | ascii_downcase) as $org
+              | (.slug // "" | ascii_downcase) as $slug
+              | ($teams | index($org + "/" + $slug)) != null or ($noTeams | index($org)) != null)
+          else false end);
+    .data.search.nodes[]
+  | select(.url != null)
+  | (.url | capture("^https://github.com/(?<repo>[^/]+/[^/]+)/pull/[0-9]+$")?) as $pr
+  | select($pr != null and $dirs[$pr.repo | ascii_downcase] != null)
+  | (env.GR_PREFIX + .url) as $key
+  | (try (.commits.nodes[-1].commit.committedDate | fromdateiso8601) catch null) as $committed
+  | (.headRefOid // "") as $sha
+  | (.timelineItems.nodes // [] | last) as $change
+  | (if $change == null then 0 else (try ($change.createdAt | fromdateiso8601) catch null) end) as $changed
+  | if $me == "" then
+      {keep: $key}
+    elif .state != "OPEN" or .isDraft != false or (requested | not) then
+      empty
+    elif ($sha | test("^[0-9a-f]{7,64}$") | not) or $committed == null or ($now - $committed) < $settle
+      or $changed == null or ($now - $changed) < $settle then
+      {keep: $key}
+    else
+      {
+        key: $key,
+        version: $sha,
+        supersede: true,
+        prompt: ("/review-pr " + .url + " --auto"),
+        title: ("#" + (.number | tostring) + " " + (((.title // "") | gsub("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"; " ") | gsub(" +"; " "))[0:300]) + " (" + ((.author.login // "ghost") | gsub("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"; " ")) + ")"),
+        agent: env.GR_AGENT,
+        lane: env.GR_LANE,
+        dir: $dirs[$pr.repo | ascii_downcase]
+      }
+    end
+  | tojson'
 
-search="is:pr is:open draft:false review-requested:@me"
-while IFS=$tab read -r repo _; do search="$search repo:$repo"; done <"$work/repos"
-
-# One line per PR: URL, number, head sha, commit time in epoch seconds, author and title, with control characters and backslashes
-# turned into spaces and runs of spaces cut to one. A field gh could not give is "-". `--paginate` runs the query again for every page.
+# `--paginate` runs the query again for every page. A failed search ends the script with exit code 1, after the lines of the
+# pages that were read: the intake unit closes nothing after a run that failed.
 # shellcheck disable=SC2016 # the query's $variables are GraphQL's
 if ! gh api graphql --paginate \
   -f query='query($q: String!, $endCursor: String) {
+    viewer { login }
     search(query: $q, type: ISSUE, first: 100, after: $endCursor) {
       pageInfo { hasNextPage endCursor }
       nodes { ... on PullRequest {
-        url number headRefOid title author { login }
+        url number state isDraft headRefOid title author { login }
         commits(last: 1) { nodes { commit { committedDate } } }
+        reviewRequests(first: 100) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug organization { login } } } } }
+        timelineItems(last: 1, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]) {
+          nodes { ... on ReviewRequestedEvent { createdAt } ... on ReviewRequestRemovedEvent { createdAt } }
+        }
       } }
     }
   }' \
   -f q="$search" \
-  --jq '.data.search.nodes[] | select(.url != null) | [
-      .url,
-      (.number // "-"),
-      (.headRefOid // "-"),
-      ((try (.commits.nodes[-1].commit.committedDate | fromdateiso8601) catch null) // "-"),
-      ((.author.login // "ghost") | gsub("[\\p{Cc}\\\\]"; " ")),
-      ((.title // "") | gsub("[\\p{Cc}\\\\]"; " ") | gsub(" +"; " "))
-    ] | @tsv' >"$work/prs.tsv" 2>"$work/gh.err"; then
-  log "the search failed, nothing scheduled or closed: $(head -n 1 "$work/gh.err")"
+  --jq "$jq_program"; then
+  echo "github-reviews: the search failed" >&2
   exit 1
 fi
-
-now=$(date +%s)
-: >"$work/listed"
-: >"$work/ids"
-while IFS=$tab read -r url number sha committed author title; do
-  case $url in
-    https://github.com/*/*/pull/*[0-9]) ;;
-    *) continue ;;
-  esac
-  # Every PR the search listed counts as still asking, even one that is skipped below: its task is not closed.
-  printf '%s\n' "$url" >>"$work/listed"
-  if ! is_number "$number" || ! is_hex "$sha" || ! is_number "$committed"; then
-    log "skip $url: unreadable"
-    continue
-  fi
-  if [ $((now - committed)) -lt "$settle_seconds" ]; then
-    log "skip #$number: head not settled"
-    continue
-  fi
-  repo=${url#https://github.com/}
-  repo=${repo%/pull/*}
-  dir=$(awk -F'\t' -v repo="$repo" '$1 == repo { print $2; exit }' "$work/repos")
-  if [ -z "$dir" ]; then
-    log "skip #$number: $repo is not one of the repositories given"
-    continue
-  fi
-  # In the repository's own directory: the task is bound to the directory `board schedule` runs in.
-  if out=$({ cd "$dir" && board schedule --agent "$agent" --lane "$lane" --key "$key_prefix$url" --version "$sha" \
-    --title "#$number $title ($author)" --json -- /review-pr "$url" --auto; } 2>"$work/board.err" </dev/null); then
-    one=$(printf '%s' "$out" | tr -d '\n')
-    id=$(printf '%s' "$one" | sed -n 's/.*"id": *"\([A-Za-z0-9]\{1,16\}\)".*/\1/p')
-    result=$(printf '%s' "$one" | sed -n 's/.*"result": *"\([a-z]*\)".*/\1/p')
-    reason=$(printf '%s' "$one" | sed -n 's/.*"reason": *"\([a-z-]*\)".*/\1/p')
-    log "#$number ${result:-?} ${id:-?}${reason:+ ($reason)}"
-    [ -n "$id" ] && printf '%s%s%s\n' "$url" "$tab" "$id" >>"$work/ids"
-  else
-    log "#$number failed: $(head -n 1 "$work/board.err")"
-    status=1
-  fi
-done <"$work/prs.tsv"
-
-# The tasks this run scheduled, then the ones remembered from earlier runs for the other PRs.
-mkdir -p "$state_dir" || exit 1
-touch "$state"
-cat "$work/ids" "$state" | awk -F'\t' 'NF == 2 && !seen[$1]++' >"$work/known"
-
-# PRs that no longer ask for the review: the Todo task of each is done. Only reached with a complete listing (the search above
-# succeeded), and only for the repositories given now. A task that is not in Todo any more (running, answered, done) is left
-# alone and forgotten; the PR being listed again remembers it.
-: >"$work/keep"
-# Todo tasks that start a fresh run; one with `"next": "resume"` was answered, paused or woken, and is left to run.
-if board tasks --status todo --json >"$work/todo.json" 2>"$work/board.err" </dev/null &&
-  awk '/^  \{/ { id = ""; resume = 0 }
-    /^    "id": "/ { id = $0; sub(/^    "id": "/, "", id); sub(/".*/, "", id) }
-    /^    "next": "resume"/ { resume = 1 }
-    /^  \}/ { if (id != "" && !resume) print id }' "$work/todo.json" >"$work/todo.ids"; then
-  can_close=1
-else
-  can_close=0
-  log "cannot list the Todo tasks, nothing closed: $(head -n 1 "$work/board.err")"
-  : >"$work/todo.ids"
-  status=1
-fi
-while IFS=$tab read -r url id; do
-  repo=${url#https://github.com/}
-  repo=${repo%/pull/*}
-  in_scope=0
-  if awk -F'\t' -v repo="$repo" '$1 == repo { found = 1 } END { exit !found }' "$work/repos"; then in_scope=1; fi
-  grep -qxF "$url" "$work/listed"
-  listed=$?
-  # A grep that failed says nothing about the PR: stop before anything is closed on a guess.
-  [ "$listed" -le 1 ] || exit 1
-  if [ "$can_close" -eq 0 ] || [ "$listed" -eq 0 ] || [ "$in_scope" -eq 0 ]; then
-    printf '%s%s%s\n' "$url" "$tab" "$id" >>"$work/keep"
-    continue
-  fi
-  grep -qxF "$id" "$work/todo.ids"
-  waiting=$?
-  [ "$waiting" -le 1 ] || exit 1
-  [ "$waiting" -eq 0 ] || continue
-  board move "$id" "done" --expect todo >/dev/null 2>"$work/board.err" </dev/null
-  case $? in
-    0) log "done $id: $url no longer asks for the review" ;;
-    3) log "skip $id: it left Todo since the listing" ;;
-    *)
-      log "cannot move $id to done: $(head -n 1 "$work/board.err")"
-      status=1
-      printf '%s%s%s\n' "$url" "$tab" "$id" >>"$work/keep"
-      ;;
-  esac
-done <"$work/known"
-cp "$work/keep" "$state.new.$$" && mv "$state.new.$$" "$state"
-
-exit "$status"

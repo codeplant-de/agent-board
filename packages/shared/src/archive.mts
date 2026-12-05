@@ -19,6 +19,7 @@ import {
   isSafeMachineName,
   isSafeTaskId,
   isTaskCreator,
+  isMachineSettingsVersion,
   isSharedAgentsVersion,
   isWireNoteAuthor,
   rejectUnknownKeys,
@@ -28,6 +29,7 @@ import { parseKeyId, parseKeySlots } from './keys.mts';
 import type { KeySlot } from './keys.mts';
 import {
   agentBinding,
+  agentTitleBinding,
   inputBinding,
   machineCatalogBinding,
   machineDirsBinding,
@@ -41,6 +43,7 @@ import {
 } from './sealing.mts';
 import type { Binding, Opener, RowRef, Sealer } from './sealing.mts';
 import { isLinkRulesVersion, linkRulesBinding } from './linkRules.mts';
+import { machineSettingsBinding } from './machine-settings-document.mts';
 import { sharedAgentsBinding } from './sharedAgents.mts';
 
 export const EXPORT_FORMAT = 'agent-board-export';
@@ -53,6 +56,7 @@ export const EXPORT_TABLES = [
   'note',
   'task_pr',
   'machine',
+  'machine_settings',
   'shared_agents',
   'link_rules',
   'transcript_run',
@@ -180,11 +184,12 @@ type Plan = Record<string, Binding[]>;
 
 /** The sealed (envelope) columns of each table, which a re-seal opens; the server's `SEALED_COLUMNS` must list the same ones. */
 export const SEALED_ROW_COLUMNS: Record<ExportTable, readonly string[]> = {
-  task: ['title', 'input', 'workdir', 'homeWorkdir', 'agent', 'watches'],
+  task: ['title', 'agentTitle', 'input', 'workdir', 'homeWorkdir', 'agent', 'watches'],
   schedule: ['title', 'input', 'workdir', 'agent'],
   note: ['body', 'preview', 'suggestion', 'questions', 'answers'],
   task_pr: ['pr'],
   machine: ['dirs', 'catalog', 'usage'],
+  machine_settings: ['document'],
   shared_agents: ['document'],
   link_rules: ['document'],
   transcript_run: [],
@@ -265,7 +270,10 @@ async function planOf(ctx: ResealContext, table: ExportTable, row: Record<string
     case 'task': {
       const ref = taskRef(row);
       const plan = await contentPlan(ctx, row, ref);
-      return { ...plan, ...(ref === undefined ? {} : { watches: [watchesBinding(ref.id)] }) };
+      return {
+        ...plan,
+        ...(ref === undefined ? {} : { watches: [watchesBinding(ref.id)], agentTitle: [agentTitleBinding(ref.id)] }),
+      };
     }
     case 'schedule': {
       const { id } = row;
@@ -286,6 +294,11 @@ async function planOf(ctx: ResealContext, table: ExportTable, row: Record<string
         catalog: [machineCatalogBinding(name)],
         usage: [machineUsageBinding(name)],
       };
+    }
+    case 'machine_settings': {
+      const { machine, version } = row;
+      if (typeof machine !== 'string' || !isSafeMachineName(machine) || !isMachineSettingsVersion(version)) return {};
+      return { document: [machineSettingsBinding(machine, version)] };
     }
     case 'shared_agents': {
       const { version } = row;

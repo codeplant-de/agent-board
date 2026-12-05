@@ -111,6 +111,10 @@ export const tasks = pgTable(
     owner: owner(),
     /** `title`, `input` and `workdir` hold sealed envelopes (abe1.…); the server never reads them. */
     title: text('title').notNull(),
+    /** Whether `title` came from the user. False: it is the prompt's first line, and the agent may write a better one into `agent_title`. Rows from before count as set. */
+    titleSet: boolean('title_set').notNull().default(true),
+    /** The sealed title the task's agent wrote after its first turn (bound to the agent side, never the user's title); only while `title_set` is false, and written once. */
+    agentTitle: text('agent_title'),
     input: text('input').notNull(),
     status: taskStatus('status').notNull().default('todo'),
     priority: taskPriority('priority').notNull().default('normal'),
@@ -172,8 +176,16 @@ export const tasks = pgTable(
     inboxRead: boolean('inbox_read').notNull().default(false),
     /** With a stop request: the pending note that goes with it (Stop & send); null for a plain stop. */
     stopMessageId: text('stop_message_id'),
+    /** Running only: a newer version superseded this run (`supersede-task`). However the run ends, the task goes to Todo to start fresh. Cleared when the task leaves Running. */
+    requeueOnStop: boolean('requeue_on_stop').notNull().default(false),
+    /** With `requeue_on_stop`: the start time the superseding call asked for, applied when the task is back in Todo. */
+    requeueNotBefore: timestamp('requeue_not_before', { withTimezone: true }),
+    /** Running only: intake no longer lists this task (`close-task`). However the run ends, the task goes to Done. A supersede replaces it. Cleared when the task leaves Running. */
+    closeOnStop: boolean('close_on_stop').notNull().default(false),
     /** The blind index (abh1.…) of the PR head sha a review task was made for. */
     head: text('head'),
+    /** The blind index (abh1.…) of the task's concurrency group: members never run at the same time. */
+    groupIndex: text('group_index'),
     /** The question note waiting for an answer, if any. */
     openQuestionNoteId: text('open_question_note_id'),
     /** The blind index (abh1.…) of the PR URL; unique per owner. */
@@ -199,6 +211,7 @@ export const tasks = pgTable(
   },
   (t): PgTableExtraConfigValue[] => [
     check('task_title_sealed', isEnvelope(t.title)),
+    check('task_agent_title_sealed', isEnvelope(t.agentTitle)),
     check('task_input_sealed', isEnvelope(t.input)),
     check('task_workdir_sealed', isEnvelope(t.workdir)),
     check('task_home_workdir_sealed', isEnvelope(t.homeWorkdir)),
@@ -206,6 +219,8 @@ export const tasks = pgTable(
     check('task_watches_sealed', isEnvelope(t.watches)),
     check('task_dedupe_key_blind', isBlindIndex(t.dedupeKey)),
     check('task_head_blind', isBlindIndex(t.head)),
+    check('task_group_index_blind', isBlindIndex(t.groupIndex)),
+    index('task_group_index_idx').on(t.owner, t.groupIndex),
     unique('task_owner_dedupe_key_unique').on(t.owner, t.dedupeKey),
     index('task_status_priority_position_idx').on(t.owner, t.status, t.priority, t.position),
     unique('task_owner_id_unique').on(t.owner, t.id),
@@ -379,6 +394,30 @@ export const machines = pgTable(
     check('machine_catalog_index_blind', isBlindIndex(t.catalogIndex)),
     check('machine_usage_sealed', isEnvelope(t.usage)),
     check('machine_usage_index_blind', isBlindIndex(t.usageIndex)),
+    tenant(),
+  ],
+).enableRLS();
+
+/**
+ * The tuning of one machine (`machine.settings`): one sealed document per machine, bound to the machine's name and its version
+ * (context `machine:<name>:settings:v<version>`). The version is clear so that a save is compare-and-set and so that a machine's
+ * tick can tell from the `version` answer whether it has to fetch the document; it only goes up, one per save. The settings go
+ * with the machine row.
+ */
+export const machineSettings = pgTable(
+  'machine_settings',
+  {
+    owner: owner(),
+    machine: text('machine').notNull(),
+    version: integer('version').notNull(),
+    document: text('document').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.owner, t.machine] }),
+    check('machine_settings_document_sealed', isEnvelope(t.document)),
+    check('machine_settings_version_positive', sql`${t.version} >= 1`),
+    ownerFk('machine_settings_machine_fk', [t.owner, t.machine], [machines.owner, machines.name], 'cascade'),
     tenant(),
   ],
 ).enableRLS();
