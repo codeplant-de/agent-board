@@ -4,6 +4,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { KeyGate } from './KeyGate';
+import { LAST_DIRECTORY_KEY } from '../lib/lastDirectory';
 import { createKeySetup } from './keySlots';
 import { createMemoryKeyStore } from '../test/memoryKeyStore';
 import { useKeys, useLock } from './KeyContext';
@@ -121,7 +122,8 @@ describe('KeyGate', () => {
     expect(await store.load()).toBeUndefined();
   });
 
-  it('Lock clears the cached queries and the mutations, whose variables hold what was sent', async () => {
+  it('Lock clears the cached queries, the mutations, whose variables hold what was sent, and the remembered directory', async () => {
+    localStorage.setItem(LAST_DIRECTORY_KEY, JSON.stringify(['laptop', '/srv/secret']));
     const queryClient = new QueryClient();
     const tasksKey = [['tasks', 'list'], { type: 'query' }];
     const meKey = [['me'], { type: 'query' }];
@@ -146,5 +148,6 @@ describe('KeyGate', () => {
     expect(queryClient.getQueryData(tasksKey)).toBeUndefined();
     expect(queryClient.getQueryData(meKey)).toBeDefined();
     expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
+    expect(localStorage.getItem(LAST_DIRECTORY_KEY)).toBeNull();
   });
 });

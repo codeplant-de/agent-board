@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachineCatalog, MachineDir } from '@agent-board/shared';
+import { LAST_DIRECTORY_KEY } from '../lib/lastDirectory';
 import type { Machine } from '../lib/opening';
 import { NewTaskModal } from './NewTaskModal';
 
@@ -89,6 +90,7 @@ beforeEach(() => {
   listed.catalogs = [];
   listed.failure = null;
   listed.schedules = [];
+  localStorage.clear();
 });
 
 describe('NewTaskModal Agent', () => {
@@ -551,6 +553,97 @@ describe('NewTaskModal working directory', () => {
     await userEvent.click(createButton());
     await waitFor(() => expect(create).toHaveBeenCalled());
     expect(sent()).toMatchObject({ when: { every: 7_200_000 }, place: { machine: 'laptop', workdir: '/work/a' } });
+  });
+});
+
+describe('NewTaskModal last working directory', () => {
+  const stored = () => localStorage.getItem(LAST_DIRECTORY_KEY);
+
+  it('remembers the machine and directory of the task it created', async () => {
+    listed.machines = [machine('laptop', ['/work/a']), machine('desktop', ['/work/a'])];
+    await open();
+    await waitFor(() => expect(directory()).toBeEnabled());
+    await pick('/work/a', 'desktop');
+    await userEvent.click(createButton());
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    await waitFor(() => expect(stored()).toBe(JSON.stringify(['desktop', '/work/a'])));
+  });
+
+  it('opens with the remembered directory and sends it', async () => {
+    localStorage.setItem(LAST_DIRECTORY_KEY, JSON.stringify(['laptop', '/work/b']));
+    listed.machines = [machine('laptop', ['/work/a', '/work/b'])];
+    await open();
+    await waitFor(() => expect(directory()).toHaveValue('/work/b'));
+    await userEvent.click(createButton());
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(sent()).toMatchObject({ place: { machine: 'laptop', workdir: '/work/b' } });
+  });
+
+  it('sends no place for a remembered directory no machine lists any more, and forgets it', async () => {
+    localStorage.setItem(LAST_DIRECTORY_KEY, JSON.stringify(['laptop', '/gone']));
+    listed.machines = [machine('laptop', ['/work/a'])];
+    await open();
+    await waitFor(() => expect(directory()).toBeEnabled());
+    expect(directory()).toHaveValue('');
+    expect(directory().closest('.mantine-Input-wrapper')?.querySelector('.mantine-InputClearButton-root')).toBeNull();
+    await userEvent.click(createButton());
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(sent()).not.toHaveProperty('place');
+    await waitFor(() => expect(stored()).toBeNull());
+  });
+
+  it('leaves the remembered directory out while the prompt names a PR, sends no place and keeps remembering it', async () => {
+    const remembered = JSON.stringify(['laptop', '/work/b']);
+    localStorage.setItem(LAST_DIRECTORY_KEY, remembered);
+    listed.machines = [machine('laptop', ['/work/a', '/work/b'])];
+    await open();
+    await waitFor(() => expect(directory()).toHaveValue('/work/b'));
+    await userEvent.type(screen.getByLabelText('Prompt'), ' https://github.com/acme/app/pull/7');
+    expect(directory()).toHaveValue('');
+    await userEvent.click(createButton());
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(sent()).not.toHaveProperty('place');
+    expect(stored()).toBe(remembered);
+  });
+
+  it('brings the remembered directory back when the PR is taken out of the prompt', async () => {
+    localStorage.setItem(LAST_DIRECTORY_KEY, JSON.stringify(['laptop', '/work/b']));
+    listed.machines = [machine('laptop', ['/work/a', '/work/b'])];
+    await open();
+    await waitFor(() => expect(directory()).toHaveValue('/work/b'));
+    fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'https://github.com/acme/app/pull/7' } });
+    expect(directory()).toHaveValue('');
+    fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: '/sweep' } });
+    expect(directory()).toHaveValue('/work/b');
+  });
+
+  it('leaves the remembered directory out with a lane other than the default, and sends no place', async () => {
+    localStorage.setItem(LAST_DIRECTORY_KEY, JSON.stringify(['laptop', '/work/b']));
+    listed.machines = [machine('laptop', ['/work/a', '/work/b'])];
+    listed.catalogs = [{ name: 'laptop', catalog: { models: [], skills: [], dirs: {}, lanes: ['reviews'] } }];
+    await open();
+    await waitFor(() => expect(directory()).toHaveValue('/work/b'));
+    await userEvent.click(screen.getByRole('combobox', { name: 'Lane' }));
+    await userEvent.click(await screen.findByRole('option', { name: 'reviews', hidden: true }));
+    expect(directory()).toHaveValue('');
+    await userEvent.click(createButton());
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(sent()).toMatchObject({ lane: 'reviews' });
+    expect(sent()).not.toHaveProperty('place');
+  });
+
+  it('keeps and sends a directory picked in the form when the prompt names a PR', async () => {
+    localStorage.setItem(LAST_DIRECTORY_KEY, JSON.stringify(['laptop', '/work/b']));
+    listed.machines = [machine('laptop', ['/work/a', '/work/b'])];
+    await open();
+    await waitFor(() => expect(directory()).toBeEnabled());
+    await pick('/work/a');
+    await userEvent.type(screen.getByLabelText('Prompt'), ' https://github.com/acme/app/pull/7');
+    expect(directory()).toHaveValue('/work/a');
+    await userEvent.click(createButton());
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(sent()).toMatchObject({ place: { machine: 'laptop', workdir: '/work/a' } });
+    await waitFor(() => expect(stored()).toBe(JSON.stringify(['laptop', '/work/a'])));
   });
 });
 
