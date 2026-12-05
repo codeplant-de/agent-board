@@ -212,6 +212,12 @@ Stopping the listener waits for a dispatch tick that is running. The unit's `Tim
 
 The listener checks the API range each time it connects. When the server no longer serves this CLI, the listener logs that and exits, and systemd restarts it every 10 seconds until the CLI matches. When the server is older than the CLI, the listener logs that once and keeps reconnecting with its usual backoff.
 
+### A task shows an icon (CLI 0.39.0)
+
+A new server feature, `task.icon`. A task and a schedule take one emoji, sealed like the title, that the board shows at the left of the card's title (see [Icon](usage.md#icon)). The board, the task page and the New task form have a picker for it, and `board schedule --icon`, `board add --icon`, `board schedules edit --icon` and `board task <task> set icon` set it. A migration adds an `icon` column to `task` and `schedule`. Nothing changes for the tasks you have, and `MIN_CLIENT` stays where it is.
+
+Update the server first. A server without `task.icon` makes the flags refuse with "the board server does not support task icons yet; update the board server", and nothing else changes. A machine on an older CLI ignores the field, and the icon never changes how a task runs.
+
 ### Machine settings on the board (CLI 0.38.0)
 
 **This raises `MIN_CLIENT`**, from 9 to 10 (`API_VERSION` is 10 too, and a CLI at 0.38.0 needs a server at 10: `MIN_SERVER` is 10). The server and every machine's CLI update together, in the order under [A raised MIN_CLIENT](#a-raised-min_client). `LEGACY_CONTRACT` stays 9. A new server feature, `machine.settings`: the tuning of each machine (`lanes`, `pauseAfterMinutes`, `inactivityMinutes`, `maxRunHours`, `usageLimits` and the labels of its directories) lives on the board, in a sealed document per machine, and `config.json` keeps the rest (see [Machine settings on the board](#machine-settings-on-the-board)). A migration adds the table `machine_settings`, and a CLI before this release would read its tuning keys from the file and silently ignore the board, which is why older CLIs are refused.
@@ -284,12 +290,6 @@ The CLI alone changes: `--ignore <pattern>` on `board watch --ci`, and the `ciIg
 - A watch with ignore patterns is a watch file with one more key. A watch unit that still runs the older CLI reads it and ignores the key, so its `--ci` watch counts the ignored checks again, and it writes the watch back without the key. Restart the unit after updating a checkout install: `board restart watch`. `board self-update` restarts it.
 - An older CLI refuses a config that has `ciIgnore`: `parseConfig` throws `has no setting "ciIgnore"`, and every command that reads the config stops with that error. That includes each dispatch tick (the timer's and the ones the listener starts), every worker, `board watch`, `board dirs` and `board doctor`, so a machine with a stale CLI stops dispatching. The listener and the watch unit themselves do not read config.json, so they keep running, but the ticks the listener starts fail. Add `ciIgnore` only after every CLI on the machine runs the new version: `board self-update`, or on a checkout install `git pull`, `pnpm install` and `board restart`.
 - `--ignore` alone needs no config change.
-
-### A task shows an icon
-
-A new server feature, `task.icon`. A task and a schedule take one emoji, sealed like the title, that the board shows at the left of the card's title (see [Icon](usage.md#icon)). The board, the task page and the New task form have a picker for it, and `board schedule --icon`, `board add --icon`, `board schedules edit --icon` and `board task <task> set icon` set it. A migration adds an `icon` column to `task` and `schedule`. Nothing changes for the tasks you have, and no version number is raised.
-
-Update the server first. A server without `task.icon` makes the flags refuse with "the board server does not support task icons yet; update the board server", and nothing else changes. A machine on an older CLI ignores the field, and the icon never changes how a task runs.
 
 ### A task names its effort (CLI 0.32.0)
 
