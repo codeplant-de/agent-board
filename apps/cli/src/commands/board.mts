@@ -39,6 +39,7 @@ import { plainLine, plainText } from '../output/terminal.mts';
 import type { Style } from '../output/style.mts';
 import {
   checkedGroup,
+  checkedIcon,
   haikuDuplicateCheck,
   localTime,
   parseScheduleArgs,
@@ -343,6 +344,7 @@ export interface AddFlags {
   priority?: string;
   lane?: string;
   group?: string;
+  icon?: string;
   // Propose in the working directory instead of the parent's.
   here?: boolean;
 }
@@ -354,9 +356,11 @@ export function parseAddFlags(flags: AddFlags): {
   priority: Priority | undefined;
   lane: string | undefined;
   group: string | undefined;
+  icon: string | undefined;
 } {
   const title = flags.title?.trim();
   const { file, parent, priority, lane, group } = flags;
+  const icon = flags.icon === undefined ? undefined : checkedIcon(flags.icon);
   if (!title) throw new UsageError('--title needs a title');
   if (!file) throw new UsageError('--file is required');
   if (parent !== undefined) requireTaskId(parent, UsageError);
@@ -365,7 +369,7 @@ export function parseAddFlags(flags: AddFlags): {
   if (lane !== undefined && !isSafeLane(lane))
     throw new UsageError(`"${lane.slice(0, 40)}" is not a lane name (${MACHINE_NAME_RULE})`);
   if (group !== undefined) checkedGroup(group);
-  return { title, file, parent, priority, lane, group };
+  return { title, file, parent, priority, lane, group, icon };
 }
 
 /**
@@ -417,7 +421,7 @@ export async function add(
   // `runTask`: AGENT_BOARD_TASK, the task of the run that proposes.
   where: { cwd: string; startDir?: string; runTask?: string },
 ): Promise<Task> {
-  const { title, file, parent, priority, lane, group } = parseAddFlags(flags);
+  const { title, file, parent, priority, lane, group, icon } = parseAddFlags(flags);
   // A follow-up runs where its parent does, unless --here asks for this directory.
   const inherited = parent === undefined || flags.here === true ? undefined : await parentDir(context, parent, where);
   const workdir = inherited ?? proposalDir(context.config, where);
@@ -432,6 +436,7 @@ export async function add(
     ...(priority ? { priority } : {}),
     ...(lane === undefined ? {} : { lane }),
     ...(group === undefined ? {} : { group }),
+    ...(icon === undefined ? {} : { icon }),
   };
   const { task } = await context.backend.addTask(draft);
   confirm(context, `proposed ${task.id} ${context.taskLink(task.id)}`);

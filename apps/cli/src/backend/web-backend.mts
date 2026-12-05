@@ -170,6 +170,10 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
     if (values.effort !== undefined) requireFeature((await connect()).features, 'task.effort');
   };
 
+  const requireIconSupport = async (values: { icon?: string | null }): Promise<void> => {
+    if (values.icon !== undefined) requireFeature((await connect()).features, 'task.icon');
+  };
+
   // A draft that asks for an agent-written title goes to a server that has none as an ordinary task: the prompt's first line stays.
   const withTitleSupport = async <T extends { titleSet?: boolean }>(draft: T): Promise<T> => {
     if (draft.titleSet !== false || (await connect()).features.has('task.title')) return draft;
@@ -266,6 +270,7 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
       await requireSendable(draft);
       await requireModelSupport(draft);
       await requireEffortSupport(draft);
+      await requireIconSupport(draft);
       await requireLaneSupport(draft);
       await requireAutoDoneSupport(draft);
       await requireAgentSupport(draft);
@@ -284,6 +289,7 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
       const checkedId = taskId(id);
       await requireAutoDoneSupport(body);
       await requireEffortSupport(body);
+      await requireIconSupport(body);
       await requireLaneSupport(body);
       return call('configure-task', { id: checkedId, body }, parseWireTask);
     },
@@ -379,6 +385,7 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
       await requireSendable(draft);
       await requireModelSupport(draft);
       await requireEffortSupport(draft);
+      await requireIconSupport(draft);
       await requireLaneSupport(draft);
       await requireAutoDoneSupport(draft);
       await requireAgentSupport(draft);
@@ -392,6 +399,7 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
       if (body.settings !== undefined) {
         requireFeature((await connect()).features, 'schedule.update');
         await requireEffortSupport(body.settings);
+        await requireIconSupport(body.settings);
         await requireLaneSupport(body.settings);
       }
       return call('edit-schedule', { id: scheduleId(id), body }, parseWireEditScheduleResult);

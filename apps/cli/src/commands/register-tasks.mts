@@ -500,12 +500,14 @@ export function registerTaskCommands(shared: ProgramShared): void {
           '--group <name>',
           'a concurrency group: once you start it, it never runs at the same time as another task of the group (the board keeps only a hash of the name)',
         )
+        .option('--icon <emoji>', 'one emoji shown at the left of the title on the board card (default: none)')
         .option('--here', "run in this directory instead of the parent's")
         .addHelpText(
           'after',
           examples(
             'board add --title "Fix the flaky test" --file /tmp/prompt.md --parent Ab3dEf9x',
             'board add --title "Review the fix" --file /tmp/prompt.md --lane reviews',
+            'board add --title "Bump the CLI" --file /tmp/prompt.md --icon 📦',
           ),
         ),
     ),

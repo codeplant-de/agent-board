@@ -50,6 +50,7 @@ export async function insertTask(
       workdir: draft.workdir ?? null,
       homeWorkdir: draft.workdir ?? null,
       agent: draft.agent ?? null,
+      icon: draft.icon ?? null,
       head: draft.head ?? null,
       groupIndex: draft.group ?? null,
       notBefore: draft.notBefore ?? null,
