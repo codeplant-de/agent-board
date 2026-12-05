@@ -50,6 +50,18 @@ describe('the emoji list', () => {
     expect(groups[0]?.emojis[0]?.emoji).toBe('😀');
   });
 
+  it('takes every grouped emoji of emojibase but the components as an icon', async () => {
+    const [{ default: emojis }, { default: meta }] = await Promise.all([
+      import('emojibase-data/en/compact.json'),
+      import('emojibase-data/meta/groups.json'),
+    ]);
+    const component = Number(Object.entries(meta.groups).find(([, key]) => key === 'component')?.[0]);
+    const refused = emojis.filter(
+      (entry) => entry.group !== undefined && entry.group !== component && !isEmojiIcon(entry.unicode),
+    );
+    expect(refused.map(({ unicode }) => unicode)).toEqual([]);
+  });
+
   it('leaves out an emoji the system font cannot draw', async () => {
     const groups = await readEmojiGroups((emoji) => emoji !== '🫠');
     const all = groups.flatMap(({ emojis }) => emojis.map(({ emoji }) => emoji));

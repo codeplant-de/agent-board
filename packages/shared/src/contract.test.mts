@@ -241,6 +241,14 @@ test('an icon is one emoji: a pictograph with its modifiers and joins, a flag or
     assert.ok(!isEmojiIcon(icon), JSON.stringify(icon));
 });
 
+test('an icon refuses invisible tag characters after a pictograph and a ZWJ chain longer than four', () => {
+  for (const tag of [0xe0020, 0xe0041, 0xe0067, 0xe007f])
+    assert.ok(!isEmojiIcon(`🚀${String.fromCodePoint(tag)}`), tag.toString(16));
+  assert.ok(!isEmojiIcon(`🚀${String.fromCodePoint(0xe0067, 0xe0062, 0xe007f)}`));
+  assert.ok(!isEmojiIcon(Array.from({ length: 11 }, () => '❤️').join('‍')));
+  for (const icon of ['🏴󠁧󠁢󠁳󠁣󠁴󠁿', '🏴󠁧󠁢󠁥󠁮󠁧󠁿', '*️⃣', '9⃣', '👩🏽‍🚀', '🧑🏿‍🤝‍🧑🏻', '👨‍👩‍👧‍👦']) assert.ok(isEmojiIcon(icon), icon);
+});
+
 test('the icon of a task, a draft, a config and a schedule draft is sealed, and null clears it', async () => {
   const icon = await sealed('icon', '🚀');
   assert.equal(parseWireTask({ ...task, icon }).icon, icon);
