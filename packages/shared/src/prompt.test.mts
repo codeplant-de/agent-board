@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { defaultTitle, isPrUrl, parsePrUrl, prsOf, prUrlIn } from './prompt.mts';
+import {
+  defaultTitle,
+  isAgentTitle,
+  textBeforeEdit,
+  textBeforeRename,
+  isPrUrl,
+  parsePrUrl,
+  prsOf,
+  prUrlIn,
+} from './prompt.mts';
 
 const PR = 'https://github.com/cosuno/cosuno/pull/17741';
 
@@ -14,6 +23,28 @@ test('the PR a prompt names is the URL in its first line', () => {
 test('a default title is the first non-empty line, shortened', () => {
   assert.equal(defaultTitle('\n  Find out X  \nmore detail'), 'Find out X');
   assert.equal(defaultTitle('x'.repeat(150)), `${'x'.repeat(99)}…`);
+});
+
+test('an agent title is one trimmed line of 1 to 100 characters', () => {
+  assert.equal(isAgentTitle('Fix the failing build'), true);
+  assert.equal(isAgentTitle('x'.repeat(100)), true);
+  assert.equal(isAgentTitle(defaultTitle('x'.repeat(150))), true);
+  for (const bad of [
+    '',
+    ' a',
+    'a ',
+    'a\nb',
+    'a\u0000b',
+    'a\u2028b',
+    'a\u0085b',
+    'a\u009bb',
+    'a\u061cb',
+    'a\u200eb',
+    'a\u202eb',
+    'a\u2066b',
+    'x'.repeat(101),
+  ])
+    assert.equal(isAgentTitle(bad), false);
 });
 
 test("a PR URL is exactly a GitHub pull request, and the PR shown is the prompt's before the agent's", () => {
@@ -87,3 +118,14 @@ test('prsOf shows a URL once however often it was reported, from its first row',
     { url: second, state: 'open', id: 'r1', prompt: false },
   ]);
 });
+
+test('a note that keeps a title says when the agent wrote it', () => {
+  expectText(textBeforeRename('T'), 'Title before renaming\n\nT');
+  expectText(textBeforeRename('T', 'agent'), 'Title before renaming, written by the agent\n\nT');
+  assert.ok(textBeforeEdit({ title: 'T', titleBy: 'agent', input: 'p' }).includes('Title (written by the agent): T'));
+  assert.ok(textBeforeEdit({ title: 'T', input: 'p' }).includes('Title: T'));
+});
+
+function expectText(actual: string, expected: string): void {
+  assert.equal(actual, expected);
+}

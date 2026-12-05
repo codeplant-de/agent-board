@@ -382,7 +382,7 @@ await check(
     const failed = (JSON.parse(doctor.stdout) as { name: string; level: string; message: string }[]).filter(
       (result) => result.name === 'config.json' && result.level === 'fail',
     );
-    assert.match(failed[0]?.message ?? '', /the built-in intake was removed: run the github-reviews script/);
+    assert.match(failed[0]?.message ?? '', /the built-in intake was removed: register the github-reviews script/);
     assert.equal((await board(['tasks'], dir)).code, 0, 'the key is a warning, not a config error');
     const stub = await board(['internal', 'intake'], dir);
     assert.equal(stub.code, 0, 'a leftover timer must not fail');

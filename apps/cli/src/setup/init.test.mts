@@ -16,6 +16,7 @@ import { test } from 'node:test';
 import { encodeDataKey } from '@agent-board/shared';
 import { DATA_KEY, KEYS, OWNER, SERVER_API, SERVER_HAS } from '../__tests__/helpers/fakes.mts';
 import { UsageError } from '../cli.mts';
+import { configSchemaText } from '../config/schema.mts';
 import { runBoard } from '../commands/program.mts';
 import { init, machineProblem, tokenProblem, urlProblem } from './init.mts';
 import type { InitDeps, Prompts } from './init.mts';
@@ -71,7 +72,9 @@ test('init writes web.json, env with mode 600 and a config.json with the machine
       dataKeyFile: keyFile(dir),
       machine: 'box-1',
     });
-    assert.equal(result.written.length, 3);
+    assert.equal(result.written.length, 4);
+    assert.equal(readFileSync(join(configDir, 'config.schema.json'), 'utf8'), configSchemaText());
+    assert.equal(mode(join(configDir, 'config.schema.json')), 0o644);
     assert.deepEqual(JSON.parse(readFileSync(join(configDir, 'web.json'), 'utf8')), {
       url: 'https://board.example.com',
     });
@@ -82,6 +85,7 @@ test('init writes web.json, env with mode 600 and a config.json with the machine
       lanes: object;
     };
     assert.equal(config.machine, 'box-1');
+    assert.equal((config as { $schema?: string }).$schema, './config.schema.json');
     const example = JSON.parse(readFileSync(new URL('../../config.example.json', import.meta.url), 'utf8')) as {
       lanes: object;
     };
@@ -136,6 +140,7 @@ test('init --force backs up web.json and env first, keeps the env mode, and neve
     const stamp = '2026-11-14T10-20-30-123Z';
     assert.deepEqual(readdirSync(configDir).sort(), [
       'config.json',
+      'config.schema.json',
       'env',
       `env.bak-${stamp}`,
       'web.json',
@@ -435,7 +440,7 @@ test('a failure while writing leaves every file in place and no temp file behind
       }),
     );
     assert.deepEqual(JSON.parse(readFileSync(join(configDir, 'web.json'), 'utf8')), { url: 'https://old.example.com' });
-    assert.deepEqual(readdirSync(configDir).sort(), ['config.json', 'env', 'web.json']);
+    assert.deepEqual(readdirSync(configDir).sort(), ['config.json', 'config.schema.json', 'env', 'web.json']);
   } finally {
     rmSync(dir, { recursive: true });
   }

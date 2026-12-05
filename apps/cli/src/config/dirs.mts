@@ -89,11 +89,24 @@ export function checkoutAbove(path: string, hasGit: (dir: string) => boolean): s
 /** What `syncDirs` did: sent the list, found the board's copy current, found the server unable to hold one, or had no list. */
 export type DirsSync = { result: 'sent'; count: number } | { result: 'unchanged' | 'unsupported' | 'not-listed' };
 
-/** The listed directories that exist now, as written in the config: what the board is told. */
-export function dirsToSend(dirs: readonly DirEntry[], exists: (path: string) => boolean = isDirectory): MachineDir[] {
+/**
+ * The listed directories that exist now, as written in the config: what the board is told, the label from the board's settings
+ * and whether the directory is the default and for which lane it is. `repo` and `ciIgnore` stay here. A lane the board's
+ * settings lack (`lanes`, when given) is not sent: nothing routes to it.
+ */
+export function dirsToSend(
+  dirs: readonly DirEntry[],
+  exists: (path: string) => boolean = isDirectory,
+  lanes?: readonly string[],
+): MachineDir[] {
   return dirs
     .filter(({ path }) => isSafeWorkdir(path) && exists(path))
-    .map(({ path, label }) => (label === undefined ? { path } : { path, label }));
+    .map(({ path, label, default: isDefault, lane }) => ({
+      path,
+      ...(label === undefined ? {} : { label }),
+      ...(isDefault === true ? { default: true as const } : {}),
+      ...(lane === undefined || (lanes !== undefined && !lanes.includes(lane)) ? {} : { lane }),
+    }));
 }
 
 /**
@@ -102,12 +115,16 @@ export function dirsToSend(dirs: readonly DirEntry[], exists: (path: string) => 
  * is enforced. Throws what the board call throws; callers decide how loud that is.
  */
 export async function syncDirs(
-  deps: { backend: Pick<Backend, 'checkDirs' | 'setDirs'>; config: Pick<Config, 'machine' | 'dirs'> },
+  deps: { backend: Pick<Backend, 'checkDirs' | 'setDirs'>; config: Pick<Config, 'machine' | 'dirs' | 'lanes'> },
   exists?: (path: string) => boolean,
 ): Promise<DirsSync> {
   const { backend, config } = deps;
   if (config.dirs === undefined) return { result: 'not-listed' };
-  const dirs = dirsToSend(config.dirs, exists);
+  const dirs = dirsToSend(
+    config.dirs,
+    exists,
+    config.lanes.map(({ name }) => name),
+  );
   const state = await backend.checkDirs(config.machine, dirs);
   if (state !== 'stale') return { result: state === 'current' ? 'unchanged' : 'unsupported' };
   await backend.setDirs(config.machine, dirs);

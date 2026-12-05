@@ -19,7 +19,7 @@ const neutral = parseConfig(
   JSON.parse(readFileSync(new URL('../../config.example.json', import.meta.url), 'utf8')) as unknown,
 );
 
-test('the config board init copies is neutral: one general lane, no repos', () => {
+test('the config board init copies is neutral: the default lane of the board settings, no repos', () => {
   assert.deepEqual(
     neutral.lanes.map((lane) => [lane.name, lane.default, lane.slots]),
     [['general', true, 3]],
@@ -107,14 +107,15 @@ test('no rule ends in the legacy `:*` prefix syntax after a wildcard, which Clau
   for (const rule of rules) assert.ok(!/\*.*:\*\)?$/.test(rule), rule);
 });
 
-test('the shipped lanes give reviews their own slots and everything else three', () => {
-  assert.deepEqual(
-    config.lanes.map((lane) => [lane.name, lane.default, lane.slots]),
-    [
-      ['reviews', false, 2],
-      ['general', true, 3],
-    ],
-  );
+test('the shipped examples keep only what lives in config.json: the tuning of lanes and limits is on the board', () => {
+  for (const example of [
+    raw,
+    JSON.parse(readFileSync(new URL('../../config.example.json', import.meta.url), 'utf8')),
+  ]) {
+    assert.ok(isRecord(example));
+    for (const key of ['lanes', 'pauseAfterMinutes', 'inactivityMinutes', 'maxRunHours', 'usageLimits'])
+      assert.ok(!(key in example), key);
+  }
 });
 
 // Claude Code's Bash rule matching as far as the shipped rules need it: `*` is any run of characters.

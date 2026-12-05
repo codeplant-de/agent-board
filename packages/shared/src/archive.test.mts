@@ -17,6 +17,12 @@ import { deriveKeys, generateDataKey, open, seal, wrapDataKey } from './crypto.m
 import type { Keys } from './crypto.mts';
 import { serializePolish } from './polish.mts';
 import { linkRulesBinding, linkRulesJson, sealLinkRules } from './linkRules.mts';
+import {
+  defaultMachineSettings,
+  machineSettingsBinding,
+  machineSettingsJson,
+  sealMachineSettings,
+} from './machine-settings-document.mts';
 import { sealSharedAgents, sharedAgentsBinding, sharedAgentsJson } from './sharedAgents.mts';
 import type { Question } from './questions.mts';
 import {
@@ -39,6 +45,8 @@ import {
   sealWorkdir,
   titleBinding,
   transcriptBinding,
+  agentTitleBinding,
+  sealAgentTitle,
   watchesBinding,
   workdirOpenBindings,
 } from './sealing.mts';
@@ -199,6 +207,8 @@ test('a plain task is sealed again, and its clear columns, blind indexes and oth
     ...sealed,
     homeWorkdir: sealed.workdir,
     watches,
+    titleSet: false,
+    agentTitle: await sealAgentTitle(sealA, TASK, 'Fix the build'),
     agent: null,
     dedupeKey: 'abh1.' + 'A'.repeat(43),
     head: null,
@@ -212,9 +222,10 @@ test('a plain task is sealed again, and its clear columns, blind indexes and oth
   await assertMoved(row, out, 'workdir', workdirOpenBindings(task)[0]!, '/home/a/repo');
   await assertMoved(row, out, 'homeWorkdir', workdirOpenBindings(task)[0]!, '/home/a/repo');
   await assertMoved(row, out, 'watches', watchesBinding(TASK), '{"watches":[],"pendingEvents":0}');
+  await assertMoved(row, out, 'agentTitle', agentTitleBinding(TASK), 'Fix the build');
   assert.deepEqual(
-    { ...out, title: 0, input: 0, workdir: 0, homeWorkdir: 0, watches: 0 },
-    { ...row, title: 0, input: 0, workdir: 0, homeWorkdir: 0, watches: 0 },
+    { ...out, title: 0, input: 0, workdir: 0, homeWorkdir: 0, watches: 0, agentTitle: 0 },
+    { ...row, title: 0, input: 0, workdir: 0, homeWorkdir: 0, watches: 0, agentTitle: 0 },
   );
 });
 
@@ -465,6 +476,25 @@ test('the link rules are sealed again under the version of the row; another vers
   const relabelled = await reseal('link_rules', { ...row, version: 3 });
   assert.deepEqual(relabelled.unreadable, ['document']);
   assert.deepEqual((await reseal('link_rules', { ...row, version: 'two' })).unreadable, ['document']);
+});
+
+test('machine settings are sealed again under the machine and version of the row; another machine or version leaves them unreadable', async () => {
+  const document = { ...defaultMachineSettings(), version: 3, labels: { '/srv/a': 'A' } };
+  const row = {
+    machine: 'laptop',
+    version: 3,
+    document: await sealMachineSettings(sealA, 'laptop', document),
+    updatedAt: '2026-11-18T10:00:00Z',
+  };
+  const { row: out, unreadable } = await reseal('machine_settings', row);
+  assert.deepEqual(unreadable, []);
+  await assertMoved(row, out, 'document', machineSettingsBinding('laptop', 3), machineSettingsJson(document));
+  for (const other of [{ machine: 'desktop' }, { version: 4 }, { version: 'three' }, { machine: 'bad name' }])
+    assert.deepEqual(
+      (await reseal('machine_settings', { ...row, ...other })).unreadable,
+      ['document'],
+      JSON.stringify(other),
+    );
 });
 
 test('a transcript run has nothing to seal', async () => {

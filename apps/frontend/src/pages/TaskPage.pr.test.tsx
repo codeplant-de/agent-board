@@ -39,6 +39,7 @@ vi.mock('../lib/trpc', () => ({
       },
       configure: { mutationOptions: () => ({ mutationFn: async () => null }) },
       edit: { mutationOptions: () => ({ mutationFn: async () => null }) },
+      rename: { mutationOptions: () => ({ mutationFn: async () => null }) },
       removePr: {
         mutationOptions: () => ({
           mutationFn: async (input: unknown) => {

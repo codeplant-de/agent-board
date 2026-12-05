@@ -27,6 +27,8 @@ import type { LaneRun } from './decide.mts';
 import { syncDirs } from '../config/dirs.mts';
 import { realFingerprintDeps, syncCatalog } from '../catalog/catalog.mts';
 import { catalogAgents, syncSharedAgents } from '../config/board-agents.mts';
+import { catalogSettings } from '../config/board-settings.mts';
+import { syncOrImportSettings } from '../config/settings-import.mts';
 import type { Config } from '../config/config.mts';
 import type { CatalogSyncDeps } from '../catalog/catalog.mts';
 import { createCatalogStore } from '../catalog/cache.mts';
@@ -111,6 +113,9 @@ export interface DispatchDeps extends Context {
   // Where the board's agent definitions are applied, and how the tick reads its agents again after an apply; undefined: the
   // tick leaves them alone.
   sharedAgents?: { configFile: string; reload: () => Config };
+  // Where the board's settings of this machine are applied or imported, and how the tick reads its config again after that;
+  // undefined: the tick leaves them alone.
+  settings?: { configFile: string; reload: () => Config };
 }
 
 // Ends a wait on the board: the woken task, or undefined when it no longer waited or the call failed.
@@ -421,6 +426,27 @@ async function applyBoardAgents(deps: DispatchDeps): Promise<Config | undefined>
   }
 }
 
+// Applies a newer version of the board's settings of this machine, or imports config.json when the board holds none; returns the
+// config as it is now, or undefined when nothing changed. A board that cannot be reached or a refusal costs one line at most:
+// the tick goes on with the settings it has (the last applied, else the defaults).
+async function applyBoardSettings(deps: DispatchDeps): Promise<Config | undefined> {
+  const { settings } = deps;
+  if (settings === undefined) return undefined;
+  try {
+    const result = await syncOrImportSettings({
+      backend: deps.backend,
+      machine: deps.config.machine,
+      configFile: settings.configFile,
+      dryRun: deps.dryRun,
+      log: deps.print,
+    });
+    return result === 'applied' || result === 'imported' || result === 'adopted' ? settings.reload() : undefined;
+  } catch (error) {
+    deps.print(`WARN applying the board's settings failed: ${errorText(error)}`);
+    return undefined;
+  }
+}
+
 // Tells the board this machine's directory list when it changed; a server that cannot hold one or a failure costs one line at most.
 async function sendDirs({ backend, config, print: log }: DispatchDeps): Promise<void> {
   try {
@@ -441,7 +467,10 @@ async function sendCatalog(deps: DispatchDeps, tickStart: Date): Promise<void> {
   const skipProbe = left < PROBE_TIMEOUT_MS + EXIT_GRACE_MS;
   try {
     const agents =
-      deps.sharedAgents === undefined ? undefined : catalogAgents(deps.sharedAgents.configFile, config.agents);
+      deps.sharedAgents === undefined
+        ? undefined
+        : catalogAgents(deps.sharedAgents.configFile, config.agents, config.agentErrors);
+    const settings = deps.settings === undefined ? undefined : catalogSettings(deps.settings.configFile);
     const sync = await syncCatalog({
       ...catalog,
       backend,
@@ -451,6 +480,7 @@ async function sendCatalog(deps: DispatchDeps, tickStart: Date): Promise<void> {
       log,
       skipProbe,
       ...(agents === undefined ? {} : { agents }),
+      ...(settings === undefined ? {} : { settings, autoUpdate: config.autoUpdate }),
     });
     if (sync.result === 'sent') log(`CATALOG sent ${sync.skills} skills and ${sync.models} models to the board`);
   } catch (error) {
@@ -493,6 +523,9 @@ function nextWaitDue({ config, waits, watches, now }: DispatchDeps, tasks: Task[
   return times;
 }
 
+/** How soon dispatch looks again while a worker is still alive for a task that no longer runs. */
+const LINGERING_LOOK_MS = 5_000;
+
 function earliest(times: Date[]): Date | undefined {
   return times.reduce<Date | undefined>((first, at) => (first === undefined || at < first ? at : first), undefined);
 }
@@ -512,7 +545,6 @@ export async function runDispatch(given: DispatchDeps): Promise<void> {
     // Written again at the end; a tick that stops before must not leave the listener a time that is long past.
     files.writeNextDue(undefined);
   }
-  for (const warning of deps.configWarnings()) log(`WARN config.json: ${warning}`);
   for (const reason of Object.values(config.agentErrors))
     log(`WARN config.json: ${reason}; tasks that name this agent are not run`);
   let listed: Task[];
@@ -535,12 +567,20 @@ export async function runDispatch(given: DispatchDeps): Promise<void> {
     if (workers.length > 0) log(`UPDATE-WAIT ${why}; ${workers.length} worker(s) running`);
     else if ((await tryUpdate(updateRun(deps), why)) === 'updated') return;
   }
-  // Before anything decides what runs here, so a task that names a newly pushed agent can start in this tick.
+  // Before anything decides what runs here: the lanes, slots and limits of the board's settings, and a task that names a newly
+  // pushed agent, count in this tick.
+  const resettled = await applyBoardSettings(deps);
+  if (resettled !== undefined) {
+    config = resettled;
+    deps = { ...deps, config };
+  }
   const reloaded = await applyBoardAgents(deps);
   if (reloaded !== undefined) {
     config = reloaded;
     deps = { ...deps, config };
   }
+  // After the settings are applied, so a directory whose lane the board lacks is judged by the lanes of this tick.
+  for (const warning of deps.configWarnings()) log(`WARN config.json: ${warning}`);
   await sendDirs(deps);
   // The unit of a task lives on the machine that claimed it; another machine's tasks are its own business.
   const running = listed.filter(
@@ -739,12 +779,15 @@ export async function runDispatch(given: DispatchDeps): Promise<void> {
     now: deps.now(),
   });
   const usageReset = held.length > 0 ? earliestReset(reached) : undefined;
+  // A worker that outlives its task's run (it still writes a title) holds its slot and blocks a quick restart: look again soon.
+  const lingering = activeWorkers.some((id) => listed.find((task) => task.id === id)?.status !== 'running');
   const next = earliest([
     ...delayed,
     ...nextWaitDue(deps, tasks),
     ...(polled ? nextWatchDue(deps.watches.all()) : []),
     ...(pauseAt === undefined ? [] : [pauseAt]),
     ...(usageReset === undefined ? [] : [usageReset]),
+    ...(lingering ? [new Date(deps.now().getTime() + LINGERING_LOOK_MS)] : []),
   ]);
   if (!deps.dryRun) files.writeNextDue(next);
   log(
@@ -819,6 +862,7 @@ export async function dispatchMain({ dryRun }: { dryRun: boolean }): Promise<voi
         },
         usage: createUsageStore(usageFile(getPaths().stateDir)),
         sharedAgents: { configFile: getPaths().configFile, reload: () => loadConfig(getPaths().configFile) },
+        settings: { configFile: getPaths().configFile, reload: () => loadConfig(getPaths().configFile) },
         prRefresh: {
           github:
             whichOnPath('gh') === undefined

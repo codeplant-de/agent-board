@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { compareVersions, isRecord } from '@agent-board/shared';
 import { LONG_RUNNING_SERVICES } from '../setup/setup.mts';
 import { agentLabel, agentTarget, isAgentLoaded } from '../setup/launchd.mts';
+import type { AgentName } from '../setup/launchd.mts';
 import { SystemError } from '../setup/system.mts';
 import { errorText } from '../output/text.mts';
 
@@ -98,7 +99,7 @@ export function realGh(env: Record<string, string | undefined>, timeoutMs?: numb
 
 // macOS: `kickstart -k` restarts a long-running agent, but only when launchd has it loaded: one that was never loaded (or that the
 // user switched off in Login Items) stays as it is.
-async function restartLaunchdAgent(name: 'listen' | 'watch', block: boolean, uid: number): Promise<string | undefined> {
+async function restartLaunchdAgent(name: AgentName, block: boolean, uid: number): Promise<string | undefined> {
   if (!(await isAgentLoaded(uid, name))) return undefined;
   const target = agentTarget(uid, name);
   const label = agentLabel(name);
@@ -147,7 +148,11 @@ export function realListenerRestart({
   return async () => {
     const lines =
       platform === 'darwin'
-        ? [await restartLaunchdAgent('watch', block, uid), await restartLaunchdAgent('listen', block, uid)]
+        ? [
+            await restartLaunchdAgent('watch', block, uid),
+            await restartLaunchdAgent('listen', block, uid),
+            await restartLaunchdAgent('intake-scripts', block, uid),
+          ]
         : await Promise.all(LONG_RUNNING_SERVICES.map((service) => restartSystemdService(service, block)));
     const printed = lines.filter((line) => line !== undefined);
     return printed.length === 0 ? undefined : printed.join('\n');

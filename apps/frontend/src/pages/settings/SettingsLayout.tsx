@@ -12,6 +12,8 @@ const SUBPAGES = [
   { to: '/settings/account', label: 'Account', icon: IconUser },
 ];
 
+const isActive = (pathname: string, to: string): boolean => pathname === to || pathname.startsWith(`${to}/`);
+
 /** The settings subpages: a column beside the content, a scrollable row above it on a phone. */
 export function SettingsLayout() {
   const { pathname } = useLocation();
@@ -32,7 +34,7 @@ export function SettingsLayout() {
               key={to}
               component={Link}
               to={to}
-              active={pathname === to}
+              active={isActive(pathname, to)}
               label={label}
               leftSection={<Icon size={16} />}
             />
@@ -46,7 +48,7 @@ export function SettingsLayout() {
                   key={to}
                   component={Link}
                   to={to}
-                  variant={pathname === to ? 'light' : 'subtle'}
+                  variant={isActive(pathname, to) ? 'light' : 'subtle'}
                   size="compact-sm"
                   leftSection={<Icon size={16} />}
                   styles={{ root: { flexShrink: 0 } }}
