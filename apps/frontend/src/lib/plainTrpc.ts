@@ -4,6 +4,7 @@ import {
   type Answer,
   type Keys,
   type LinkRule,
+  type MachineSettings,
   type Question,
   type Polish,
   type TranscriptEventView,
@@ -13,6 +14,7 @@ import type { TRPCClient } from '@trpc/client';
 import {
   openBoardAgents,
   openBoardLinks,
+  openBoardMachineSettings,
   openBoardTask,
   openEvents,
   openListedTasks,
@@ -31,8 +33,10 @@ import {
   sealConfigure,
   sealFork,
   sealLinks,
+  sealMachineSettingsInput,
   sealEdit,
   sealNewTask,
+  sealRename,
   sealReply,
   sealScheduleUpdate,
   sealStart,
@@ -41,6 +45,7 @@ import {
   type ConfigureTarget,
   type ForkSource,
   type EditTarget,
+  type RenameTarget,
   type NewTask,
   type ScheduleUpdate,
   type PolishTarget,
@@ -102,10 +107,26 @@ export interface EditVariables {
   input: string;
 }
 
+export interface RenameVariables {
+  // The task as the page shows it; its title now is kept in a note.
+  target: RenameTarget;
+  // Empty hands the naming back to the agent.
+  title: string;
+}
+
 export interface SetLinksVariables {
   rules: LinkRule[];
   /** The version the page loaded (0: none saved yet); the save is refused when the board holds another by now. */
   expectedVersion: number;
+}
+
+export interface SetMachineSettingsVariables {
+  machine: string;
+  settings: MachineSettings;
+  /** The version the page loaded (0: none saved yet); the save is refused when the board holds another by now. */
+  expectedVersion: number;
+  /** For a first save (expectedVersion 0): the version to seal, above the one the machine applied. */
+  firstVersion?: number;
 }
 
 export type UpdateScheduleVariables = ScheduleUpdate;
@@ -172,6 +193,30 @@ export function createPlainTRPC(raw: RawTRPC, client: RawClient, keys: Keys | nu
       },
     },
     machines: {
+      settings: {
+        get: {
+          queryOptions: (input: { machine: string }) =>
+            queryOptions({
+              queryKey: plainKey(raw.machines.settings.get.queryKey(input)),
+              queryFn: async ({ signal }) =>
+                openBoardMachineSettings(
+                  need(),
+                  input.machine,
+                  await client.machines.settings.get.query(input, { signal }),
+                ),
+            }),
+        },
+        set: {
+          mutationOptions: () =>
+            mutationOptions({
+              mutationKey: raw.machines.settings.set.mutationKey(),
+              mutationFn: async ({ machine, settings, expectedVersion, firstVersion }: SetMachineSettingsVariables) =>
+                client.machines.settings.set.mutate(
+                  await sealMachineSettingsInput(need(), machine, settings, expectedVersion, firstVersion),
+                ),
+            }),
+        },
+      },
       issue: raw.machines.issue,
       revoke: raw.machines.revoke,
       advertisedCli: raw.machines.advertisedCli,
@@ -297,6 +342,14 @@ export function createPlainTRPC(raw: RawTRPC, client: RawClient, keys: Keys | nu
             mutationKey: raw.tasks.edit.mutationKey(),
             mutationFn: async (variables: EditVariables) =>
               openBoardTask(need(), await client.tasks.edit.mutate(await sealEdit(need(), variables))),
+          }),
+      },
+      rename: {
+        mutationOptions: () =>
+          mutationOptions({
+            mutationKey: raw.tasks.rename.mutationKey(),
+            mutationFn: async (variables: RenameVariables) =>
+              openBoardTask(need(), await client.tasks.rename.mutate(await sealRename(need(), variables))),
           }),
       },
       reply: {

@@ -7,6 +7,7 @@ import { SEALED_COLUMNS } from '../db/sealedColumns';
 import {
   linkRules,
   machines,
+  machineSettings,
   notes,
   schedules,
   sharedAgents,
@@ -19,6 +20,7 @@ import { ACCOUNT_TABLES, type AccountTable } from './account';
 import {
   linkRulesRowSchema,
   machineRowSchema,
+  machineSettingsRowSchema,
   noteRowSchema,
   scheduleRowSchema,
   sharedAgentsRowSchema,
@@ -34,6 +36,7 @@ const TABLES: Record<AccountTable, { table: PgTable; schema: z.ZodObject }> = {
   note: { table: notes, schema: noteRowSchema },
   task_pr: { table: taskPrs, schema: taskPrRowSchema },
   machine: { table: machines, schema: machineRowSchema },
+  machine_settings: { table: machineSettings, schema: machineSettingsRowSchema },
   shared_agents: { table: sharedAgents, schema: sharedAgentsRowSchema },
   link_rules: { table: linkRules, schema: linkRulesRowSchema },
   transcript_run: { table: transcriptRuns, schema: transcriptRunRowSchema },
@@ -53,6 +56,9 @@ const IGNORED: Record<AccountTable, Record<string, string>> = {
     stopRequestedAt: 'run',
     stopMessageId: 'run',
     inboxRead: 'run',
+    requeueOnStop: 'run',
+    requeueNotBefore: 'run',
+    closeOnStop: 'run',
   },
   schedule: { owner: 'the signed-in user, whatever the file says' },
   note: {
@@ -61,6 +67,7 @@ const IGNORED: Record<AccountTable, Record<string, string>> = {
   },
   task_pr: { owner: 'the signed-in user, whatever the file says' },
   machine: { owner: 'the signed-in user, whatever the file says' },
+  machine_settings: { owner: 'the signed-in user, whatever the file says' },
   shared_agents: { owner: 'the signed-in user, whatever the file says' },
   link_rules: { owner: 'the signed-in user, whatever the file says' },
   transcript_run: { owner: 'the signed-in user, whatever the file says' },

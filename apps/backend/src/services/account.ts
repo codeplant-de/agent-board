@@ -10,6 +10,7 @@ import {
   appUsers,
   linkRules,
   machines,
+  machineSettings,
   notes,
   schedules,
   sharedAgents,
@@ -22,6 +23,7 @@ import { AppError } from './errors';
 import {
   linkRulesRowSchema,
   machineRowSchema,
+  machineSettingsRowSchema,
   noteRowSchema,
   scheduleRowSchema,
   sharedAgentsRowSchema,
@@ -39,6 +41,7 @@ export const ACCOUNT_TABLES = [
   'note',
   'task_pr',
   'machine',
+  'machine_settings',
   'shared_agents',
   'link_rules',
   'transcript_run',
@@ -52,6 +55,7 @@ export interface AccountSummary {
   notes: number;
   taskPrs: number;
   machines: number;
+  machineSettings: number;
   sharedAgents: number;
   linkRules: number;
   transcriptRuns: number;
@@ -69,6 +73,7 @@ export async function summarize(db: DbOrTx): Promise<AccountSummary> {
       notes: total(notes),
       taskPrs: total(taskPrs),
       machines: total(machines),
+      machineSettings: total(machineSettings),
       sharedAgents: total(sharedAgents),
       linkRules: total(linkRules),
       transcriptRuns: total(transcriptRuns),
@@ -99,6 +104,7 @@ const EXPORT_SPECS: Record<AccountTable, ExportSpec> = {
   note: { table: notes, order: [by('createdAt', notes.createdAt, 'timestamp'), by('id', notes.id, 'text')] },
   task_pr: { table: taskPrs, order: [by('createdAt', taskPrs.createdAt, 'timestamp'), by('id', taskPrs.id, 'text')] },
   machine: { table: machines, order: [by('name', machines.name, 'text')] },
+  machine_settings: { table: machineSettings, order: [by('machine', machineSettings.machine, 'text')] },
   shared_agents: { table: sharedAgents, order: [by('version', sharedAgents.version, 'int')] },
   link_rules: { table: linkRules, order: [by('version', linkRules.version, 'int')] },
   transcript_run: {
@@ -379,6 +385,27 @@ async function importMachines(db: DbOrTx, rows: unknown[]): Promise<ImportResult
   return outcome(valid.length, added.length, invalid);
 }
 
+/** The tuning of the machines that are on the board; a board that has its own for a machine keeps it. */
+async function importMachineSettings(db: DbOrTx, rows: unknown[]): Promise<ImportResult> {
+  const { valid, invalid } = parseRows(machineSettingsRowSchema, rows);
+  const names = [...new Set(valid.map(({ machine }) => machine))];
+  const known =
+    names.length === 0
+      ? []
+      : await db.select({ name: machines.name }).from(machines).where(inArray(machines.name, names));
+  const onBoard = new Set(known.map(({ name }) => name));
+  const placed = valid.filter(({ machine }) => onBoard.has(machine));
+  const added =
+    placed.length === 0
+      ? []
+      : await db
+          .insert(machineSettings)
+          .values(placed)
+          .onConflictDoNothing()
+          .returning({ machine: machineSettings.machine });
+  return outcome(placed.length, added.length, invalid, valid.length - placed.length);
+}
+
 /** The user's shared agents, unless the board has its own: the newer of two documents is not this import's to decide. */
 async function importSharedAgents(db: DbOrTx, rows: unknown[]): Promise<ImportResult> {
   const { valid, invalid } = parseRows(sharedAgentsRowSchema, rows);
@@ -437,6 +464,7 @@ const IMPORTERS: Record<AccountTable, (db: DbOrTx, rows: unknown[]) => Promise<I
   note: importNotes,
   task_pr: importTaskPrs,
   machine: importMachines,
+  machine_settings: importMachineSettings,
   shared_agents: importSharedAgents,
   link_rules: importLinkRules,
   transcript_run: importTranscriptRuns,

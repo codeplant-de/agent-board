@@ -3,25 +3,39 @@ import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
   AGENT_NAME_RULE,
+  AUTO_UPDATES,
+  BOARD_KEYS,
   DIR_LABEL_RULE,
   isAgentName,
+  isBoardKey,
   isModelName,
-  isPriority,
   isRecord,
   isSafeDirLabel,
+  isSafeLane,
   isSafeMachineName,
   MACHINE_NAME_RULE,
-  PRIORITIES,
   isSafeWorkdir,
   isStringList,
+  MACHINE_DEFAULTS,
+  MAX_DIRS,
+  MAX_INTAKE_ARG_CHARS,
+  MAX_INTAKE_ARGS,
+  MAX_INTAKE_SCRIPTS,
+  MAX_TITLE_PROMPT_CHARS,
+  TOP_LEVEL_KEYS,
+  parseDuration,
+  ContractError,
 } from '@agent-board/shared';
-import type { Priority } from '@agent-board/shared';
+import type { AutoUpdate, BoardUsageLimits, IntakeClose, MachineSettings, Priority } from '@agent-board/shared';
 
 import { MAX_IGNORE_CHARS, MAX_IGNORE_PATTERNS, parseIgnorePatterns } from '../watch/shapes.mts';
 import { ConfigError } from './config-error.mts';
 import { parseAgentDocument } from './agent-document.mts';
+import { defaultBoardSettingsState, readBoardSettingsState } from './board-settings.mts';
+import type { BoardSettingsState } from './board-settings.mts';
 
-export { ConfigError };
+export { AUTO_UPDATES, ConfigError, MAX_DIRS, MAX_TITLE_PROMPT_CHARS };
+export type { AutoUpdate };
 
 // A task that runs as this agent (Claude Code's `--agents` and `--agent`), unattended: only its tools, and only what its
 // lists allow. Everything in it is checked when the config loads, since a typo in a deny list must not fail open.
@@ -59,26 +73,23 @@ export interface Lane {
   name: string;
   slots: number;
   default: boolean;
-  // Where its tasks run when they have no directory of their own and their prompt names no PR of a known repo.
+  // Where its tasks run when they have no directory of their own and their prompt names no PR of a known repo: the directory
+  // whose `lane` setting names it.
   cwd?: string;
 }
 
-// What a machine does when its CLI is behind the board: "incompatible" updates when the board refuses this CLI,
-// "always" also when a newer release exists and no worker runs, "never" leaves it to the user.
-export const AUTO_UPDATES = ['incompatible', 'always', 'never'] as const;
-export type AutoUpdate = (typeof AUTO_UPDATES)[number];
 const isAutoUpdate = (value: unknown): value is AutoUpdate => AUTO_UPDATES.some((mode) => mode === value);
 
 // A directory workers may run in, as listed in config.json under `dirs`, with its optional settings.
 export interface DirEntry {
   path: string;
-  // Shown with the path in the New task form; sent to the board.
+  // Shown with the path in the New task form: from the board's settings, never from config.json.
   label?: string;
   // `owner/name`: the directory is the checkout of that repository, like a `repos` entry.
   repo?: string;
   // Tasks without a directory of their own run here, like `defaultCwd`.
   default?: true;
-  // A lane of this config: its tasks without a directory run here, like the lane's `cwd`.
+  // A lane of the board's settings: its tasks without a directory run here. A lane the board does not have is ignored.
   lane?: string;
   // Check-name patterns a `board watch --ci` started here leaves out (see isIgnorePattern); stays on this machine.
   ciIgnore?: string[];
@@ -88,7 +99,30 @@ export interface DirEntry {
 export const DIR_SETTINGS = ['label', 'repo', 'default', 'lane', 'ciIgnore'] as const;
 export type DirSetting = (typeof DIR_SETTINGS)[number];
 
-export const MAX_DIRS = 200;
+export const INTAKE_NAME_RULE =
+  'lowercase letters, digits and hyphens, 1 to 40 characters, starting with a letter or digit';
+export const isIntakeName = (name: string): boolean => /^[a-z0-9][a-z0-9-]{0,39}$/.test(name);
+export const INTAKE_MODES = ['batch', 'stream'] as const;
+export type IntakeMode = (typeof INTAKE_MODES)[number];
+export const INTAKE_SETTINGS = ['command', 'mode', 'every', 'timeout', 'dir', 'close'] as const;
+export { MAX_INTAKE_SCRIPTS };
+export const DEFAULT_INTAKE_TIMEOUT_MS = 5 * 60_000;
+
+// A script that prints one JSON line per item to schedule (see intake/lines.mts); `board internal intake-scripts` runs it.
+export interface IntakeScript {
+  // The program and its arguments, run without a shell.
+  command: string[];
+  // A batch script runs every `everyMs` and ends; a stream script is kept running.
+  mode: IntakeMode;
+  // Batch only.
+  everyMs?: number;
+  // Batch only: a run longer than this is killed.
+  timeoutMs?: number;
+  // Where the script runs, and the directory its tasks are bound to unless a line names another. An absolute path.
+  dir: string;
+  // What happens to the task of a key the source no longer lists (see intake/pipeline.mts).
+  close: IntakeClose;
+}
 
 // Thresholds on the Claude subscription's usage. While a window is at or over its threshold, Todo tasks below `priority` are
 // not started here. A window without a number is not limited.
@@ -99,14 +133,11 @@ export interface UsageLimits {
   priority: Priority;
 }
 
-export const USAGE_LIMIT_KEYS = ['fiveHour', 'sevenDay', 'priority'] as const;
-// `low` is the lowest priority, so holding everything below it would hold nothing.
-const HOLD_PRIORITIES: readonly Priority[] = PRIORITIES.filter((priority) => priority !== 'low');
-
 export interface Config {
   // This machine's name on the board: it claims tasks under it, and a resume runs only on the machine that ran the session.
   machine: string;
-  // In config order; exactly one is the default lane.
+  // The board's settings of this machine (see board-settings.mts), or the defaults. In the board's order; exactly one is the
+  // default lane.
   lanes: Lane[];
   // Where a task without a directory of its own runs (one created in the UI).
   defaultCwd: string;
@@ -129,9 +160,16 @@ export interface Config {
   repos: Record<string, string>;
   // Undefined when config.json has no `usageLimits` key: nothing is held back for usage.
   usageLimits?: UsageLimits;
+  // The instructions for the title the agent writes after a task's first turn; undefined uses the built-in ones
+  // (`DEFAULT_TITLE_PROMPT`).
+  titlePrompt?: string;
   // The directories workers may run in, in config order; undefined when config.json has no `dirs` key, which is not the
   // same as an empty list: a list that is present will allow only what it names.
   dirs?: DirEntry[];
+  // The intake scripts by name; undefined when config.json has no `intakeScripts` key.
+  intakeScripts?: Record<string, IntakeScript>;
+  // Which version of the board's settings this config applies and why a newer one does not; absent in a config built by hand.
+  boardSettings?: { version: number | null; problem?: string };
 }
 
 export interface Paths {
@@ -146,6 +184,10 @@ export interface Paths {
   catalogDir: string;
   // The watches of tasks on this machine, their event spool and the watch unit's heartbeat (see watch/store.mts).
   watchDir: string;
+  // The state of the intake scripts: keys, status, locks and the unit's heartbeat (see intake/files.mts).
+  intakeDir: string;
+  // The logs of the intake scripts.
+  intakeLogDir: string;
   // Small state files of the CLI itself, such as when it last offered an update.
   stateDir: string;
 }
@@ -162,6 +204,8 @@ export function getPaths(env: NodeJS.ProcessEnv = process.env): Paths {
     waitDir: join(stateDir, 'waits'),
     catalogDir: join(stateDir, 'catalog'),
     watchDir: join(stateDir, 'watches'),
+    intakeDir: join(stateDir, 'intake'),
+    intakeLogDir: join(stateDir, 'logs', 'intake'),
     stateDir,
   };
 }
@@ -178,8 +222,11 @@ export function dirKeyPath(key: string): string | undefined {
 
 export const REPO_PATTERN = /^[^/\s]+\/[^/\s]+$/;
 
-/** What is wrong with `value` as the setting `key` of a directory, or undefined when it is fine. `lanes` are the names the config has. */
-export function dirSettingProblem(key: DirSetting, value: unknown, lanes: readonly string[]): string | undefined {
+/**
+ * What is wrong with `value` as the setting `key` of a directory, or undefined when it is fine. `lanes` are the names the
+ * board's settings have; without them a lane only has to be a name, since a lane the board lacks is a warning, not an error.
+ */
+export function dirSettingProblem(key: DirSetting, value: unknown, lanes?: readonly string[]): string | undefined {
   switch (key) {
     case 'label':
       return typeof value === 'string' && isSafeDirLabel(value) ? undefined : `must be a label of ${DIR_LABEL_RULE}`;
@@ -188,9 +235,13 @@ export function dirSettingProblem(key: DirSetting, value: unknown, lanes: readon
     case 'default':
       return value === true ? undefined : 'must be true (leave the key out for no default)';
     case 'lane':
+      if (lanes === undefined)
+        return typeof value === 'string' && isSafeLane(value)
+          ? undefined
+          : `must be a lane name of ${MACHINE_NAME_RULE}`;
       return typeof value === 'string' && lanes.includes(value)
         ? undefined
-        : `must name a lane of this config (${lanes.join(', ')})`;
+        : `must name a lane of this machine's settings on the board (${lanes.join(', ')})`;
     case 'ciIgnore': {
       const patterns = parseIgnorePatterns(value);
       return patterns !== undefined && patterns.length > 0
@@ -202,7 +253,7 @@ export function dirSettingProblem(key: DirSetting, value: unknown, lanes: readon
 
 const isDirSetting = (key: string): key is DirSetting => DIR_SETTINGS.some((setting) => setting === key);
 
-function parseDirs(raw: unknown, lanes: readonly string[]): DirEntry[] | undefined {
+function parseDirs(raw: unknown, labels: Record<string, string>): DirEntry[] | undefined {
   if (raw === undefined) return undefined;
   if (!isRecord(raw)) throw new ConfigError('config: dirs must be an object keyed by directory');
   if (Object.keys(raw).length > MAX_DIRS) throw new ConfigError(`config: dirs lists more than ${MAX_DIRS} directories`);
@@ -223,11 +274,13 @@ function parseDirs(raw: unknown, lanes: readonly string[]): DirEntry[] | undefin
         `config: dirs lists ${shown} and ${JSON.stringify(other.slice(0, 100))}, the same directory`,
       );
     seen.set(path, key);
-    const entry: DirEntry = { path };
+    const label = Object.hasOwn(labels, path) ? labels[path] : undefined;
+    const entry: DirEntry = label === undefined ? { path } : { path, label };
     for (const setting of DIR_SETTINGS) {
       const value = settings[setting];
-      if (value === undefined) continue;
-      const problem = dirSettingProblem(setting, typeof value === 'string' ? value.trim() : value, lanes);
+      // The label lives on the board: one left in the file is ignored, and configWarnings says so.
+      if (value === undefined || setting === 'label') continue;
+      const problem = dirSettingProblem(setting, typeof value === 'string' ? value.trim() : value);
       if (problem !== undefined) throw new ConfigError(`config: dirs[${shown}].${setting} ${problem}`);
       if (setting === 'default') entry.default = true;
       else if (setting === 'ciIgnore') entry.ciIgnore = parseIgnorePatterns(value) ?? [];
@@ -254,89 +307,114 @@ function parseDirs(raw: unknown, lanes: readonly string[]): DirEntry[] | undefin
   return entries;
 }
 
-function positiveInt(obj: Record<string, unknown>, key: string, where: string, fallback: number): number {
-  if (!(key in obj)) return fallback;
-  const value = obj[key];
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
-    throw new ConfigError(`config: ${where}${key} must be a positive integer`);
+function intakeDuration(value: unknown, where: string, minimumNote: string): number {
+  if (typeof value !== 'string')
+    throw new ConfigError(`config: ${where} must be a duration such as "10m"${minimumNote}`);
+  try {
+    return parseDuration(value);
+  } catch (error) {
+    if (error instanceof ContractError) throw new ConfigError(`config: ${where}: ${error.message}`);
+    throw error;
   }
+}
+
+function intakeCommand(value: unknown, where: string): string[] {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > MAX_INTAKE_ARGS ||
+    !value.every(
+      (arg): arg is string => typeof arg === 'string' && arg.length <= MAX_INTAKE_ARG_CHARS && !arg.includes('\0'),
+    )
+  )
+    throw new ConfigError(
+      `config: ${where}.command must be a list of 1 to ${MAX_INTAKE_ARGS} strings (the program and its arguments, run without a shell) of at most ${MAX_INTAKE_ARG_CHARS} characters`,
+    );
+  if (value[0] === '') throw new ConfigError(`config: ${where}.command must start with the program to run`);
   return value;
 }
 
-function parseUsageLimits(raw: unknown): UsageLimits | undefined {
-  if (raw === undefined) return undefined;
-  if (!isRecord(raw)) throw new ConfigError('config: usageLimits must be an object');
-  const percent = (key: 'fiveHour' | 'sevenDay'): number | undefined => {
-    const value = raw[key];
-    if (value === undefined) return undefined;
-    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 100)
-      throw new ConfigError(`config: usageLimits.${key} must be a whole percent from 1 to 100`);
-    return value;
-  };
-  const priority = raw['priority'] ?? 'urgent';
-  if (priority === 'low')
-    throw new ConfigError(
-      'config: usageLimits.priority must not be low: low is the lowest priority, so nothing would be held. Use urgent, high or normal',
-    );
-  if (typeof priority !== 'string' || !isPriority(priority) || !HOLD_PRIORITIES.includes(priority))
-    throw new ConfigError(`config: usageLimits.priority must be one of ${HOLD_PRIORITIES.join(', ')}`);
-  const fiveHour = percent('fiveHour');
-  const sevenDay = percent('sevenDay');
-  return {
-    ...(fiveHour === undefined ? {} : { fiveHour }),
-    ...(sevenDay === undefined ? {} : { sevenDay }),
-    priority,
-  };
+function intakeClose(value: unknown, where: string): IntakeClose {
+  if (value === undefined || value === null || value === true) return MACHINE_DEFAULTS.intakeClose;
+  if (value === false) return false;
+  if (value === 'todo' || value === 'open') return value;
+  throw new ConfigError(`config: ${where}.close must be true, false, "todo" or "open"`);
 }
 
-export const DEFAULT_LANES: Lane[] = [{ name: 'general', slots: 3, default: true }];
+function parseIntakeScript(name: string, entry: unknown): IntakeScript {
+  const where = `intakeScripts.${name}`;
+  if (!isRecord(entry)) throw new ConfigError(`config: ${where} must be an object`);
+  const unknown = Object.keys(entry).find((key) => !INTAKE_SETTINGS.some((setting) => setting === key));
+  if (unknown !== undefined)
+    throw new ConfigError(
+      `config: ${where} has no setting "${unknown.slice(0, 40)}" (it takes ${INTAKE_SETTINGS.join(', ')})`,
+    );
+  const mode = entry['mode'];
+  if (mode !== 'batch' && mode !== 'stream') throw new ConfigError(`config: ${where}.mode must be "batch" or "stream"`);
+  const command = intakeCommand(entry['command'], where);
+  const dir = typeof entry['dir'] === 'string' ? dirKeyPath(entry['dir']) : undefined;
+  if (dir === undefined) throw new ConfigError(`config: ${where}.dir must be an absolute path (or ~/...)`);
+  const close = intakeClose(entry['close'], where);
+  if (mode === 'stream') {
+    for (const key of ['every', 'timeout'])
+      if (key in entry)
+        throw new ConfigError(
+          `config: ${where}.${key} belongs to a batch script; a stream script runs without a pause`,
+        );
+    return { command, mode, dir, close };
+  }
+  if (entry['every'] === undefined)
+    throw new ConfigError(
+      `config: ${where}.every is required for a batch script, such as "10m" (1 minute at the least)`,
+    );
+  const everyMs = intakeDuration(entry['every'], `${where}.every`, ' (1 minute at the least)');
+  const timeoutMs =
+    entry['timeout'] !== undefined
+      ? intakeDuration(entry['timeout'], `${where}.timeout`, ' (1 minute at the least)')
+      : DEFAULT_INTAKE_TIMEOUT_MS;
+  return { command, mode, everyMs, timeoutMs, dir, close };
+}
+
+function parseIntakeScripts(raw: unknown): Record<string, IntakeScript> | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) throw new ConfigError('config: intakeScripts must be an object keyed by script name');
+  if (Object.keys(raw).length > MAX_INTAKE_SCRIPTS)
+    throw new ConfigError(`config: intakeScripts lists more than ${MAX_INTAKE_SCRIPTS} scripts`);
+  return Object.fromEntries(
+    Object.entries(raw).map(([name, entry]) => {
+      if (!isIntakeName(name))
+        throw new ConfigError(`config: intakeScripts name "${name.slice(0, 40)}" must be ${INTAKE_NAME_RULE}`);
+      return [name, parseIntakeScript(name, entry)];
+    }),
+  );
+}
+
+export const DEFAULT_LANES: Lane[] = [{ ...MACHINE_DEFAULTS.defaultLane }];
 
 /** The lane of `lanes` that owns tasks naming no lane; a config has exactly one. */
 export function defaultLane(lanes: readonly Lane[]): Lane {
   return lanes.find((lane) => lane.default) ?? lanes[0] ?? DEFAULT_LANES[0]!;
 }
 
-const hasLegacyWildcard = (entry: unknown): boolean =>
-  isRecord(entry) && Array.isArray(entry['skills']) && entry['skills'].includes('*');
-
-// Which lane is the default: the one marked `default`. With none marked, the lane with a legacy "*" in its `skills` is the
-// default, else the first lane, so a config of the earlier release keeps loading and one can move the mark between lanes.
-function defaultLaneName(entries: [string, Record<string, unknown>][]): string {
-  const marked = entries.filter(([, entry]) => entry['default'] === true).map(([name]) => name);
-  if (marked.length > 1)
-    throw new ConfigError(`config: lanes ${marked.join(', ')} are all marked default; exactly one lane is`);
-  if (marked[0] !== undefined) return marked[0];
-  const wildcard = entries.filter(([, entry]) => hasLegacyWildcard(entry)).map(([name]) => name);
-  if (wildcard.length > 1)
-    throw new ConfigError(`config: "*" is in lanes ${wildcard.join(', ')}; mark exactly one lane default instead`);
-  return wildcard[0] ?? entries[0]![0];
+// The board's lanes as the dispatcher counts them: in the document's order, the marked one the default (none marked: the first).
+function lanesOf({ lanes }: MachineSettings): Lane[] {
+  const names = Object.keys(lanes);
+  const marked = names.find((name) => lanes[name]?.default === true) ?? names[0];
+  return names.map((name) => ({
+    name,
+    slots: lanes[name]?.slots ?? MACHINE_DEFAULTS.laneSlots,
+    default: name === marked,
+  }));
 }
 
-function parseLanes(raw: unknown): Lane[] {
-  if (raw === undefined) return DEFAULT_LANES;
-  if (!isRecord(raw) || Object.keys(raw).length === 0)
-    throw new ConfigError('config: lanes must be an object with at least one lane');
-  const entries = Object.entries(raw).map(([name, entry]): [string, Record<string, unknown>] => {
-    if (!isSafeMachineName(name))
-      throw new ConfigError(`config: lane name "${name.slice(0, 40)}" must be ${MACHINE_NAME_RULE}`);
-    if (!isRecord(entry)) throw new ConfigError(`config: lanes.${name} must be an object`);
-    if ('default' in entry && typeof entry['default'] !== 'boolean')
-      throw new ConfigError(`config: lanes.${name}.default must be true or false`);
-    return [name, entry];
-  });
-  const defaultName = defaultLaneName(entries);
-  return entries.map(([name, entry]): Lane => {
-    const where = `lanes.${name}.`;
-    const cwd = entry['cwd'];
-    if (cwd !== undefined && (typeof cwd !== 'string' || !expandHome(cwd).startsWith('/')))
-      throw new ConfigError(`config: ${where}cwd must be an absolute path (or ~/...)`);
-    return {
-      name,
-      slots: positiveInt(entry, 'slots', where, 1),
-      default: name === defaultName,
-      ...(cwd === undefined ? {} : { cwd: expandHome(cwd) }),
-    };
-  });
+function usageLimitsOf(limits: BoardUsageLimits | undefined): UsageLimits | undefined {
+  if (limits === undefined) return undefined;
+  const { fiveHour, sevenDay, priority } = limits;
+  return {
+    ...(fiveHour === undefined ? {} : { fiveHour }),
+    ...(sevenDay === undefined ? {} : { sevenDay }),
+    priority: priority ?? MACHINE_DEFAULTS.usagePriority,
+  };
 }
 
 // The keys of one `agents` entry. Unlike the rest of config.json an unknown one is an error: a misspelt deny list would
@@ -625,7 +703,18 @@ export function withBoardAgents(config: Config, configFile: string): Config {
   };
 }
 
-export function parseConfig(raw: unknown): Config {
+function parseTitlePrompt(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.trim() === '' || value.length > MAX_TITLE_PROMPT_CHARS)
+    throw new ConfigError(`config: titlePrompt must be text of 1 to ${MAX_TITLE_PROMPT_CHARS} characters`);
+  return value;
+}
+
+/**
+ * The config of a machine: `raw` is its config.json, and `board` the tuning settings the board holds for it as this machine applied
+ * them (the defaults before the first). A tuning key in `raw` is ignored: after the cutover the board is the one place for them.
+ */
+export function parseConfig(raw: unknown, board: BoardSettingsState = defaultBoardSettingsState()): Config {
   if (!isRecord(raw)) throw new ConfigError('config: top level must be an object');
   const rawRepos = raw['repos'] ?? {};
   if (!isRecord(rawRepos)) throw new ConfigError('config: repos must be an object');
@@ -636,7 +725,7 @@ export function parseConfig(raw: unknown): Config {
     repos[repo] = expandHome(dir);
   }
 
-  const defaultCwd = raw['defaultCwd'] ?? '~';
+  const defaultCwd = raw['defaultCwd'] ?? MACHINE_DEFAULTS.defaultCwd;
   if (typeof defaultCwd !== 'string' || !expandHome(defaultCwd).startsWith('/'))
     throw new ConfigError('config: defaultCwd must be an absolute path (or ~/...)');
   const machine = raw['machine'] ?? hostname().split('.')[0] ?? '';
@@ -645,16 +734,16 @@ export function parseConfig(raw: unknown): Config {
       `config: machine must be a name of ${MACHINE_NAME_RULE} (defaults to the host name), not "${String(machine).slice(0, 40)}" (${String(machine).length} characters)`,
     );
   }
-  const autoUpdate = 'autoUpdate' in raw ? raw['autoUpdate'] : 'incompatible';
+  const autoUpdate = 'autoUpdate' in raw ? raw['autoUpdate'] : MACHINE_DEFAULTS.autoUpdate;
   if (!isAutoUpdate(autoUpdate)) throw new ConfigError(`config: autoUpdate must be one of ${AUTO_UPDATES.join(', ')}`);
-  const lanes = parseLanes(raw['lanes']);
-  const dirs = parseDirs(
-    raw['dirs'],
-    lanes.map(({ name }) => name),
-  );
+  const { settings } = board;
+  const lanes = lanesOf(settings);
+  const dirs = parseDirs(raw['dirs'], settings.labels);
   // A setting of a directory wins over the old key it stands for, which every other module goes on reading.
   for (const { path, repo } of dirs ?? []) if (repo !== undefined) repos[repo] = path;
-  const usageLimits = parseUsageLimits(raw['usageLimits']);
+  const usageLimits = usageLimitsOf(settings.usageLimits);
+  const titlePrompt = parseTitlePrompt(raw['titlePrompt']);
+  const intakeScripts = parseIntakeScripts(raw['intakeScripts']);
   const defaultDir = dirs?.find((entry) => entry.default === true);
   return {
     machine,
@@ -663,32 +752,23 @@ export function parseConfig(raw: unknown): Config {
       return dir === undefined ? lane : { ...lane, cwd: dir.path };
     }),
     defaultCwd: defaultDir?.path ?? expandHome(defaultCwd),
-    pauseAfterMinutes: positiveInt(raw, 'pauseAfterMinutes', '', 5),
-    inactivityMinutes: positiveInt(raw, 'inactivityMinutes', '', 15),
-    maxRunHours: positiveInt(raw, 'maxRunHours', '', 6),
+    pauseAfterMinutes: settings.pauseAfterMinutes,
+    inactivityMinutes: settings.inactivityMinutes,
+    maxRunHours: settings.maxRunHours,
     autoUpdate,
     ...parseAgents(raw['agents']),
     repos,
     ...(usageLimits === undefined ? {} : { usageLimits }),
+    ...(titlePrompt === undefined ? {} : { titlePrompt }),
     ...(dirs === undefined ? {} : { dirs }),
+    ...(intakeScripts === undefined ? {} : { intakeScripts }),
+    boardSettings: { version: board.version, ...(board.problem === undefined ? {} : { problem: board.problem }) },
   };
 }
 
-// The keys parseConfig reads at each level. Anything else is ignored, so a misspelt key would silently keep its default.
-export const TOP_KEYS = [
-  'machine',
-  'lanes',
-  'defaultCwd',
-  'pauseAfterMinutes',
-  'inactivityMinutes',
-  'maxRunHours',
-  'autoUpdate',
-  'agents',
-  'repos',
-  'dirs',
-  'usageLimits',
-] as const;
-const LANE_KEYS = ['slots', 'cwd', 'default', 'skills'] as const;
+// The keys parseConfig reads at each level, from the registry of machine settings. Anything else is ignored, so a misspelt key
+// would silently keep its default.
+export const TOP_KEYS: readonly string[] = TOP_LEVEL_KEYS;
 
 function editDistance(a: string, b: string): number {
   let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
@@ -704,7 +784,7 @@ function editDistance(a: string, b: string): number {
 }
 
 // The known key a misspelt one most likely meant, if any is close.
-function nearestKey(key: string, known: readonly string[]): string | undefined {
+export function nearestKey(key: string, known: readonly string[]): string | undefined {
   const [nearest] = known
     .map((name) => ({ name, distance: editDistance(key.toLowerCase(), name.toLowerCase()) }))
     .sort((a, b) => a.distance - b.distance);
@@ -730,32 +810,40 @@ function unknownKeys(obj: Record<string, unknown>, known: readonly string[], whe
  * stop dispatch on every machine whose config was written for the old CLI.
  */
 export const REMOVED_INTAKE =
-  "the built-in intake was removed: run the github-reviews script (board example github-reviews.sh) with your own timer; move intake's lists to agents.<name>";
+  "the built-in intake was removed: register the github-reviews script (board example github-reviews.sh) with board intake add; move intake's lists to agents.<name>";
 
-/** What a lane that still has a `skills` key is told: a task names its lane itself now, and one lane is the default. */
-export const IGNORED_LANE_SKILLS = (lane: string): string =>
-  `lanes.${lane.slice(0, 40)}.skills is ignored: a task's lane is set with --lane, and the lane for every other task is the one marked "default": true`;
+const BOARD_PLACES = '"board config set"';
 
-export const isIgnoredSkillsWarning = (warning: string): boolean => warning.includes('.skills is ignored');
+/** What a tuning key that is still in config.json is told: it lives on the board, so the file's copy changes nothing. */
+export const IGNORED_BOARD_KEY = (key: string): string =>
+  `${key} is ignored here: it lives in the settings the board holds for this machine (${BOARD_PLACES})`;
+
+export const IGNORED_DIR_LABEL = (path: string): string =>
+  `dirs[${JSON.stringify(path.slice(0, 80))}].label is ignored here: labels live in the settings the board holds for this machine ("board dirs set <path> label <text>")`;
+
+export const MISSING_LANE = (path: string, lane: string): string =>
+  `dirs[${JSON.stringify(path.slice(0, 80))}].lane names the lane "${lane.slice(0, 40)}", which the board's settings for this machine do not have: that lane's tasks are not routed to this directory`;
+
+export const isIgnoredBoardKeyWarning = (warning: string): boolean =>
+  warning.includes('in the settings the board holds for this machine');
+
+export const isMissingLaneWarning = (warning: string): boolean => warning.includes('do not have: that lane');
 
 const OVERRIDDEN = ' is overridden by ';
 
 export const isOverrideWarning = (warning: string): boolean => warning.includes(OVERRIDDEN);
 
-// A setting of a `dirs` entry that replaces a different path under the old key it stands for: repos, defaultCwd, a lane's cwd.
+// A setting of a `dirs` entry that replaces a different path under the old key it stands for: repos, defaultCwd.
 function overrideWarnings(raw: Record<string, unknown>): string[] {
   const dirs = raw['dirs'];
   if (!isRecord(dirs)) return [];
   const repos = isRecord(raw['repos']) ? raw['repos'] : {};
-  const lanes = isRecord(raw['lanes']) ? raw['lanes'] : {};
   return Object.entries(dirs).flatMap(([key, settings]) => {
     const path = dirKeyPath(key);
     if (path === undefined || !isRecord(settings)) return [];
     const shown = JSON.stringify(key.slice(0, 80));
     const elsewhere = (old: unknown): boolean =>
       typeof old === 'string' && old !== '' && resolve(expandHome(old)) !== path;
-    const lane = settings['lane'];
-    const laneEntry = typeof lane === 'string' ? lanes[lane] : undefined;
     const repo = settings['repo'];
     return [
       ...(typeof repo === 'string' && elsewhere(repos[repo])
@@ -764,29 +852,29 @@ function overrideWarnings(raw: Record<string, unknown>): string[] {
       ...(settings['default'] === true && elsewhere(raw['defaultCwd'])
         ? [`defaultCwd${OVERRIDDEN}dirs[${shown}].default`]
         : []),
-      ...(typeof lane === 'string' && isRecord(laneEntry) && elsewhere(laneEntry['cwd'])
-        ? [`lanes.${lane.slice(0, 40)}.cwd${OVERRIDDEN}dirs[${shown}].lane`]
-        : []),
     ];
   });
 }
 
 // The keys of a config parseConfig ignores, one line each. Not an error: every machine reads this file, and a key a newer
-// or older CLI dropped must not stop its workers; doctor and dispatch print these instead. A `dirs` setting that overrides a
-// different path under an old key is listed too.
-export function configWarnings(raw: unknown): string[] {
+// or older CLI dropped must not stop its workers; doctor and dispatch print these instead. A tuning key or a directory label
+// left in the file is listed, a `dirs` setting that overrides a different path under an old key too, and with the board's
+// `lanes` a directory whose lane the board does not have.
+export function configWarnings(raw: unknown, board?: Pick<MachineSettings, 'lanes'>): string[] {
   if (!isRecord(raw)) return [];
-  const { intake: _removed, ...rest } = raw;
-  const warnings = unknownKeys(rest, TOP_KEYS, '');
-  const lanes = raw['lanes'];
-  if (isRecord(lanes))
-    for (const [name, entry] of Object.entries(lanes))
-      if (isRecord(entry)) {
-        warnings.push(...unknownKeys(entry, LANE_KEYS, `lanes.${name.slice(0, 40)}.`));
-        if ('skills' in entry) warnings.push(IGNORED_LANE_SKILLS(name));
-      }
-  const usageLimits = raw['usageLimits'];
-  if (isRecord(usageLimits)) warnings.push(...unknownKeys(usageLimits, USAGE_LIMIT_KEYS, 'usageLimits.'));
+  const { intake: _removed, $schema: _schema, ...rest } = raw;
+  const known = Object.fromEntries(Object.entries(rest).filter(([key]) => !isBoardKey(key)));
+  const warnings = unknownKeys(known, TOP_KEYS, '');
+  for (const key of BOARD_KEYS) if (key in raw) warnings.push(IGNORED_BOARD_KEY(key));
+  const dirs = raw['dirs'];
+  if (isRecord(dirs))
+    for (const [key, settings] of Object.entries(dirs)) {
+      if (!isRecord(settings)) continue;
+      if ('label' in settings) warnings.push(IGNORED_DIR_LABEL(key));
+      const lane = settings['lane'];
+      if (board !== undefined && typeof lane === 'string' && !Object.hasOwn(board.lanes, lane.trim()))
+        warnings.push(MISSING_LANE(key, lane.trim()));
+    }
   if ('intake' in raw) warnings.push(REMOVED_INTAKE);
   warnings.push(...overrideWarnings(raw));
   return warnings;
@@ -795,7 +883,7 @@ export function configWarnings(raw: unknown): string[] {
 // configWarnings for the file at path; nothing when it is missing or does not parse, which loadConfig reports.
 export function loadConfigWarnings(path: string): string[] {
   try {
-    return configWarnings(JSON.parse(readFileSync(path, 'utf8')));
+    return configWarnings(JSON.parse(readFileSync(path, 'utf8')), readBoardSettingsState(path).settings);
   } catch {
     return [];
   }
@@ -811,11 +899,15 @@ export function loadConfig(path: string, options: { optionalConfig?: boolean } =
       const code = error instanceof Error && 'code' in error ? String(error.code) : 'unknown error';
       throw new ConfigError(`cannot read the config file ${path} (${code})`);
     }
-    if (options.optionalConfig) return withBoardAgents(withAgentsDir(parseConfig({}), agentsDirOf(path)), path);
+    if (options.optionalConfig)
+      return withBoardAgents(withAgentsDir(parseConfig({}, readBoardSettingsState(path)), agentsDirOf(path)), path);
     throw new ConfigError(`config file missing: ${path} (run "board init")`);
   }
   try {
-    return withBoardAgents(withAgentsDir(parseConfig(JSON.parse(content)), agentsDirOf(path)), path);
+    return withBoardAgents(
+      withAgentsDir(parseConfig(JSON.parse(content), readBoardSettingsState(path)), agentsDirOf(path)),
+      path,
+    );
   } catch (error) {
     if (error instanceof SyntaxError) throw new ConfigError(`config file is not valid JSON: ${path}`);
     throw error;

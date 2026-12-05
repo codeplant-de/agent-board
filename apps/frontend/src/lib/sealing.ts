@@ -10,10 +10,13 @@ import {
   sealFields,
   sealInput,
   sealLinkRules,
+  sealMachineSettings,
+  type MachineSettings,
   sealNote,
   sealTitle,
   sealWorkdir,
   textBeforeEdit,
+  textBeforeRename,
   type Answer,
   type Effort,
   type Keys,
@@ -24,6 +27,7 @@ import {
   type Status,
   type Polish,
   type TaskCreator,
+  type TitleSource,
   type UnreadableField,
 } from '@agent-board/shared';
 import { sealerFor } from './contexts';
@@ -70,7 +74,8 @@ const isRepeat = (when: CreateInput['when']): boolean =>
 export async function sealNewTask(keys: Keys, task: NewTask): Promise<CreateInput> {
   const input = task.input.trim();
   if (input === '') throw new InputError('Write a prompt first');
-  const title = (task.title ?? '').trim() || defaultTitle(input);
+  const typed = (task.title ?? '').trim();
+  const title = typed || defaultTitle(input);
   // The id is the task's, or the schedule's for a repeat (its occurrences are the server's): the fields are bound to it.
   const id = newTaskId();
   const agent = task.agent ?? null;
@@ -82,6 +87,8 @@ export async function sealNewTask(keys: Keys, task: NewTask): Promise<CreateInpu
   return {
     id,
     title: sealed.title,
+    // A task without a title of the user's is named by its agent after its first turn; a repeat owns its title.
+    ...(typed === '' && !isRepeat(task.when) ? { titleSet: false } : {}),
     input: sealed.input,
     ...(sealed.agent === undefined ? {} : { agent: sealed.agent }),
     ...(task.priority === undefined ? {} : { priority: task.priority }),
@@ -171,6 +178,7 @@ export async function sealStart(keys: Keys, proposal: Proposal): Promise<string>
 export interface PolishTarget {
   id: string;
   title: string;
+  titleBy?: TitleSource;
   input: string;
   createdBy: TaskCreator;
   /** The agent the task runs as, null for none: its prompt is sealed under it too, so it must be stated. */
@@ -319,7 +327,8 @@ export async function sealFork(
   if (problem !== undefined || parent.workdir === null) throw new InputError(problem ?? 'This task has no directory.');
   const input = options.input.trim();
   if (input === '') throw new InputError('Write the instructions first');
-  const title = options.title.trim() || defaultTitle(input);
+  const typed = options.title.trim();
+  const title = typed || defaultTitle(input);
   const id = newTaskId();
   const row: RowRef = {
     kind: 'task',
@@ -337,6 +346,7 @@ export async function sealFork(
     id,
     parentId: parent.id,
     title: sealed.title,
+    ...(typed === '' ? { titleSet: false } : {}),
     input: sealed.input,
     workdir: sealed.workdir,
     ...(sealed.agent === undefined ? {} : { agent: sealed.agent }),
@@ -347,6 +357,9 @@ export async function sealFork(
 export interface EditTarget {
   id: string;
   title: string;
+  /** Whether the title is the user's own; false: it is the prompt's first line and the agent names the task. */
+  titleSet: boolean;
+  titleBy?: TitleSource;
   input: string;
   createdBy: TaskCreator;
   scheduleId: string | null;
@@ -378,6 +391,9 @@ export async function sealEdit(
   if (target.unreadable.some((field) => field !== 'watches'))
     throw new InputError('This task cannot be read, so what it says now could not be kept.');
   const fields = editedFields(options.title, options.input);
+  // An empty title, or the first line of an unnamed task left as it was, stays the agent's to write: the stored title is made from the new prompt.
+  const typed = options.title.trim();
+  const unnamed = typed === '' || (!target.titleSet && typed === target.title);
   const row: RowRef = {
     kind: 'task',
     id: target.id,
@@ -389,10 +405,65 @@ export async function sealEdit(
   const seal = sealerFor(keys);
   return {
     id: target.id,
-    title: await checked(() => sealTitle(seal, row, fields.title)),
+    title: await checked(() => sealTitle(seal, row, unnamed ? defaultTitle(fields.input) : fields.title)),
+    titleSet: !unnamed,
     input: await checked(() => sealInput(seal, row, fields.input)),
     previous: await checked(() =>
       sealNote(seal, { taskId: target.id, author: 'user', kind: 'event' }, textBeforeEdit(target)),
+    ),
+  };
+}
+
+/** The task that is renamed, as the page shows it: its title is sealed under its own row. */
+export interface RenameTarget {
+  id: string;
+  /** The title the page shows; it stays in a note, which says when the agent wrote it. */
+  title: string;
+  titleBy: TitleSource;
+  input: string;
+  createdBy: TaskCreator;
+  scheduleId: string | null;
+  agent: string | null;
+  forkOf?: string;
+  unreadable: UnreadableField[];
+}
+
+/**
+ * Renaming is the user's sealed act: the new title sealed under the task's row as the user's, and the old one as a note of the
+ * user's. An empty title hands the naming back to the agent: the prompt's first line stands in until it writes one. Throws when
+ * the old title could not be read, since it could not be kept.
+ */
+export async function sealRename(
+  keys: Keys,
+  options: { target: RenameTarget; title: string },
+): Promise<RouterInputs['tasks']['rename']> {
+  const { target } = options;
+  if (target.unreadable.includes('title'))
+    throw new InputError('This task’s title cannot be read, so what it says now could not be kept.');
+  const typed = options.title.trim();
+  if (typed === '' && target.scheduleId !== null)
+    throw new InputError('A card of a schedule keeps the title you give it; the agent does not name it.');
+  if (typed === '' && target.unreadable.includes('input'))
+    throw new InputError('This task’s prompt cannot be read, so its first line could not become the title.');
+  const row: RowRef = {
+    kind: 'task',
+    id: target.id,
+    createdBy: target.createdBy,
+    scheduleId: target.scheduleId,
+    agent: target.agent,
+    forkOf: target.forkOf ?? null,
+  };
+  const seal = sealerFor(keys);
+  return {
+    id: target.id,
+    title: await checked(() => sealTitle(seal, row, typed === '' ? defaultTitle(target.input) : typed)),
+    titleSet: typed !== '',
+    note: await checked(() =>
+      sealNote(
+        seal,
+        { taskId: target.id, author: 'user', kind: 'event' },
+        textBeforeRename(target.title, target.titleBy),
+      ),
     ),
   };
 }
@@ -439,4 +510,22 @@ export async function sealLinks(keys: Keys, rules: LinkRule[], expectedVersion: 
   const version = expectedVersion + 1;
   const document = await checked(() => sealLinkRules(sealerFor(keys), { version, rules }));
   return { document, version, expectedVersion };
+}
+
+export type MachineSettingsInput = RouterInputs['machines']['settings']['set'];
+
+/**
+ * The next version of a machine's settings, sealed under its own version, for a save over `expectedVersion`. A first save
+ * (0: none saved yet) may carry `firstVersion`, which must be above what the machine applied, or it ignores the document.
+ */
+export async function sealMachineSettingsInput(
+  keys: Keys,
+  machine: string,
+  settings: MachineSettings,
+  expectedVersion: number,
+  firstVersion?: number,
+): Promise<MachineSettingsInput> {
+  const version = expectedVersion === 0 ? (firstVersion ?? 1) : expectedVersion + 1;
+  const document = await checked(() => sealMachineSettings(sealerFor(keys), machine, { ...settings, version }));
+  return { machine, document, version, expectedVersion };
 }

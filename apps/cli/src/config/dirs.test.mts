@@ -125,24 +125,26 @@ test('syncDirs lets a failure of the board through for the caller to word, and d
   );
 });
 
-test('dirsToSend passes labels on and nothing else of the settings; a changed label is sent again', async () => {
+test('dirsToSend passes the label, the default and the lane on and nothing else; a lane the board lacks is left out; a change is sent again', async () => {
   const backend = fakeBackend([]);
-  const entry = { path: '/a', label: 'A', repo: 'o/n', default: true as const, lane: 'x' };
+  const entry = { path: '/a', label: 'A', repo: 'o/n', ciIgnore: ['x'], default: true as const, lane: 'x' };
   assert.deepEqual(
     dirsToSend([entry, dir('/b')], () => true),
-    [{ path: '/a', label: 'A' }, dir('/b')],
+    [{ path: '/a', label: 'A', default: true, lane: 'x' }, dir('/b')],
   );
-  const config = { ...CONFIG, dirs: [entry, dir('/b')] };
+  assert.deepEqual(
+    dirsToSend([entry], () => true, ['general']),
+    [{ path: '/a', label: 'A', default: true }],
+  );
+  const lanes = [...CONFIG.lanes, { name: 'x', slots: 1, default: false }, { name: 'y', slots: 1, default: false }];
+  const config = { ...CONFIG, lanes, dirs: [entry, dir('/b')] };
   assert.deepEqual(await syncDirs({ backend, config }, () => true), { result: 'sent', count: 2 });
   assert.deepEqual(await syncDirs({ backend, config }, () => true), { result: 'unchanged' });
-  const relabelled = { ...CONFIG, dirs: [{ ...entry, label: 'B' }, dir('/b')] };
+  const relabelled = { ...config, dirs: [{ ...entry, label: 'B' }, dir('/b')] };
   assert.deepEqual(await syncDirs({ backend, config: relabelled }, () => true), { result: 'sent', count: 2 });
-  const same = { ...CONFIG, dirs: [{ ...entry, repo: 'p/q', lane: 'y' }, dir('/b')] };
-  assert.deepEqual(
-    await syncDirs({ backend, config: { ...same, dirs: [{ ...same.dirs[0]!, label: 'B' }, dir('/b')] } }, () => true),
-    {
-      result: 'unchanged',
-    },
-  );
-  assert.deepEqual(written(backend), ['dirs here: /a=A,/b', 'dirs here: /a=B,/b']);
+  const repoOnly = { ...config, dirs: [{ ...entry, label: 'B', repo: 'p/q', ciIgnore: ['y'] }, dir('/b')] };
+  assert.deepEqual(await syncDirs({ backend, config: repoOnly }, () => true), { result: 'unchanged' });
+  const otherLane = { ...config, dirs: [{ ...entry, label: 'B', lane: 'y' }, dir('/b')] };
+  assert.deepEqual(await syncDirs({ backend, config: otherLane }, () => true), { result: 'sent', count: 2 });
+  assert.deepEqual(written(backend), ['dirs here: /a=A,/b', 'dirs here: /a=B,/b', 'dirs here: /a=B,/b']);
 });

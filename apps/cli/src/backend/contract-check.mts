@@ -4,6 +4,7 @@ import {
   MIN_SERVER,
   parseVersion,
   parseVersionAgentsVersion,
+  parseVersionSettingsVersion,
   parseVersionCli,
   parseVersionCatalogIndex,
   parseVersionDirsIndex,
@@ -45,6 +46,8 @@ export interface ServerIdentity {
   usageIndex?: string;
   // The version of the agent definitions the board holds for every machine; absent when it holds none or does not say.
   agentsVersion?: number;
+  // The version of this machine's settings the board holds; absent when it holds none or does not say.
+  settingsVersion?: number;
 }
 
 // Asks the server for its API range and refuses a CLI the server no longer serves and a server older than the CLI
@@ -87,6 +90,7 @@ export async function verifyContract(
     const catalogIndex = parseVersionCatalogIndex(version);
     const usageIndex = parseVersionUsageIndex(version);
     const agentsVersion = parseVersionAgentsVersion(version);
+    const settingsVersion = parseVersionSettingsVersion(version);
     return {
       ...identity,
       api: served,
@@ -96,6 +100,7 @@ export async function verifyContract(
       ...(catalogIndex === null ? {} : { catalogIndex }),
       ...(usageIndex === null ? {} : { usageIndex }),
       ...(agentsVersion === null ? {} : { agentsVersion }),
+      ...(settingsVersion === null ? {} : { settingsVersion }),
     };
   } catch (error) {
     throw asBackendError('version', error);

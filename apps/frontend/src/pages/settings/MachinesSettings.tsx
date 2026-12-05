@@ -19,6 +19,7 @@ import { modals } from '@mantine/modals';
 import { IconCheck, IconCopy, IconKey } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { exportDataKey } from '../../crypto/keySlots';
 import { KeyError } from '../../crypto/kdf';
 import { useKeys } from '../../crypto/KeyContext';
@@ -176,6 +177,16 @@ function Machines() {
                 </Table.Td>
                 <Table.Td>
                   <Group gap="xs" justify="flex-end">
+                    {m.shown !== INVALID_VALUE && (
+                      <Button
+                        component={Link}
+                        to={`/settings/machines/${encodeURIComponent(m.name)}`}
+                        size="xs"
+                        variant="default"
+                      >
+                        Settings
+                      </Button>
+                    )}
                     {m.shown !== INVALID_VALUE && (
                       <Button size="xs" variant="default" onClick={() => issueFor(m.name)}>
                         New token

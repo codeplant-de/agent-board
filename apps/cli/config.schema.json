@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "agent-board config.json",
+  "type": "object",
+  "description": "This machine's config.json.",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "The JSON Schema of this file, for editor completion. `board config schema --write` writes it."
+    },
+    "machine": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "This machine's name on the board. It must match the name of its token.",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+    },
+    "defaultCwd": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Where a task without a directory of its own runs. An absolute path (or `~/...`).",
+      "default": "~",
+      "pattern": "^(/|~/|~$)"
+    },
+    "autoUpdate": {
+      "type": "string",
+      "description": "What the dispatcher does when this CLI is behind the board.",
+      "default": "incompatible",
+      "enum": [
+        "incompatible",
+        "always",
+        "never"
+      ]
+    },
+    "agents": {
+      "type": "object",
+      "description": "Named agents a task can run as.",
+      "propertyNames": {
+        "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "description": "A task that runs as this agent has only its tools, and only what its lists allow. An unknown key makes the agent unusable: a misspelt deny list must not fail open.",
+        "properties": {
+          "description": {
+            "type": "string",
+            "description": "What the agent is for. Claude Code requires one.",
+            "minLength": 1
+          },
+          "prompt": {
+            "type": "string",
+            "description": "The agent's system prompt."
+          },
+          "tools": {
+            "type": "array",
+            "description": "Tool names only, such as `Read`, `Bash` or `mcp__shortcut__get_story`. A pattern such as `Bash(git status)` belongs in `allowedTools`.",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_:.*-]*$"
+            }
+          },
+          "allowedTools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "description": "The allow rules. In `dontAsk` mode, whatever they do not allow is refused.",
+            "default": [],
+            "items": {
+              "type": "string"
+            }
+          },
+          "disallowedTools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "description": "Deny rules on top of the allow rules.",
+            "default": [],
+            "items": {
+              "type": "string"
+            }
+          },
+          "mcpServers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "description": "Names of servers the worker copies from the working directory's `.mcp.json`.",
+            "default": [],
+            "items": {
+              "type": "string"
+            }
+          },
+          "env": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "description": "Names of variables the worker copies from the working directory's `.claude/settings.json` and `.claude/settings.local.json`.",
+            "default": [],
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            }
+          },
+          "model": {
+            "type": "string",
+            "description": "The model the agent runs on, an alias such as `opus` or a full model id.",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._\\-\\[\\]]{0,63}$"
+          },
+          "version": {
+            "type": "string",
+            "description": "The version of a shared definition, one line. It describes the definition and changes nothing about a run.",
+            "maxLength": 2000,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+          },
+          "source": {
+            "type": "string",
+            "description": "Where `board agents add` got the definition, one line. It changes nothing about a run.",
+            "maxLength": 2000,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+          }
+        },
+        "required": [
+          "description",
+          "tools"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "repos": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "`owner/name` to local checkout. A task whose prompt names a PR of that repository runs there.",
+      "propertyNames": {
+        "pattern": "^[^/\\s]+/[^/\\s]+$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "description": "The local checkout of the repository. An absolute path (or `~/...`).",
+        "minLength": 1
+      }
+    },
+    "dirs": {
+      "type": "object",
+      "description": "The directories workers may run in, keyed by path (`~/` works), each with its settings or `{}`. With the key, workers run only in a listed directory or below one.",
+      "maxProperties": 200,
+      "propertyNames": {
+        "pattern": "^(/|~/|~$)"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "description": "One directory workers may run in, with its optional settings.",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "`owner/name`. The directory is that repository's checkout, like a `repos` entry. Never sent to the board."
+          },
+          "default": {
+            "type": "boolean",
+            "description": "Only `true`. Tasks without a directory run here, like `defaultCwd`. At most one entry.",
+            "enum": [
+              true
+            ]
+          },
+          "lane": {
+            "type": "string",
+            "description": "A lane of the machine's settings on the board. That lane's tasks without a directory run here. At most one entry per lane. A lane the board does not have is ignored with a warning."
+          },
+          "ciIgnore": {
+            "type": "array",
+            "description": "Check names that `board watch --ci` leaves out when started in this directory or below. Stays on this machine: the board is never sent it.",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "titlePrompt": {
+      "type": "string",
+      "description": "The instructions for the title the agent writes after the first turn of a task you left unnamed. Text of 1 to 2000 characters.",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "intakeScripts": {
+      "type": "object",
+      "description": "Scripts that print lines to schedule, run by the intake unit.",
+      "maxProperties": 50,
+      "propertyNames": {
+        "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "description": "One script: a program that prints one JSON line per item to schedule.",
+        "properties": {
+          "command": {
+            "type": "array",
+            "description": "The program and its arguments, as a list. It runs without a shell, so quoting and `~` are the caller's business.",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          },
+          "mode": {
+            "type": "string",
+            "description": "`batch`: runs every `every` and ends. `stream`: kept running, and started again when it exits.",
+            "enum": [
+              "batch",
+              "stream"
+            ]
+          },
+          "every": {
+            "type": "string",
+            "description": "Batch only, required: how often it runs, counted from the start of the previous run (`10m`, `1h30m`; 1 minute at the least)."
+          },
+          "timeout": {
+            "type": "string",
+            "description": "Batch only: a run that takes longer is killed (1 minute at the least).",
+            "default": "5m"
+          },
+          "dir": {
+            "type": "string",
+            "description": "An absolute path: where the script runs, and the directory its tasks are bound to unless a line names another. It must be a directory `board dirs` lists.",
+            "pattern": "^(/|~/|~$)"
+          },
+          "close": {
+            "type": [
+              "string",
+              "boolean",
+              "null"
+            ],
+            "description": "What happens to the task of an item that goes away. `\"todo\"` (or `true`) moves a task waiting in Todo for a fresh start to Done. `\"open\"` also stops and closes a task that runs, waits, or sits in Needs me. `false` leaves the task open.",
+            "default": "todo",
+            "enum": [
+              "todo",
+              "open",
+              true,
+              false
+            ]
+          }
+        },
+        "required": [
+          "command",
+          "mode",
+          "dir"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

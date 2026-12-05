@@ -1,5 +1,6 @@
 // What a task's prompt says: the PR it names and the title it gets by default.
-import type { PrState, TaskPr } from './contract.mts';
+import { hasControlCharacter } from './contract.mts';
+import type { PrState, TaskPr, TitleSource } from './contract.mts';
 
 export function parsePrUrl(url: string): { repo: string; number: number } | undefined {
   const match = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)\/?$/.exec(url);
@@ -51,10 +52,26 @@ export function prsOf(task: { input: string; prs: readonly TaskPr[]; promptPrSta
   return shown;
 }
 
+/** The most characters a title the app writes (the default one, or an agent's) has. */
+export const TITLE_MAX_CHARS = 100;
+
 // The first line of a prompt, shortened.
 export function defaultTitle(prompt: string): string {
   const first = prompt.trim().split('\n')[0]?.trim() ?? '';
-  return first.length > 100 ? `${first.slice(0, 99)}…` : first;
+  return first.length > TITLE_MAX_CHARS ? `${first.slice(0, TITLE_MAX_CHARS - 1)}…` : first;
+}
+
+export const AGENT_TITLE_RULE = `1 to ${TITLE_MAX_CHARS} characters on one line, no control characters, no space around it`;
+
+/** Whether `text` can be an agent's title for a task: one trimmed line of at most `TITLE_MAX_CHARS` characters. */
+export function isAgentTitle(text: string): boolean {
+  return (
+    text.length >= 1 &&
+    text.length <= TITLE_MAX_CHARS &&
+    text === text.trim() &&
+    !hasControlCharacter(text) &&
+    !/[\u0080-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(text)
+  );
 }
 
 /** `text` in a code fence long enough that nothing inside it closes the fence. */
@@ -64,16 +81,21 @@ function fenced(text: string): string {
   return `${fence}\n${text}\n${fence}`;
 }
 
-function keptText(label: string, target: { title: string; input: string }): string {
-  return `${label}\n\nTitle: ${target.title}\n\n${fenced(target.input)}`;
+function keptText(label: string, target: { title: string; titleBy?: TitleSource; input: string }): string {
+  const by = target.titleBy === 'agent' ? ' (written by the agent)' : '';
+  return `${label}\n\nTitle${by}: ${target.title}\n\n${fenced(target.input)}`;
 }
 
 /** The note that keeps what a polished prompt replaces, so applying it loses nothing. */
-export function previousText(target: { title: string; input: string }): string {
+export function previousText(target: { title: string; titleBy?: TitleSource; input: string }): string {
   return keptText('Prompt before polishing', target);
 }
 
 /** The note that keeps what an edit of the prompt replaces. */
-export function textBeforeEdit(target: { title: string; input: string }): string {
+export function textBeforeEdit(target: { title: string; titleBy?: TitleSource; input: string }): string {
   return keptText('Prompt before editing', target);
 }
+
+/** The note that keeps the title a rename replaces; it says when the title was the agent's, since the note is the user's. */
+export const textBeforeRename = (title: string, titleBy: TitleSource = 'user'): string =>
+  `Title before renaming${titleBy === 'agent' ? ', written by the agent' : ''}\n\n${title}`;

@@ -206,7 +206,7 @@ const FORK_TITLE_CHARS = 200;
 
 /**
  * What a fork's first run is told: where its conversation comes from, which task it is now, and that the directory it starts in
- * is the parent's, ahead of the user's instructions. The parent's title is the user's text, shown on one line and cut.
+ * is the parent's, ahead of the user's instructions. The parent's title as the board shows it, shown on one line and cut.
  */
 export function forkPrompt(
   task: Pick<Task, 'id'>,

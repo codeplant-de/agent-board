@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { encodeDataKey, machineCatalogIndex, machineDirsIndex } from '@agent-board/shared';
+import { defaultMachineSettings, encodeDataKey, machineCatalogIndex, machineDirsIndex } from '@agent-board/shared';
+import type { MachineSettings } from '@agent-board/shared';
 import { DATA_KEY, fakeCatalogStore, KEYS, OWNER, SERVER_API, SERVER_HAS } from '../__tests__/helpers/fakes.mts';
 import { BackendError } from '../backend/backend.mts';
+import { configSchema, configSchemaText } from '../config/schema.mts';
 import { formatResult, hasFailure, runChecks } from './doctor.mts';
 import type { CheckResult, DoctorDeps } from './doctor.mts';
+import type { RunStatus } from '../intake/files.mts';
 import { renderAgents } from './launchd.mts';
 import { renderUnits } from './setup.mts';
 
@@ -41,9 +44,16 @@ function machine(
       writable: () => true,
     },
     systemctl: async () => 0,
-    verifyServer: async () => ({ owner: OWNER, keyId: KEYS.keyId, api: SERVER_API, features: SERVER_HAS }),
+    verifyServer: async () => ({
+      owner: OWNER,
+      keyId: KEYS.keyId,
+      api: SERVER_API,
+      features: SERVER_HAS,
+      settingsVersion: 1,
+    }),
     catalogStore: fakeCatalogStore(),
     usageStore: { read: () => ({}) },
+    intakeFiles: { readStatus: () => undefined, heartbeatAt: () => undefined },
     now: () => new Date('2026-11-17T12:00:00Z'),
     ...overrides,
   };
@@ -53,6 +63,7 @@ const GOOD = {
   [`${CONFIG_DIR}/web.json`]: { text: '{"url": "https://board.example.com"}' },
   [`${CONFIG_DIR}/env`]: { text: `AGENT_BOARD_TOKEN=${TOKEN}\nAGENT_BOARD_DATA_KEY=${KEY_TEXT}\n`, mode: 0o100600 },
   [`${CONFIG_DIR}/config.json`]: { text: '{"machine": "box"}' },
+  [`${CONFIG_DIR}/settings.board.json`]: { text: JSON.stringify({ version: 1, settings: defaultMachineSettings() }) },
 };
 
 const levels = (results: CheckResult[]): Record<string, string> =>
@@ -72,7 +83,7 @@ test('a worker machine in order passes every check', async () => {
     machine(
       { ...GOOD, ...unitFiles(['/usr/bin/node', '/opt/board/main.mts', 'internal', 'dispatch']) },
       {
-        exists: (path) => !path.includes('intake'),
+        exists: (path) => !path.includes('agent-board-intake.'),
       },
     ),
   );
@@ -202,27 +213,105 @@ test('a dirs setting over a different old path is a warning that says the settin
   assert.match(warned[0]?.hint ?? '', /the directory setting is the one that counts/);
 });
 
-test('a lane that still has skills is a warning that says to set default instead, and the config still loads', async () => {
+const configChecks = (results: CheckResult[]): CheckResult[] =>
+  results.filter((result) => result.name === 'config.json');
+
+test('a tuning key left in config.json fails once the board holds the settings, and only warns before the first import', async () => {
   const text =
-    '{"machine": "box", "lanes": {"reviews": {"skills": ["review-pr"], "slots": 2}, "general": {"skills": ["*"]}}}';
-  const results = await runChecks(machine({ ...GOOD, [`${CONFIG_DIR}/config.json`]: { text } }));
-  const config = results.filter((result) => result.name === 'config.json');
+    '{"machine": "box", "lanes": {"general": {"slots": 2}}, "maxRunHours": 3, "dirs": {"/srv/a": {"label": "A"}}}';
+  const after = configChecks(await runChecks(machine({ ...GOOD, [`${CONFIG_DIR}/config.json`]: { text } })));
   assert.deepEqual(
-    config.map((result) => [result.level, result.message]),
+    after.map((result) => [result.level, result.message.split(' is ignored')[0]]),
     [
       ['ok', 'machine box'],
-      [
-        'warn',
-        'lanes.reviews.skills is ignored: a task\'s lane is set with --lane, and the lane for every other task is the one marked "default": true',
-      ],
-      [
-        'warn',
-        'lanes.general.skills is ignored: a task\'s lane is set with --lane, and the lane for every other task is the one marked "default": true',
-      ],
+      ['fail', 'lanes'],
+      ['fail', 'maxRunHours'],
+      ['fail', 'dirs["/srv/a"].label'],
     ],
   );
-  assert.match(config[1]?.hint ?? '', /set "default": true/);
-  assert.equal(hasFailure(results), false);
+  assert.match(after[1]?.hint ?? '', /delete the key from config\.json.*board config set/);
+  const { [`${CONFIG_DIR}/settings.board.json`]: _cache, ...noCache } = GOOD;
+  const before = await runChecks(machine({ ...noCache, [`${CONFIG_DIR}/config.json`]: { text } }));
+  assert.deepEqual(
+    configChecks(before).map((result) => result.level),
+    ['ok', 'warn', 'warn', 'warn'],
+  );
+  assert.match(configChecks(before)[1]?.hint ?? '', /next dispatch tick imports it/);
+  assert.equal(hasFailure(after), true);
+});
+
+test('a directory whose lane the board lacks is a warning that says how to fix it', async () => {
+  const files = withConfig(
+    { machine: 'box', dirs: { '/srv/a': { lane: 'gone' } } },
+    { lanes: { general: { slots: 1 } } },
+  );
+  const warned = configChecks(await runChecks(machine(files))).filter((result) => result.level === 'warn');
+  assert.equal(warned.length, 1);
+  assert.match(
+    warned[0]?.message ?? '',
+    /names the lane "gone", which the board's settings for this machine do not have/,
+  );
+  assert.match(warned[0]?.hint ?? '', /board dirs set <path> lane/);
+});
+
+test('a lane directory the import dropped is warned about until the notes file is deleted', async () => {
+  const notes = JSON.stringify({
+    droppedLaneCwds: [{ lane: 'reviews', cwd: '~/x', reason: 'no listed directory covers it' }],
+  });
+  const files = { ...withConfig({ machine: 'box' }), [`${CONFIG_DIR}/settings.import-notes.json`]: { text: notes } };
+  const warned = configChecks(await runChecks(machine(files))).filter((result) => result.level === 'warn');
+  assert.equal(warned.length, 1);
+  assert.match(warned[0]?.message ?? '', /cwd of lane reviews, ~\/x, was dropped.*no listed directory covers it/);
+  assert.match(warned[0]?.hint ?? '', /board dirs set <path> lane reviews.*settings\.import-notes\.json/);
+  assert.equal(configChecks(await runChecks(machine(withConfig({ machine: 'box' })))).length, 1);
+});
+
+test('the board settings check tells a missing document, an applied version and a refused one apart', async () => {
+  const check = async (settingsVersion: number | undefined, cache: unknown) => {
+    const files = {
+      ...GOOD,
+      ...(cache === undefined ? {} : { [`${CONFIG_DIR}/settings.board.json`]: { text: JSON.stringify(cache) } }),
+    };
+    if (cache === undefined) delete (files as Record<string, unknown>)[`${CONFIG_DIR}/settings.board.json`];
+    const results = await runChecks(
+      machine(files, {
+        verifyServer: async () => ({
+          owner: OWNER,
+          keyId: KEYS.keyId,
+          api: SERVER_API,
+          features: SERVER_HAS,
+          ...(settingsVersion === undefined ? {} : { settingsVersion }),
+        }),
+      }),
+    );
+    return results.filter((result) => result.name === "board's settings");
+  };
+  const settings = defaultMachineSettings();
+  assert.deepEqual(
+    (await check(3, { version: 3, settings })).map((r) => r.level),
+    ['ok'],
+  );
+  assert.deepEqual(
+    (await check(4, { version: 3, settings })).map((r) => r.level),
+    ['warn'],
+  );
+  const refused = await check(4, {
+    version: 3,
+    settings,
+    problem: 'the board settings v4 are refused: lanes must be an object',
+  });
+  assert.deepEqual(
+    refused.map((r) => r.level),
+    ['fail'],
+  );
+  assert.match(refused[0]?.message ?? '', /refused: lanes must be an object/);
+  assert.match(refused[0]?.hint ?? '', /keeping v3/);
+  const none = await check(undefined, undefined);
+  assert.deepEqual(
+    none.map((r) => r.level),
+    ['warn'],
+  );
+  assert.match(none[0]?.hint ?? '', /imports the tuning keys/);
 });
 
 test('on a system that is neither Linux nor macOS the worker checks are left out and one line says so', async () => {
@@ -508,9 +597,9 @@ test('installed units of the removed intake warn that board setup deletes them, 
     results.every((result) => !result.name.includes('intake.timer') && !result.name.includes('intake.service')),
   );
   const clean = await runChecks(
-    machine({ ...GOOD, ...unitFiles(WORKER) }, { exists: (path) => !path.includes('intake') }),
+    machine({ ...GOOD, ...unitFiles(WORKER) }, { exists: (path) => !path.includes('agent-board-intake.') }),
   );
-  assert.ok(clean.every((result) => !result.name.includes('intake')));
+  assert.ok(clean.every((result) => !result.name.includes('agent-board-intake.')));
 });
 
 test('an intake key in config.json fails the check and names the replacement, whatever it holds', async () => {
@@ -522,7 +611,7 @@ test('an intake key in config.json fails the check and names the replacement, wh
     assert.equal(failed.length, 1, JSON.stringify(intake));
     assert.equal(
       failed[0]?.message,
-      "the built-in intake was removed: run the github-reviews script (board example github-reviews.sh) with your own timer; move intake's lists to agents.<name>",
+      "the built-in intake was removed: register the github-reviews script (board example github-reviews.sh) with board intake add; move intake's lists to agents.<name>",
     );
     assert.match(failed[0]?.hint ?? '', /delete the intake key/);
     assert.ok(hasFailure(results));
@@ -544,9 +633,15 @@ test('doctor checks gh on a worker machine', async () => {
   assert.equal(levels(results)['tool gh'], 'fail');
 });
 
-const withConfig = (config: unknown): Record<string, { text: string; mode?: number }> => ({
+const withConfig = (
+  config: unknown,
+  settings: Partial<MachineSettings> = {},
+): Record<string, { text: string; mode?: number }> => ({
   ...GOOD,
   [`${CONFIG_DIR}/config.json`]: { text: JSON.stringify(config) },
+  [`${CONFIG_DIR}/settings.board.json`]: {
+    text: JSON.stringify({ version: 1, settings: { ...defaultMachineSettings(), ...settings } }),
+  },
 });
 
 const dirsResults = (results: CheckResult[]): CheckResult[] => results.filter((result) => result.name === 'dirs');
@@ -563,7 +658,6 @@ test('the dirs list is counted, and a listed directory that is gone or a route n
   const files = withConfig({
     machine: 'box',
     defaultCwd: '/work/app/sub',
-    lanes: { general: { default: true, cwd: '/work/lane' } },
     repos: { 'a/b': '/work/repo', 'a/c': '/work/appx' },
     dirs: { '/work/app': {}, '/work/gone': {} },
   });
@@ -580,12 +674,10 @@ test('the dirs list is counted, and a listed directory that is gone or a route n
   const problems = results.slice(1).map((result) => [result.level, result.message]);
   assert.deepEqual(problems, [
     ['warn', '/work/gone is listed but is not a directory'],
-    ['fail', 'lane general cwd /work/lane is in no listed directory: tasks routed there stop in Needs me'],
     ['fail', 'repos a/b /work/repo is in no listed directory: tasks routed there stop in Needs me'],
     ['fail', 'repos a/c /work/appx is in no listed directory: tasks routed there stop in Needs me'],
   ]);
-  assert.match(results[2]?.hint ?? '', /board dirs add '\/work\/lane'/);
-  assert.match(results[3]?.hint ?? '', /board dirs add '\/data\/repo'/, 'the hint names the real path');
+  assert.match(results[2]?.hint ?? '', /board dirs add '\/data\/repo'/, 'the hint names the real path');
 });
 
 test('an empty dirs list is counted and fails for every route', async () => {
@@ -673,6 +765,8 @@ test('doctor says whether the board has the catalogue this machine probed, and n
     skills: [{ name: 'review' }],
     dirs: {},
     agents: { version: null, hashes: {}, replaced: [] },
+    settings: { applied: 1 },
+    autoUpdate: 'incompatible',
   };
   const serving = (catalogIndex?: string): Partial<DoctorDeps> => ({
     verifyServer: async () => ({
@@ -802,6 +896,7 @@ const RUN_DIR = `${MAC_HOME}/.local/state/agent-board/run`;
 const DISPATCH_PLIST = 'de.codeplant.agent-board.dispatch.plist';
 const LISTEN_PLIST = 'de.codeplant.agent-board.listen.plist';
 const WATCH_PLIST = 'de.codeplant.agent-board.watch.plist';
+const INTAKE_PLIST = 'de.codeplant.agent-board.intake-scripts.plist';
 
 function agentFiles(): Record<string, { text: string }> {
   return Object.fromEntries(
@@ -869,6 +964,9 @@ test('a macOS worker machine in order passes every check', async () => {
       `launchd ${WATCH_PLIST}`,
       `${WATCH_PLIST} command`,
       'de.codeplant.agent-board.watch state',
+      `launchd ${INTAKE_PLIST}`,
+      `${INTAKE_PLIST} command`,
+      'de.codeplant.agent-board.intake-scripts state',
     ],
   );
   assert.ok(
@@ -921,11 +1019,10 @@ test('on macOS checkouts under the protected folders are warned about', async ()
     defaultCwd: `${MAC_HOME}/code`,
     dirs: { [`${MAC_HOME}/Documents/work`]: {}, [`${MAC_HOME}/Library/Mobile Documents/x`]: {} },
     repos: { 'acme/app': `${MAC_HOME}/Downloads/app` },
-    lanes: { desk: { default: true, slots: 1, cwd: `${MAC_HOME}/Desktop` } },
   };
   const results = await runChecks(mac(agentFiles(), config));
   const folders = results.filter((result) => result.name === 'folders');
-  assert.equal(folders.length, 4, folders.map(formatResult).join('\n'));
+  assert.equal(folders.length, 3, folders.map(formatResult).join('\n'));
   assert.ok(folders.every((result) => result.level === 'warn'));
   const fine = await runChecks(mac(agentFiles()));
   assert.equal(
@@ -937,12 +1034,12 @@ test('on macOS checkouts under the protected folders are warned about', async ()
 const usageResults = (results: CheckResult[]): CheckResult[] =>
   results.filter((result) => result.name === 'usage limits');
 
-test('doctor says nothing about usage limits unless the config sets them', async () => {
+test('doctor says nothing about usage limits unless the settings on the board set them', async () => {
   assert.deepEqual(usageResults(await runChecks(machine(GOOD))), []);
 });
 
 test('doctor shows the thresholds, that no run has reported usage yet, and that nothing is held', async () => {
-  const files = withConfig({ machine: 'box', usageLimits: { fiveHour: 80 } });
+  const files = withConfig({ machine: 'box' }, { usageLimits: { fiveHour: 80 } });
   const [result, ...rest] = usageResults(await runChecks(machine(files)));
   assert.deepEqual(rest, []);
   assert.equal(result?.level, 'ok');
@@ -953,7 +1050,7 @@ test('doctor shows the thresholds, that no run has reported usage yet, and that 
 });
 
 test('doctor shows the last reading with its time, and what is held until when', async () => {
-  const files = withConfig({ machine: 'box', usageLimits: { fiveHour: 80, sevenDay: 90, priority: 'high' } });
+  const files = withConfig({ machine: 'box' }, { usageLimits: { fiveHour: 80, sevenDay: 90, priority: 'high' } });
   const results = usageResults(
     await runChecks(
       machine(files, {
@@ -993,4 +1090,268 @@ test('doctor warns, and does not fail, when this machine applied an older versio
     behind.map(({ level, message }) => [level, message]),
     [['warn', 'the board holds agents v3, this machine applied none']],
   );
+});
+
+const INTAKE_CONFIG = (extra: Record<string, unknown> = {}): { text: string } => ({
+  text: JSON.stringify({
+    machine: 'box',
+    dirs: { '/work/app': {} },
+    intakeScripts: {
+      gr: {
+        command: ['/home/me/.local/bin/gr.sh', 'acme/app=/work/app'],
+        mode: 'batch',
+        every: '10m',
+        dir: '/work/app',
+      },
+      ...extra,
+    },
+  }),
+});
+
+function intakeMachine(
+  config: { text: string },
+  overrides: Partial<DoctorDeps> = {},
+  files: Record<string, { text: string; mode?: number }> = {},
+): DoctorDeps {
+  return machine(
+    {
+      ...GOOD,
+      [`${CONFIG_DIR}/config.json`]: config,
+      '/home/me/.local/bin/gr.sh': { text: '#!/bin/sh', mode: 0o100755 },
+      ...files,
+    },
+    {
+      isDirectory: (path) => [CONFIG_DIR, UNIT_DIR, '/work/app'].includes(path),
+      realpath: (path) => path,
+      ...overrides,
+    },
+  );
+}
+
+const intakeLines = (results: CheckResult[]): CheckResult[] =>
+  results.filter((result) => result.name.startsWith('intake'));
+
+const STATUS: RunStatus = {
+  mode: 'batch',
+  startedAt: '2026-11-17T11:50:00.000Z',
+  endedAt: '2026-11-17T11:50:05.000Z',
+  running: false,
+  exitCode: 0,
+  timedOut: false,
+  counts: {
+    created: 0,
+    requeued: 0,
+    rescheduled: 0,
+    superseded: 0,
+    exists: 3,
+    kept: 0,
+    closed: 0,
+    rejected: 0,
+    failed: 0,
+  },
+  restarts: 0,
+  nextRunAt: '2026-11-17T12:00:00.000Z',
+};
+const BEAT = new Date('2026-11-17T11:59:50Z');
+
+test('a machine without intake scripts has no intake lines', async () => {
+  assert.deepEqual(intakeLines(await runChecks(machine({ ...GOOD }))), []);
+});
+
+test('a script that can run, whose last run worked, and a unit with a fresh heartbeat all pass', async () => {
+  const results = await runChecks(
+    intakeMachine(INTAKE_CONFIG(), { intakeFiles: { readStatus: () => STATUS, heartbeatAt: () => BEAT } }),
+  );
+  const found = intakeLines(results);
+  assert.deepEqual(
+    found.map((result) => [result.name, result.level]),
+    [
+      ['intake gr', 'ok'],
+      ['intake gr last run', 'ok'],
+      ['intake unit', 'ok'],
+    ],
+  );
+  assert.match(found[0]?.message ?? '', /every 10m, runs \/home\/me\/\.local\/bin\/gr\.sh/);
+});
+
+test('a script that never ran is fine; the unit without a heartbeat warns with the way to start it', async () => {
+  const found = intakeLines(await runChecks(intakeMachine(INTAKE_CONFIG())));
+  assert.equal(found.find((result) => result.name === 'intake gr last run')?.message, 'not run yet');
+  const unit = found.find((result) => result.name === 'intake unit');
+  assert.equal(unit?.level, 'warn');
+  assert.match(unit?.hint ?? '', /board setup --enable/);
+  const stale = intakeLines(
+    await runChecks(
+      intakeMachine(INTAKE_CONFIG(), {
+        intakeFiles: { readStatus: () => undefined, heartbeatAt: () => new Date('2026-11-17T11:59:00Z') },
+      }),
+    ),
+  ).find((result) => result.name === 'intake unit');
+  assert.equal(stale?.level, 'warn', 'a heartbeat of a minute ago is stale');
+});
+
+test('on a system that cannot run the unit there is no unit line', async () => {
+  const found = intakeLines(await runChecks(intakeMachine(INTAKE_CONFIG(), { platform: 'freebsd' })));
+  assert.ok(found.every((result) => result.name !== 'intake unit'));
+});
+
+test('a command that is missing, not executable, or not on the units PATH fails', async () => {
+  const missing = intakeLines(
+    await runChecks(intakeMachine(INTAKE_CONFIG({ a: { command: ['/nope/x.sh'], mode: 'stream', dir: '/work/app' } }))),
+  ).find((result) => result.name === 'intake a');
+  assert.equal(missing?.level, 'fail');
+  assert.match(missing?.message ?? '', /\/nope\/x\.sh does not exist or is not executable/);
+  const plain = intakeLines(
+    await runChecks(
+      intakeMachine(
+        INTAKE_CONFIG({ a: { command: ['/home/me/notexec.sh'], mode: 'stream', dir: '/work/app' } }),
+        {},
+        {
+          '/home/me/notexec.sh': { text: '', mode: 0o100644 },
+        },
+      ),
+    ),
+  ).find((result) => result.name === 'intake a');
+  assert.equal(plain?.level, 'fail');
+  const bare = intakeLines(
+    await runChecks(
+      intakeMachine(INTAKE_CONFIG({ a: { command: ['gr-tool'], mode: 'stream', dir: '/work/app' } }), {
+        whichInUnits: (program) => (program === 'gr-tool' ? undefined : `/usr/bin/${program}`),
+      }),
+    ),
+  ).find((result) => result.name === 'intake a');
+  assert.equal(bare?.level, 'fail');
+  assert.match(bare?.message ?? '', /gr-tool is not on the units' PATH/);
+  const onPath = intakeLines(
+    await runChecks(intakeMachine(INTAKE_CONFIG({ a: { command: ['gr-tool'], mode: 'stream', dir: '/work/app' } }))),
+  ).find((result) => result.name === 'intake a');
+  assert.equal(onPath?.level, 'ok');
+});
+
+test('a directory that is not listed, or gone, fails and names the fix', async () => {
+  const unlisted = intakeLines(
+    await runChecks(
+      intakeMachine(
+        INTAKE_CONFIG({ a: { command: ['/home/me/.local/bin/gr.sh'], mode: 'stream', dir: '/work/unlisted' } }),
+      ),
+    ),
+  ).find((result) => result.name === 'intake a dir');
+  assert.equal(unlisted?.level, 'fail');
+  assert.match(unlisted?.hint ?? '', /board dirs add \/work\/unlisted/);
+});
+
+test('the last run warns when it failed, timed out, was rejected, could not start, or never ended', async () => {
+  const warnFor = async (status: RunStatus): Promise<CheckResult | undefined> =>
+    intakeLines(
+      await runChecks(
+        intakeMachine(INTAKE_CONFIG(), { intakeFiles: { readStatus: () => status, heartbeatAt: () => BEAT } }),
+      ),
+    ).find((result) => result.name === 'intake gr last run');
+  const cases: [Partial<RunStatus>, RegExp][] = [
+    [{ exitCode: 1 }, /exited with code 1/],
+    [{ exitCode: null, signal: 'SIGKILL' }, /killed by SIGKILL/],
+    [{ timedOut: true, exitCode: null }, /timed out/],
+    [{ error: 'spawn ENOENT', exitCode: null }, /could not be started: spawn ENOENT/],
+    [{ counts: { ...STATUS.counts, failed: 2 } }, /2 failed board calls/],
+    [{ counts: { ...STATUS.counts, rejected: 1 } }, /1 rejected line/],
+    [{ running: true, startedAt: '2026-11-17T11:00:00.000Z' }, /never ended/],
+    [{ nextRunAt: '2026-11-17T11:00:00.000Z' }, /was due .* and has not run since/],
+  ];
+  for (const [change, message] of cases) {
+    const found = await warnFor({ ...STATUS, ...change });
+    assert.equal(found?.level, 'warn', JSON.stringify(change));
+    assert.match(found?.message ?? '', message, JSON.stringify(change));
+    assert.match(found?.hint ?? '', /board logs intake:gr|board setup --enable/);
+  }
+  assert.equal((await warnFor({ ...STATUS, running: true, startedAt: '2026-11-17T11:58:00.000Z' }))?.level, 'ok');
+});
+
+test('a stream in its pause, or one that ended long ago, warns; a running one does not', async () => {
+  const streamConfig = INTAKE_CONFIG({
+    s: { command: ['/home/me/.local/bin/gr.sh'], mode: 'stream', dir: '/work/app' },
+  });
+  const lastRun = async (status: RunStatus): Promise<CheckResult | undefined> =>
+    intakeLines(
+      await runChecks(
+        intakeMachine(streamConfig, {
+          intakeFiles: { readStatus: (name) => (name === 's' ? status : undefined), heartbeatAt: () => BEAT },
+        }),
+      ),
+    ).find((result) => result.name === 'intake s last run');
+  const base: RunStatus = {
+    ...STATUS,
+    mode: 'stream',
+    exitCode: 1,
+    restarts: 3,
+    backoff: true,
+    nextRunAt: '2026-11-17T12:00:20.000Z',
+  };
+  const paused = await lastRun(base);
+  assert.equal(paused?.level, 'warn');
+  assert.match(paused?.message ?? '', /in its pause before it starts again/);
+  const gone = await lastRun({ ...STATUS, mode: 'stream', exitCode: 0, endedAt: '2026-11-17T10:00:00.000Z' });
+  assert.equal(gone?.level, 'warn');
+  assert.match(gone?.message ?? '', /was not started again/);
+  assert.equal(
+    (await lastRun({ ...STATUS, mode: 'stream', running: true, startedAt: '2026-11-17T01:00:00.000Z' }))?.level,
+    'ok',
+  );
+});
+
+test('the intake unit is checked like the listener: missing warns, and a vanished program fails', async () => {
+  const files = { ...GOOD, ...unitFiles(WORKER) };
+  const results = await runChecks(machine(files, { exists: (path) => !path.includes('agent-board-intake.') }));
+  const found = results.find((result) => result.name === 'unit agent-board-intake-scripts.service');
+  assert.equal(found?.level, 'ok');
+  const missing = await runChecks(
+    machine(files, {
+      exists: (path) => !path.includes('agent-board-intake.') && !path.endsWith('agent-board-intake-scripts.service'),
+    }),
+  );
+  const warning = missing.find((result) => result.name === 'unit agent-board-intake-scripts.service');
+  assert.equal(warning?.level, 'warn');
+  assert.match(warning?.message ?? '', /registered intake scripts do not run/);
+});
+
+test('a batch run counts as never ended only after its timeout, the kill grace and the margin', async () => {
+  const longTimeout = INTAKE_CONFIG({
+    slow: { command: ['/home/me/.local/bin/gr.sh'], mode: 'batch', every: '1h', timeout: '2h', dir: '/work/app' },
+  });
+  const check = async (startedAt: string): Promise<CheckResult | undefined> =>
+    intakeLines(
+      await runChecks(
+        intakeMachine(longTimeout, {
+          intakeFiles: {
+            readStatus: (name) => (name === 'slow' ? { ...STATUS, running: true, startedAt } : undefined),
+            heartbeatAt: () => BEAT,
+          },
+        }),
+      ),
+    ).find((result) => result.name === 'intake slow last run');
+  assert.equal((await check('2026-11-17T10:30:00.000Z'))?.level, 'ok', '90 minutes into a 2 hour timeout');
+  assert.equal((await check('2026-11-17T09:00:00.000Z'))?.level, 'warn', '3 hours in');
+});
+
+test('a $schema that names a schema file older than this CLI is a warning that says how to refresh it', async () => {
+  const named = '{"machine": "box", "$schema": "./config.schema.json"}';
+  const withFile = (schemaText: string | undefined) =>
+    machine({
+      ...GOOD,
+      [`${CONFIG_DIR}/config.json`]: { text: named },
+      ...(schemaText === undefined ? {} : { [`${CONFIG_DIR}/config.schema.json`]: { text: schemaText } }),
+    });
+  const warned = async (schemaText: string | undefined) =>
+    (await runChecks(withFile(schemaText))).filter(
+      (result) => result.name === 'config.json' && result.level === 'warn',
+    );
+  assert.deepEqual(await warned(configSchemaText()), []);
+  assert.deepEqual(await warned(JSON.stringify(configSchema())), [], 'formatting does not count');
+  const [stale] = await warned('{"title": "old"}');
+  assert.match(stale?.message ?? '', /config\.schema\.json differs from the schema of this CLI/);
+  assert.equal(stale?.hint, 'run "board config schema --write"');
+  const [missing] = await warned(undefined);
+  assert.match(missing?.message ?? '', /config\.schema\.json is missing/);
+  const unnamed = await runChecks(machine({ ...GOOD, [`${CONFIG_DIR}/config.schema.json`]: { text: '{}' } }));
+  assert.equal(unnamed.filter((result) => result.level === 'warn' && result.name === 'config.json').length, 0);
+  assert.equal(hasFailure(await runChecks(withFile('{}'))), false);
 });

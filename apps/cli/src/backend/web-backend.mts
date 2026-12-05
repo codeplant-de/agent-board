@@ -12,6 +12,7 @@ import {
   parseWireRunInbox,
   parseWireSchedule,
   parseWireSchedules,
+  parseWireMachineSettings,
   parseWireSharedAgents,
   parseWireTask,
   parseWireTasks,
@@ -69,6 +70,7 @@ interface Connection {
   catalogIndex: string | null;
   usageIndex: string | null;
   agentsVersion: number | null;
+  settingsVersion: number | null;
 }
 
 // The server feature each command needs; a command not listed works on every server this CLI accepts.
@@ -89,11 +91,17 @@ const COMMAND_FEATURES: Partial<Record<string, ServerFeature>> = {
   'set-dirs': 'machine.dirs',
   'configure-task': 'task.configure',
   'edit-prompt': 'prompt.edit',
+  'rename-task': 'task.title',
+  'set-title': 'task.title',
+  'supersede-task': 'task.supersede',
+  'close-task': 'task.close',
   'edit-schedule': 'prompt.edit',
   'set-catalog': 'machine.catalog',
   'set-usage': 'machine.usage',
   'get-agents': 'agents.shared',
   'set-agents': 'agents.shared',
+  'get-settings': 'machine.settings',
+  'set-settings': 'machine.settings',
 };
 
 // The commands a run makes for its own task that the server checks against the task's current run (`task.run`).
@@ -107,6 +115,7 @@ const RUN_COMMANDS: ReadonlySet<string> = new Set([
   'run-inbox',
   'ack-messages',
   'stopped',
+  'set-title',
 ]);
 
 export function createWebBackend(options: WebBackendOptions): WebBackend {
@@ -127,6 +136,7 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
         catalogIndex: identity.catalogIndex ?? null,
         usageIndex: identity.usageIndex ?? null,
         agentsVersion: identity.agentsVersion ?? null,
+        settingsVersion: identity.settingsVersion ?? null,
       };
     })();
     // A failed first call (a server restarting) must not fail every later one of a long-running command.
@@ -160,6 +170,13 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
     if (values.effort !== undefined) requireFeature((await connect()).features, 'task.effort');
   };
 
+  // A draft that asks for an agent-written title goes to a server that has none as an ordinary task: the prompt's first line stays.
+  const withTitleSupport = async <T extends { titleSet?: boolean }>(draft: T): Promise<T> => {
+    if (draft.titleSet !== false || (await connect()).features.has('task.title')) return draft;
+    const { titleSet: _titleSet, ...rest } = draft;
+    return rest as T;
+  };
+
   // Refuses to send a lane (or its removal) to a server that would reject the key.
   const requireLaneSupport = async (values: { lane?: string | null }): Promise<void> => {
     if (values.lane !== undefined) requireFeature((await connect()).features, 'task.lane');
@@ -173,6 +190,11 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
   // Refuses to send an agent to a server that would reject the field, or that would not keep it with the task.
   const requireAgentSupport = async (draft: { agent?: string }): Promise<void> => {
     if (draft.agent !== undefined) requireFeature((await connect()).features, 'task.agent');
+  };
+
+  // Refuses to send a concurrency group to a server that would reject the key.
+  const requireGroupSupport = async (values: { group?: string }): Promise<void> => {
+    if (values.group !== undefined) requireFeature((await connect()).features, 'task.group');
   };
 
   // Refuses to send a schedule capability to a server that would not know it.
@@ -247,13 +269,17 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
       await requireLaneSupport(draft);
       await requireAutoDoneSupport(draft);
       await requireAgentSupport(draft);
-      return call('add-task', { body: draft }, parseWireAddTaskResult);
+      await requireGroupSupport(draft);
+      return call('add-task', { body: await withTitleSupport(draft) }, parseWireAddTaskResult);
     },
     updateTask: async (id, patch) => {
       const checkedId = taskId(id);
       await requireSendable(patch);
+      await requireGroupSupport(patch);
       return call('update-task', { id: checkedId, body: patch }, parseWireTask);
     },
+    supersedeTask: async (id, body) => call('supersede-task', { id: taskId(id), body }, parseWireTask),
+    closeTask: async (id, body) => call('close-task', { id: taskId(id), body }, parseWireTask),
     configureTask: async (id, body) => {
       const checkedId = taskId(id);
       await requireAutoDoneSupport(body);
@@ -262,6 +288,8 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
       return call('configure-task', { id: checkedId, body }, parseWireTask);
     },
     editPrompt: async (id, body) => call('edit-prompt', { id: taskId(id), body }, parseWireTask),
+    renameTask: async (id, body) => call('rename-task', { id: taskId(id), body }, parseWireTask),
+    setAgentTitle: async (id, body) => send('set-title', { id: taskId(id), body }),
     async claimTask(id, machine) {
       if (!isSafeMachineName(machine))
         throw new BackendError(`"${machine.slice(0, 40)}" is not a valid machine name: use ${MACHINE_NAME_RULE}`);
@@ -331,6 +359,12 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
     agentsState: async () => {
       const { features, agentsVersion } = await connect();
       return { supported: features.has('agents.shared'), version: agentsVersion };
+    },
+    getSettings: async () => call('get-settings', {}, parseWireMachineSettings),
+    setSettings: async (body) => send('set-settings', { body }),
+    settingsState: async () => {
+      const { features, settingsVersion } = await connect();
+      return { supported: features.has('machine.settings'), version: settingsVersion };
     },
     pause: async (id, note) => call('pause', { id: taskId(id), body: note }, parseWireTask),
     fail: async (id, note) => call('fail', { id: taskId(id), body: note }, parseWireFailResult),

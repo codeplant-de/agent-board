@@ -140,15 +140,17 @@ export function registerSetupCommands(shared: ProgramShared): void {
   program
     .command('setup')
     .helpGroup(SETUP)
-    .summary('install the dispatch timer and the listener: systemd user units, or launchd agents on macOS')
+    .summary(
+      'install the dispatch timer, the listener, the watch unit and the intake unit: systemd user units, or launchd agents on macOS',
+    )
     .description(
       paragraphs(
-        'Install this machine as a worker: write the dispatch service and timer and the listener service into ~/.config/systemd/user (or $XDG_CONFIG_HOME/systemd/user) as copies, run `systemctl --user daemon-reload` and print the line that enables them. The listener holds a stream to the board and starts a dispatch tick within a second of a change; the timers stay as the fallback. Run it again after moving the binary or the checkout, or upgrading Node. It needs Linux with systemd and flock, or macOS.',
-        'On macOS it writes two launchd agents, de.codeplant.agent-board.dispatch (every 2 minutes) and de.codeplant.agent-board.listen, into ~/Library/LaunchAgents as copies, creates the log and run directories and loads the agents that are loaded already (all of them with --enable) with `launchctl bootout` and `launchctl bootstrap gui/<uid>`; without --enable it prints the bootstrap lines. The agents log to launchd.dispatch.log and launchd.listen.log in the log directory.',
-        'The services run this CLI the way `board setup` was started: the binary, or the checkout with its Node. --print shows the units (or agents) and changes nothing; --enable also enables and starts the timer and the listener (loads the agents). When an installed unit differs from what it writes, the differing lines are shown. It refuses unless --force when this checkout is not the one the installed ~/.local/bin/board runs from (a worktree, a scratch copy), or when a binary runs from the temp directory, so it cannot take over the live timers. Setup also stops and deletes the timer, service or launchd agent of the removed built-in intake when it finds one (not with --print). Not available inside a board run.',
+        'Install this machine as a worker: write the dispatch service and timer, the listener service, the watch service and the intake service (`agent-board-intake-scripts`, which runs the scripts of `board intake`) into ~/.config/systemd/user (or $XDG_CONFIG_HOME/systemd/user) as copies, run `systemctl --user daemon-reload` and print the line that enables them. The listener holds a stream to the board and starts a dispatch tick within a second of a change; the timers stay as the fallback. Run it again after moving the binary or the checkout, or upgrading Node. It needs Linux with systemd and flock, or macOS.',
+        'On macOS it writes four launchd agents, de.codeplant.agent-board.dispatch (every 2 minutes), .listen, .watch and .intake-scripts, into ~/Library/LaunchAgents as copies, creates the log and run directories and loads the agents that are loaded already (all of them with --enable) with `launchctl bootout` and `launchctl bootstrap gui/<uid>`; without --enable it prints the bootstrap lines. The agents log to launchd.<name>.log in the log directory.',
+        'The services run this CLI the way `board setup` was started: the binary, or the checkout with its Node. --print shows the units (or agents) and changes nothing; --enable also enables and starts the timer and the services (loads the agents). When an installed unit differs from what it writes, the differing lines are shown. It refuses unless --force when this checkout is not the one the installed ~/.local/bin/board runs from (a worktree, a scratch copy), or when a binary runs from the temp directory, so it cannot take over the live timers. Setup also stops and deletes the timer, service or launchd agent of the removed built-in intake when it finds one (not with --print). Not available inside a board run.',
       ),
     )
-    .option('--enable', 'also enable and start the timer and the listener')
+    .option('--enable', 'also enable and start the timer and the services')
     .option(
       '--force',
       'install although this checkout is not the installed one, or the binary runs from the temp directory',
@@ -163,15 +165,17 @@ export function registerSetupCommands(shared: ProgramShared): void {
   program
     .command('restart')
     .helpGroup(SETUP)
-    .summary('restart the dispatch timer, the listener and the watch unit')
+    .summary('restart the dispatch timer, the listener, the watch unit and the intake unit')
     .description(
       paragraphs(
-        'Restart the worker units of this machine, all three or the ones named: `systemctl --user restart` on the dispatch timer (which starts its schedule again; a tick that runs is not stopped), the listener and the watch unit, or on macOS `launchctl kickstart` of the launchd agents (-k for the listener and the watch unit; the dispatch agent starts a tick now). Only installed units are restarted (on macOS, agents launchd has loaded); the others are named with the line that installs them. Exit 1 when a restart failed or nothing could be restarted.',
+        'Restart the worker units of this machine, all four or the ones named: `systemctl --user restart` on the dispatch timer (which starts its schedule again; a tick that runs is not stopped), the listener, the watch unit and the intake unit (`intake-scripts`, which stops the intake scripts it runs and starts them again), or on macOS `launchctl kickstart` of the launchd agents (-k for the listener, the watch unit and the intake unit; the dispatch agent starts a tick now). Only installed units are restarted (on macOS, agents launchd has loaded); the others are named with the line that installs them. Exit 1 when a restart failed or nothing could be restarted.',
         'Running workers are their own transient units and keep running. Stopping the listener waits for a dispatch tick that is running, up to 130 s.',
         'Not available inside a board run.',
       ),
     )
-    .addArgument(new Argument('[unit...]', 'dispatch, listen or watch (default: all three)').choices(WORKER_UNITS))
+    .addArgument(
+      new Argument('[unit...]', 'dispatch, listen, watch or intake-scripts (default: all four)').choices(WORKER_UNITS),
+    )
     .addHelpText('after', examples('board restart', 'board restart listen watch'))
     .action(async (units: WorkerUnit[]) => {
       notInRun('board restart is not available inside a board run');
@@ -184,11 +188,14 @@ export function registerSetupCommands(shared: ProgramShared): void {
     .summary('show the log of a unit or a task on this machine')
     .description(
       paragraphs(
-        'Show the end of the log of the dispatch timer, the listener or the watch unit (all three together, in time order, when none is named), or of a task. On Linux the units are read with `journalctl --user`; on macOS with `tail` on launchd.<unit>.log in the log directory. A task id shows its log file in the log directory, which exists on the machine that ran the task only; it needs no network.',
+        "Show the end of the log of the dispatch timer, the listener, the watch unit or the intake unit (`intake-scripts`; all four together, in time order, when none is named), of one intake script (`intake:<name>`, the file the intake unit writes for it: starts, exits, one line per result, rejected lines and the script's stderr), or of a task. On Linux the units are read with `journalctl --user`; on macOS with `tail` on launchd.<unit>.log in the log directory. A task id shows its log file in the log directory, which exists on the machine that ran the task only; it needs no network.",
         '--follow keeps printing until Ctrl-C. --lines is how many lines to show from the end. --since limits the units to a time as journalctl reads it, such as "1 hour ago" or "2026-01-31 10:00"; it is not available on macOS or for a task log. Exit status is that of journalctl or tail. Allowed inside a board run.',
       ),
     )
-    .argument('[target]', 'dispatch, listen, watch or a task id (default: the three units)')
+    .argument(
+      '[target]',
+      'dispatch, listen, watch, intake-scripts, intake:<script> or a task id (default: the four units)',
+    )
     .option('-f, --follow', 'keep printing new lines until Ctrl-C')
     .addOption(new Option('-n, --lines <n>', 'how many lines to show from the end').default(DEFAULT_LINES))
     .option('--since <time>', 'only the units, from this time on (Linux only), such as "1 hour ago"')
@@ -197,6 +204,7 @@ export function registerSetupCommands(shared: ProgramShared): void {
       examples(
         'board logs',
         'board logs listen -f',
+        'board logs intake:github-reviews -n 50',
         'board logs dispatch --since "1 hour ago"',
         'board logs <task id> -n 50',
       ),
@@ -267,7 +275,7 @@ export function registerSetupCommands(shared: ProgramShared): void {
     .description(
       paragraphs(
         'Without a name, list the examples: scripts and config files to start from. With a name, print that file on stdout, so `board example github-reviews.sh > ~/bin/github-reviews.sh` saves it. The files are built into the CLI, so they match its version.',
-        'The scripts and the timer that runs them are described under Scripts in docs/usage.md.',
+        'The scripts, and `board intake`, which runs them, are described under Scripts in docs/usage.md.',
       ),
     )
     .argument('[name]', 'the example to print')

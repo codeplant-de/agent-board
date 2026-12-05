@@ -29,6 +29,7 @@ import { and, asc, count, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle
 import type { DbOrTx } from '../db/client';
 import { notes, taskPrs, tasks, type NoteRow, type TaskPrRow, type TaskRow } from '../db/schema';
 import { AppError } from './errors';
+import { holdsGroup, isGroupBusy, type Hold } from './groups';
 import { requireSealed } from './sealed';
 import { DONE_ARCHIVE_DAYS, daysBefore } from './retention';
 import { completeOccurrence, isScheduleFull, occurrenceFinished } from './schedules';
@@ -66,18 +67,20 @@ export async function countTaskNotes(db: DbOrTx, taskIds: string[]): Promise<Map
 /**
  * `prs` are the task's rows, oldest first. `pr` and `prState` are what a CLI without `task.prs` reads, see `WireTask`.
  * `noteCount` is left out when the caller did not count the notes (the browser does not use it). `held` says the task waits
- * for a free slot of its schedule (`heldTaskIds`).
+ * for a free slot of its schedule or for a member of its concurrency group (`heldTasks`).
  */
 export function toTask(
   row: TaskRow,
   prs: readonly TaskPrRow[] = [],
-  extras: { noteCount?: number; held?: boolean } = {},
+  extras: { noteCount?: number; held?: Hold | undefined } = {},
 ): WireTask {
-  const { noteCount, held = false } = extras;
+  const { noteCount, held } = extras;
   const newest = prs.at(-1);
   return {
     id: row.id,
     title: row.title,
+    titleSet: row.titleSet,
+    agentTitle: row.agentTitle,
     input: row.input,
     status: row.status,
     priority: row.priority,
@@ -100,6 +103,7 @@ export function toTask(
     watchStops: row.watchStops,
     next: row.next,
     head: row.head,
+    ...(row.groupIndex === null ? {} : { group: row.groupIndex }),
     openQuestion: row.openQuestionNoteId !== null,
     createdBy: row.createdBy,
     // Run details describe the current run only.
@@ -111,7 +115,8 @@ export function toTask(
     paused: row.pausedAt !== null,
     notBefore: row.notBefore,
     scheduleId: row.scheduleId,
-    ...(held ? { held: true as const } : {}),
+    ...(held === undefined ? {} : { held: true as const }),
+    ...(held?.by === undefined ? {} : { heldBy: held.by }),
     wakeAt: row.status === 'waiting' ? row.wakeAt : null,
     waitCheck: row.status === 'waiting' && row.waitCheck,
     woken: row.wokenAt !== null,
@@ -216,6 +221,8 @@ export interface ForkRequest {
   id: string;
   parentId: string;
   title: string;
+  /** False when the title is only the prompt's first line; default true. */
+  titleSet?: boolean | undefined;
   input: string;
   /** The parent's directory, sealed for the new task. */
   workdir: string;
@@ -248,6 +255,7 @@ export async function forkTask(db: DbOrTx, request: ForkRequest): Promise<TaskRo
       {
         id: request.id,
         title: request.title,
+        ...(request.titleSet === undefined ? {} : { titleSet: request.titleSet }),
         input: request.input,
         status: 'todo',
         createdBy: 'user',
@@ -282,6 +290,31 @@ interface Transition {
   userStop?: boolean;
 }
 
+/** A task is superseded while it runs: it leaves Running for Todo to start fresh, wherever the run was heading. */
+function isSupersededOnLeaving(task: TaskRow, change: Transition): boolean {
+  const to = change.to ?? task.status;
+  return (
+    task.status === 'running' &&
+    task.requeueOnStop &&
+    to !== 'running' &&
+    to !== 'backlog' &&
+    change.set?.closed !== true
+  );
+}
+
+/** A task is closed while it runs: it leaves Running for Done, wherever the run was heading. A supersede wins over it. */
+function isClosedOnLeaving(task: TaskRow, change: Transition): boolean {
+  const to = change.to ?? task.status;
+  return (
+    task.status === 'running' &&
+    task.closeOnStop &&
+    !task.requeueOnStop &&
+    to !== 'running' &&
+    to !== 'backlog' &&
+    change.set?.closed !== true
+  );
+}
+
 /** A pause survives the wait in Todo and the claim; the worker clears it, or the task leaving Running another way does. */
 function keepsPause(from: Status, to: Status): boolean {
   return (from === 'todo' && (to === 'todo' || to === 'running')) || (from === 'running' && to === 'running');
@@ -301,10 +334,12 @@ function requireNotIntoWaiting(task: TaskRow, to: Status): void {
  */
 async function transition(tx: DbOrTx, task: TaskRow, change: Transition): Promise<TaskRow> {
   const leavingRunning = task.status === 'running' && (change.to ?? task.status) !== 'running';
+  const superseded = leavingRunning && isSupersededOnLeaving(task, change);
+  const closing = leavingRunning && isClosedOnLeaving(task, change);
   const handedBack = leavingRunning
-    ? await handBackPendingMessages(tx, task, change.to, change.userStop === true)
+    ? await handBackPendingMessages(tx, task, change.to, change.userStop === true || superseded || closing)
     : undefined;
-  const to = handedBack ? 'todo' : (change.to ?? task.status);
+  const to = closing ? 'done' : superseded || handedBack ? 'todo' : (change.to ?? task.status);
   const moved = to !== task.status;
   if (change.by !== 'user' && moved && task.proposed)
     throw new AppError('FORBIDDEN', 'An agent proposed this task; only you start it.');
@@ -312,7 +347,7 @@ async function transition(tx: DbOrTx, task: TaskRow, change: Transition): Promis
     throw new AppError('FORBIDDEN', 'An agent proposed this task; start it first.');
   const now = new Date();
   const values: TaskValues = { status: to, updatedAt: now };
-  if (moved) values.movedBy = change.by;
+  if (moved) values.movedBy = closing ? 'machine' : change.by;
   if (to !== 'needs-me') values.openQuestionNoteId = null;
   if (!keepsPause(task.status, to)) values.pausedAt = null;
   // A wait that ends into Todo resumes the session (it is still under way) and tells the agent why; a wake survives the
@@ -350,13 +385,22 @@ async function transition(tx: DbOrTx, task: TaskRow, change: Transition): Promis
     values.stopRequestedAt = null;
     values.stopMessageId = null;
     values.inboxRead = false;
+    values.requeueOnStop = false;
+    values.requeueNotBefore = null;
+    values.closeOnStop = false;
   }
   const place = handedBack ? 'top' : (change.place ?? (moved ? 'bottom' : undefined));
   if (typeof place === 'number') values.position = place;
   else if (place !== undefined) values.position = await edgePosition(tx, to, place);
   const [row] = await tx
     .update(tasks)
-    .set({ ...values, ...change.set, ...handedBack })
+    .set({
+      ...values,
+      ...change.set,
+      ...handedBack,
+      ...(superseded ? supersededValues(task) : {}),
+      ...(closing ? closedValues() : {}),
+    })
     .where(eq(tasks.id, task.id))
     .returning();
   // A schedule's pending occurrence that leaves Todo, or is closed there, makes room for the next one.
@@ -399,6 +443,26 @@ async function handBackPendingMessages(
   };
 }
 
+/** What a superseded run's task gets over whatever the way out of Running asked for: a fresh start, with no question, wait or watch left over. */
+function supersededValues(task: TaskRow): TaskValues {
+  return {
+    next: 'fresh',
+    pausedAt: null,
+    wokenAt: null,
+    openQuestionNoteId: null,
+    wakeAt: null,
+    waitCheck: false,
+    watches: null,
+    watchStops: [],
+    notBefore: task.requeueNotBefore,
+  };
+}
+
+/** What a closed run's task gets over whatever the way out of Running asked for: Done, with no question, wait or watch left over. */
+function closedValues(): TaskValues {
+  return { pausedAt: null, wokenAt: null, openQuestionNoteId: null, wakeAt: null, waitCheck: false };
+}
+
 const NOT_AUTO_DONE = 'This task is not set to finish by itself: move it to needs-me, and the user marks it done.';
 
 /**
@@ -429,6 +493,14 @@ export async function updateTask(
     if (patch.workdir !== undefined) set.workdir = patch.workdir;
     if (patch.next !== undefined) set.next = patch.next;
     if (patch.head !== undefined) set.head = patch.head;
+    if (patch.group !== undefined && patch.group !== current.groupIndex) {
+      if (holdsGroup(current))
+        throw new AppError(
+          'CONFLICT',
+          'The task holds its group while it is under way; change the group when it is not.',
+        );
+      set.groupIndex = patch.group;
+    }
     if (patch.notBefore instanceof Date) {
       if ((patch.status ?? current.status) !== 'todo')
         throw new AppError('CONFLICT', 'Only a task in Todo can have a start time.');
@@ -479,7 +551,8 @@ export async function attachSession(db: DbOrTx, id: string, machine: string): Pr
  * Todo to running for `machine`; the lock lets two machines claim at once and only one win.
  * A resume is pinned to the machine that holds its session, a task with its own directory to the machine it was placed on,
  * a proposal (a task that still names an agent as its creator) is not for a worker to start, a delayed task is not due
- * before its start time, and a card of a schedule with a limit waits while other cards of it use all the slots.
+ * before its start time, a member of a concurrency group waits while another member is Running, Waiting, asks a question or waits in Todo to resume, and a
+ * card of a schedule with a limit waits while other cards of it use all the slots.
  * Undefined when the claim is lost.
  */
 export async function claimTask(db: DbOrTx, id: string, machine: string): Promise<TaskRow | undefined> {
@@ -493,6 +566,7 @@ export async function claimTask(db: DbOrTx, id: string, machine: string): Promis
       (task.notBefore === null || task.notBefore.getTime() <= Date.now()) &&
       (task.workdir === null || task.machine === null || task.machine === machine) &&
       (task.next === 'fresh' || task.sessionId === null || task.machine === null || task.machine === machine) &&
+      !(await isGroupBusy(tx, task)) &&
       (task.scheduleId === null || !(await isScheduleFull(tx, task.scheduleId, task.id)));
     return free ? transition(tx, task, { to: 'running', by: 'machine', set: { machine } }) : undefined;
   });
@@ -669,6 +743,94 @@ export async function send(
       pending: true,
     });
     return task;
+  });
+}
+
+/**
+ * A newer version of a keyed task's work arrives (`board schedule --supersede`): the version the task was made for is stale.
+ * A task in Todo or Waiting starts over in Todo with a fresh session and the new head. A running task takes the new head at
+ * once and is asked to stop like the user's Stop does; however its run then ends, `transition` sends it to Todo fresh. The task is
+ * left alone (409) when it is not in the status the caller saw, is closed, or already has this head.
+ */
+export async function supersedeTask(
+  db: DbOrTx,
+  id: string,
+  request: { head: string; expect: Status; notBefore?: Date | undefined },
+): Promise<TaskRow> {
+  return db.transaction(async (tx) => {
+    const task = await lockTask(tx, id);
+    if (task.status !== request.expect)
+      throw new AppError('CONFLICT', `the task is ${task.status}, not ${request.expect}`);
+    if (task.closed) throw new AppError('CONFLICT', 'the task is closed');
+    if (task.head === request.head) throw new AppError('CONFLICT', 'the task already has this version');
+    if (task.status === 'running') {
+      const now = new Date();
+      const [row] = await tx
+        .update(tasks)
+        .set({
+          head: request.head,
+          stopRequestedAt: task.stopRequestedAt ?? now,
+          // A plain stop: a Stop & send that is still waiting would carry the stale run on after the interruption.
+          stopMessageId: null,
+          requeueOnStop: true,
+          requeueNotBefore: request.notBefore ?? null,
+          updatedAt: now,
+        })
+        .where(eq(tasks.id, id))
+        .returning();
+      return row!;
+    }
+    if (task.status !== 'todo' && task.status !== 'waiting')
+      throw new AppError(
+        'CONFLICT',
+        `the task is ${task.status}; only a task in Todo, Waiting or Running is superseded`,
+      );
+    return transition(tx, task, {
+      to: 'todo',
+      by: 'machine',
+      set: {
+        head: request.head,
+        next: 'fresh',
+        pausedAt: null,
+        wokenAt: null,
+        watches: null,
+        watchStops: [],
+        ...(request.notBefore === undefined ? {} : { notBefore: request.notBefore }),
+      },
+    });
+  });
+}
+
+/**
+ * Intake no longer lists a task (`board intake`, closing mode "open"): close it whatever it is doing, except in Backlog, the
+ * user's hold. A task in Todo, Waiting or Needs me goes to Done at once. A running task is asked to stop like the user's Stop
+ * does; however its run then ends, `transition` sends it to Done. Done and closed tasks are returned as they are, and a run
+ * that a newer version superseded keeps that fate. A 409 means the task is not in the status the caller saw, or is in Backlog.
+ */
+export async function closeTask(db: DbOrTx, id: string, request: { expect: Status }): Promise<TaskRow> {
+  return db.transaction(async (tx) => {
+    const task = await lockTask(tx, id);
+    if (task.status !== request.expect)
+      throw new AppError('CONFLICT', `the task is ${task.status}, not ${request.expect}`);
+    if (task.closed || task.status === 'done') return task;
+    if (task.status === 'backlog') throw new AppError('CONFLICT', 'the task is in Backlog, which is your hold');
+    if (task.status === 'running') {
+      if (task.requeueOnStop) return task;
+      const now = new Date();
+      const [row] = await tx
+        .update(tasks)
+        .set({
+          stopRequestedAt: task.stopRequestedAt ?? now,
+          // A plain stop: a Stop & send that is still waiting would carry the run on after the interruption.
+          stopMessageId: null,
+          closeOnStop: true,
+          updatedAt: now,
+        })
+        .where(eq(tasks.id, id))
+        .returning();
+      return row!;
+    }
+    return transition(tx, task, { to: 'done', by: 'machine' });
   });
 }
 
@@ -925,7 +1087,7 @@ export async function applyPolish(
     if (polish.status !== 'running' && polish.status !== 'done') await markDone(tx, polish.id, input.by);
     const [row] = await tx
       .update(tasks)
-      .set({ title: input.title, input: input.input, updatedAt: new Date() })
+      .set({ title: input.title, titleSet: true, agentTitle: null, input: input.input, updatedAt: new Date() })
       .where(eq(tasks.id, task.id))
       .returning();
     return row!;
@@ -939,7 +1101,15 @@ export async function applyPolish(
  */
 export async function editPrompt(
   db: DbOrTx,
-  input: { taskId: string; title: string; input: string; previous: WireNoteInput; by: string },
+  input: {
+    taskId: string;
+    title: string;
+    /** Whether the title is the user's own; absent counts as true, what a client without `task.title` means. */
+    titleSet?: boolean | undefined;
+    input: string;
+    previous: WireNoteInput;
+    by: string;
+  },
 ): Promise<TaskRow> {
   requireSealed(input.title, 'the title');
   requireSealed(input.input, 'the prompt');
@@ -965,10 +1135,69 @@ export async function editPrompt(
     });
     const [row] = await tx
       .update(tasks)
-      .set({ title: input.title, input: input.input, updatedAt: new Date() })
+      .set({
+        title: input.title,
+        titleSet: input.titleSet ?? true,
+        agentTitle: null,
+        input: input.input,
+        updatedAt: new Date(),
+      })
       .where(eq(tasks.id, task.id))
       .returning();
     return row!;
+  });
+}
+
+/**
+ * A new title, sealed in the browser or the CLI as the user's, for a task in any status and of any creator: a title is not
+ * the prompt, so a run in progress and a task that has started are no reason to refuse. `titleSet` false hands the naming back
+ * to the agent (the sealed title is then the prompt's first line, which the client makes). The agent's earlier title goes, so
+ * the new one is the only one. The old title stays in a note of the user's (`note`), which runs never receive.
+ */
+export async function renameTask(
+  db: DbOrTx,
+  input: { taskId: string; title: string; titleSet: boolean; note: WireNoteInput; by: string },
+): Promise<TaskRow> {
+  requireSealed(input.title, 'the title');
+  return db.transaction(async (tx) => {
+    const task = await lockTask(tx, input.taskId);
+    if (task.scheduleId !== null && !input.titleSet)
+      throw new AppError('CONFLICT', 'A card of a schedule keeps the title you give it; the agent does not name it.');
+    await addNote(tx, task.id, {
+      author: 'user',
+      kind: 'event',
+      body: input.note.body,
+      preview: input.note.preview ?? null,
+      by: input.by,
+    });
+    const [row] = await tx
+      .update(tasks)
+      .set({ title: input.title, titleSet: input.titleSet, agentTitle: null, updatedAt: new Date() })
+      .where(eq(tasks.id, task.id))
+      .returning();
+    return row!;
+  });
+}
+
+/**
+ * The title the agent wrote for its task after the first turn of a run, sealed on the agent's side. Accepted once, and only
+ * while the user left the title unset. It comes from the machine that last ran the task, and while the task still runs it must
+ * be from the run that holds it: the agent often reports its status before its first turn ends, so a title may arrive after
+ * the run's end, and then no run id is left to check.
+ */
+export async function setAgentTitle(
+  db: DbOrTx,
+  input: { taskId: string; title: string; machine: string; run?: string | undefined },
+): Promise<void> {
+  requireSealed(input.title, 'the title');
+  await db.transaction(async (tx) => {
+    const task = await lockTask(tx, input.taskId);
+    requireMachineOf(task, input.machine);
+    if (task.status === 'running' && input.run !== undefined && task.runId !== input.run)
+      throw new AppError('CONFLICT', 'the task is running in a later run, not in this one');
+    if (task.titleSet) throw new AppError('CONFLICT', 'The title is the user’s own; the agent does not replace it.');
+    if (task.agentTitle !== null) throw new AppError('CONFLICT', 'The agent has already written this task’s title.');
+    await tx.update(tasks).set({ agentTitle: input.title, updatedAt: new Date() }).where(eq(tasks.id, task.id));
   });
 }
 
@@ -1372,7 +1601,7 @@ export async function runInbox(
   taskId: string,
   machine: string,
   run?: string,
-): Promise<{ stop: boolean; stopMessage?: string; messages: NoteRow[] }> {
+): Promise<{ stop: boolean; stopMessage?: string; superseded: boolean; closing: boolean; messages: NoteRow[] }> {
   // Under the task's lock, so a Stop & send is never seen half written; reading it also marks the run as one that hands messages over.
   return db.transaction(async (tx) => {
     const task = await lockTask(tx, taskId);
@@ -1386,6 +1615,10 @@ export async function runInbox(
     return {
       stop: task.stopRequestedAt !== null,
       ...(task.stopRequestedAt !== null && task.stopMessageId !== null ? { stopMessage: task.stopMessageId } : {}),
+      // A newer version asked for the stop; it stays set after the stop is acknowledged, until the run leaves Running.
+      superseded: task.requeueOnStop,
+      // A supersede replaces a closing mark, so the two never show together.
+      closing: task.closeOnStop && !task.requeueOnStop,
       messages,
     };
   });
