@@ -36,7 +36,9 @@ function drawn(context: OffscreenCanvasRenderingContext2D, emoji: string, color:
 
 /**
  * Whether this system's emoji font draws `emoji` as one colour glyph. A font without it falls back to a monochrome
- * placeholder that takes the fill colour, and a ZWJ sequence it does not know is drawn as its parts side by side.
+ * placeholder that takes the fill colour, and a ZWJ sequence it does not know is drawn as its parts side by side. When
+ * even 😀 fails (no colour emoji font, or a browser that adds noise to canvas readback), the probe cannot tell and keeps
+ * every emoji.
  */
 export function systemEmojiProbe(): (emoji: string) => boolean {
   if (typeof OffscreenCanvas === 'undefined') return () => true;
@@ -45,12 +47,13 @@ export function systemEmojiProbe(): (emoji: string) => boolean {
   context.font = PROBE_FONT;
   context.textBaseline = 'middle';
   const single = context.measureText('😀').width;
-  return (emoji) => {
+  const probe = (emoji: string): boolean => {
     if (context.measureText(emoji).width > single * 1.5) return false;
     const red = drawn(context, emoji, '#f00');
     const blue = drawn(context, emoji, '#00f');
     return red.some((value) => value !== 0) && red.every((value, index) => value === blue[index]);
   };
+  return probe('😀') ? probe : () => true;
 }
 
 let loaded: Promise<EmojiGroup[]> | undefined;
@@ -88,7 +91,7 @@ export function searchEmojis(groups: readonly EmojiGroup[], query: string): Emoj
   return groups
     .flatMap((group) => group.emojis)
     .filter(({ label, tags }) => {
-      const haystack = [label.toLowerCase(), ...tags];
+      const haystack = [label, ...tags].map((text) => text.toLowerCase());
       return words.every((word) => haystack.some((text) => text.includes(word)));
     });
 }

@@ -1,5 +1,5 @@
 import { isEmojiIcon } from '@agent-board/shared';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   loadEmojiGroups,
   MAX_RECENT_EMOJIS,
@@ -8,6 +8,7 @@ import {
   RECENT_EMOJIS_KEY,
   rememberRecentEmoji,
   searchEmojis,
+  systemEmojiProbe,
 } from './emoji';
 
 const memoryStorage = (initial: Record<string, string> = {}) => {
@@ -60,8 +61,51 @@ describe('the emoji list', () => {
     const groups = await loadEmojiGroups();
     expect(searchEmojis(groups, 'rocket').map(({ emoji }) => emoji)).toContain('🚀');
     expect(searchEmojis(groups, 'THUMBS up').map(({ emoji }) => emoji)).toContain('👍');
+    expect(searchEmojis(groups, 'christmas').map(({ emoji }) => emoji)).toContain('🎅');
     expect(searchEmojis(groups, '  ')).toEqual([]);
     expect(searchEmojis(groups, 'zzqqxx')).toEqual([]);
+  });
+});
+
+const fakeCanvas = (pixels: (emoji: string, fill: string) => number) =>
+  class {
+    getContext() {
+      let last = { emoji: '', fill: '' };
+      return {
+        font: '',
+        textBaseline: '',
+        fillStyle: '',
+        measureText: () => ({ width: 10 }),
+        clearRect: () => undefined,
+        fillText(this: { fillStyle: string }, emoji: string) {
+          last = { emoji, fill: this.fillStyle };
+        },
+        getImageData: () => ({ data: new Uint8ClampedArray(4).fill(pixels(last.emoji, last.fill)) }),
+      };
+    }
+  };
+
+describe('the system emoji probe', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('leaves out an emoji drawn as a placeholder in the fill colour', () => {
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      fakeCanvas((emoji, fill) => (emoji === '🫠' ? (fill === '#f00' ? 1 : 2) : 9)),
+    );
+    const probe = systemEmojiProbe();
+    expect(probe('🚀')).toBe(true);
+    expect(probe('🫠')).toBe(false);
+  });
+
+  it('keeps every emoji when even the reference emoji fails', () => {
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      fakeCanvas(() => 0),
+    );
+    expect(systemEmojiProbe()('🫠')).toBe(true);
   });
 });
 
