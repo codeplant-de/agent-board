@@ -13,6 +13,6 @@ export function writeLastDirectory(value: string | null): void {
     if (value === null) localStorage.removeItem(LAST_DIRECTORY_KEY);
     else localStorage.setItem(LAST_DIRECTORY_KEY, value);
   } catch {
-    // Storage is blocked: the next form opens empty, as it did before.
+    // Storage is blocked: the next form opens empty.
   }
 }

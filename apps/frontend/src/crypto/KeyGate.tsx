@@ -2,6 +2,7 @@ import type { Keys } from '@agent-board/shared';
 import { Center, Loader } from '@mantine/core';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useState, type PropsWithChildren } from 'react';
+import { writeLastDirectory } from '../lib/lastDirectory';
 import { useTRPC } from '../lib/trpc';
 import { createIndexedDbKeyStore, inspectStoredKeys, type KeyStore, type StoredKeysCheck } from './keyStore';
 import { KeyChangedScreen } from './KeyChangedScreen';
@@ -70,6 +71,7 @@ export function KeyGate({ me, store = defaultStore, children }: PropsWithChildre
   const dropAll = useCallback((): void => {
     dropBoard(queryClient);
     queryClient.getMutationCache().clear();
+    writeLastDirectory(null);
   }, [queryClient]);
   const lock = useCallback(async () => {
     await store.clear();
