@@ -1,4 +1,4 @@
-import type { Priority } from '@agent-board/shared';
+import { prUrlIn, type Priority } from '@agent-board/shared';
 import { Box, Button, Code, Group, Modal, Select, Stack, Text, TextInput } from '@mantine/core';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
@@ -57,7 +57,8 @@ export function NewTaskModal({ opened, onClose, initial, onCreated }: Props) {
   const [effort, setEffort] = useState(DEFAULT_EFFORT);
   const [lane, setLane] = useState(DEFAULT_LANE);
   const [autoDone, setAutoDone] = useState(false);
-  const [directory, setDirectory] = useState<string | null>(readLastDirectory);
+  const [remembered, setRemembered] = useState(readLastDirectory);
+  const [picked, setPicked] = useState<string | null>();
   const [agent, setAgent] = useState('');
   const directories = useDirectoryChoices();
   const catalogs = useQuery(trpc.machines.catalogs.queryOptions());
@@ -69,6 +70,8 @@ export function NewTaskModal({ opened, onClose, initial, onCreated }: Props) {
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const rule = ruleLines.join('\n');
   const parsedRule = parseRepeatRule(rule, timezone);
+  const prefills = prUrlIn(input) === undefined && lane === DEFAULT_LANE;
+  const directory = picked !== undefined ? picked : prefills ? remembered : null;
   const place = directories.choices.find(({ value }) => value === directory);
   const skills = useMemo(
     () => skillsFor(catalogs.data ?? [], { machine: place?.machine, workdir: place?.path }),
@@ -125,7 +128,10 @@ export function NewTaskModal({ opened, onClose, initial, onCreated }: Props) {
       {
         onSuccess: (task) => {
           onCreated?.();
-          writeLastDirectory(place?.value ?? null);
+          if (picked !== undefined || prefills) {
+            writeLastDirectory(place?.value ?? null);
+            setRemembered(place?.value ?? null);
+          }
           setTitle('');
           setInput('');
           setPriority('normal');
@@ -134,7 +140,7 @@ export function NewTaskModal({ opened, onClose, initial, onCreated }: Props) {
           setEffort(DEFAULT_EFFORT);
           setLane(DEFAULT_LANE);
           setAutoDone(false);
-          setDirectory(place?.value ?? null);
+          setPicked(undefined);
           setAgent('');
           setAt('');
           setRuleLines(['']);
@@ -170,7 +176,7 @@ export function NewTaskModal({ opened, onClose, initial, onCreated }: Props) {
           label="Working directory"
           directories={directories}
           value={place?.value ?? null}
-          onChange={setDirectory}
+          onChange={setPicked}
         />
         <AgentField value={agent} onChange={setAgent} />
         <TextInput
