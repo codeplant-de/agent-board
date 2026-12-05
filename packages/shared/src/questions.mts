@@ -110,7 +110,7 @@ export function parseAnswers(questions: Question[] | undefined, value: unknown):
   });
 }
 
-// One line per question, for the resume prompt and the thread: `Header: question → Option A, Option B; other text`.
+// One item per question, for the resume prompt and the thread: `Header: question → Option A, Option B; other text`, with a multi-line text indented under its item.
 export function formatAnswers(questions: Question[] | undefined, answers: Answer[]): string {
   return answers
     .map((answer, index) => {
@@ -118,7 +118,7 @@ export function formatAnswers(questions: Question[] | undefined, answers: Answer
       const asked = question ? `${question.header}: ${question.question}` : `Question ${index + 1}`;
       const given =
         [answer.selected.join(', '), answer.other ?? ''].filter((part) => part !== '').join('; ') || '(none)';
-      return `- ${asked} → ${given}`;
+      return `- ${asked} → ${given.replaceAll('\n', '\n  ')}`;
     })
     .join('\n');
 }
