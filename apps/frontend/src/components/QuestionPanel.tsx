@@ -269,7 +269,7 @@ function QuestionForm({ questions, submitting, onSubmit, onDismiss, dismissing }
                   value={draft.other}
                   onChange={(event) => {
                     const other = event.currentTarget.value;
-                    const startsTyping = !question.multiSelect && draft.other === '' && other !== '';
+                    const startsTyping = !question.multiSelect && draft.other.trim() === '' && other.trim() !== '';
                     update(index, startsTyping ? { other, selected: [] } : { other });
                   }}
                 />

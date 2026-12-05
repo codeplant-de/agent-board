@@ -86,6 +86,18 @@ describe('QuestionPanel', () => {
     expect(onSubmit.mock.calls[0]?.[1][0]).toEqual({ selected: [], other: 'neither, ask the author' });
   });
 
+  it('whitespace in the Other field keeps the single choice until the first other character', async () => {
+    const onSubmit = renderPanel();
+    const other = screen.getAllByPlaceholderText(/Other…/)[0]!;
+    await userEvent.type(other, '  ');
+    expect(screen.getByRole('button', { name: 'None of these' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Answer & continue/ })).toBeEnabled();
+    await userEvent.type(other, 'x');
+    expect(screen.queryByRole('button', { name: 'None of these' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /Answer & continue/ }));
+    expect(onSubmit.mock.calls[0]?.[1][0]).toEqual({ selected: [], other: 'x' });
+  });
+
   it('an option picked after typing goes with the Other text', async () => {
     const onSubmit = renderPanel();
     const other = screen.getAllByPlaceholderText(/Other…/)[0]!;
