@@ -53,6 +53,7 @@ vi.mock('../../lib/trpc', () => ({
             notes: 0,
             taskPrs: 0,
             machines: 0,
+            machineSettings: 0,
             sharedAgents: 0,
             linkRules: 0,
             transcriptRuns: 0,
@@ -199,6 +200,14 @@ describe('a machine whose token carries a name the browser no longer accepts', (
     expect(await screen.findByText('laptop')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'New token' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Revoke' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings/machines/laptop');
+  });
+
+  it('has no settings page link under a name that is not accepted', async () => {
+    machines.current = [{ name: odd, lastSeenAt: null, revokedAt: null }];
+    renderPage();
+    await screen.findByText('(invalid)');
+    expect(screen.queryByRole('link', { name: 'Settings' })).not.toBeInTheDocument();
   });
 });
 

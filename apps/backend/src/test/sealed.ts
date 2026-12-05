@@ -65,6 +65,7 @@ export function sealerFor(owner = 'jascha') {
       open(await keysFor(owner), field, context, envelope),
     blind: async (value: string) => blindIndex(await keysFor(owner), value),
     headIndex: async (sha: string) => blindIndex(await keysFor(owner), `head:${sha}`),
+    groupIndex: async (group: string) => blindIndex(await keysFor(owner), `group:${group}`),
   };
 }
 

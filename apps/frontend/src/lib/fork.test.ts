@@ -31,6 +31,11 @@ describe('sealFork', () => {
     expect(sealed).not.toHaveProperty('agent');
   });
 
+  it('leaves the naming to the agent when the title is empty, and only then', async () => {
+    expect((await sealFork(keys, { parent, title: ' ', input: 'go' })).titleSet).toBe(false);
+    expect(await sealFork(keys, { parent, title: 'Named', input: 'go' })).not.toHaveProperty('titleSet');
+  });
+
   it('does not open as a task that is no fork, or as a fork of another task', async () => {
     const sealed = await sealFork(keys, { parent, title: 't', input: 'go' });
     await expect(open(keys, 'input', `task:${sealed.id}:user`, sealed.input)).rejects.toThrow();

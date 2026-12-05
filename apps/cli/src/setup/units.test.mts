@@ -70,9 +70,10 @@ const ALL_UNITS = [
   'agent-board-dispatch.timer',
   'agent-board-listen.service',
   'agent-board-watch.service',
+  'agent-board-intake-scripts.service',
 ];
 
-test('restart without names restarts the timer and both services, not the oneshot service', async () => {
+test('restart without names restarts the timer and the three services, not the oneshot service', async () => {
   const { dir, printed, calls, restartDeps } = fixture({ units: ALL_UNITS });
   try {
     await restartUnits(restartDeps(), []);
@@ -80,8 +81,9 @@ test('restart without names restarts the timer and both services, not the onesho
       'systemctl --user restart agent-board-dispatch.timer',
       'systemctl --user restart agent-board-listen.service',
       'systemctl --user restart agent-board-watch.service',
+      'systemctl --user restart agent-board-intake-scripts.service',
     ]);
-    assert.equal(printed.length, 3);
+    assert.equal(printed.length, 4);
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -109,7 +111,7 @@ test('a failing restart is reported and the rest still restart', async () => {
       if (args.includes('agent-board-listen.service')) throw new Error('systemctl failed: boom');
     };
     await assert.rejects(restartUnits(restartDeps({ run }), []), ReportedFailure);
-    assert.equal(calls.length, 3);
+    assert.equal(calls.length, 4);
     assert.match(printed.join('\n'), /could not restart agent-board-listen\.service: systemctl failed: boom/);
   } finally {
     rmSync(dir, { recursive: true });
@@ -124,8 +126,9 @@ test('on macOS the listener and the watch agent are kicked with -k and the dispa
       'launchctl kickstart gui/501/de.codeplant.agent-board.dispatch',
       'launchctl kickstart -k gui/501/de.codeplant.agent-board.listen',
       'launchctl kickstart -k gui/501/de.codeplant.agent-board.watch',
+      'launchctl kickstart -k gui/501/de.codeplant.agent-board.intake-scripts',
     ]);
-    assert.equal(printed.length, 3);
+    assert.equal(printed.length, 4);
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -137,7 +140,7 @@ test('an agent launchd has not loaded gets the bootstrap line', async () => {
     const base = restartDeps({ platform: 'darwin' });
     const deps = { ...base, launchd: { ...base.launchd, loaded: async (name: string) => name !== 'watch' } };
     await restartUnits(deps, []);
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
     assert.match(
       printed.join('\n'),
       /de\.codeplant\.agent-board\.watch is not loaded; run "board setup --enable", or load it with: launchctl bootstrap gui\/501 .*de\.codeplant\.agent-board\.watch\.plist/,
@@ -166,7 +169,7 @@ test('logs on Linux reads the journal of the selected services', async () => {
     await showLogs(logsDeps(), undefined, { lines: '100' });
     await showLogs(logsDeps(), 'listen', { lines: '20', follow: true, since: '1 hour ago' });
     assert.deepEqual(calls, [
-      'journalctl --user --no-pager -n 100 -u agent-board-dispatch.service -u agent-board-listen.service -u agent-board-watch.service',
+      'journalctl --user --no-pager -n 100 -u agent-board-dispatch.service -u agent-board-listen.service -u agent-board-watch.service -u agent-board-intake-scripts.service',
       'journalctl --user --no-pager -n 20 -f --since=1 hour ago -u agent-board-listen.service',
     ]);
   } finally {
@@ -212,6 +215,29 @@ test('a task id tails its log file on both platforms, and a missing log says so'
     const file = join(logDir, `${TASK}.log`);
     assert.deepEqual(calls, [`tail -n 50 ${file}`, `tail -n 50 -f ${file}`]);
     await assert.rejects(showLogs(logsDeps(), 'Other1', { lines: '50' }), /this machine has no log for task Other1/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('intake:<name> tails the log of an intake script, and a bad name or a missing log says so', async () => {
+  const { dir, logDir, calls, logsDeps } = fixture();
+  try {
+    mkdirSync(join(logDir, 'intake'));
+    writeFileSync(join(logDir, 'intake', 'github-reviews.log'), '');
+    await showLogs(logsDeps(), 'intake:github-reviews', { lines: '30', follow: true });
+    await showLogs(logsDeps({ platform: 'darwin' }), 'intake:github-reviews', { lines: '30' });
+    const file = join(logDir, 'intake', 'github-reviews.log');
+    assert.deepEqual(calls, [`tail -n 30 -f ${file}`, `tail -n 30 ${file}`]);
+    await assert.rejects(showLogs(logsDeps(), 'intake:other', { lines: '5' }), /no log for the intake script other/);
+    await assert.rejects(showLogs(logsDeps(), 'intake:../x', { lines: '5' }), /not the name of an intake script/);
+    await assert.rejects(showLogs(logsDeps(), 'intake:', { lines: '5' }), UsageError);
+    await assert.rejects(
+      showLogs(logsDeps(), 'intake:github-reviews', { lines: '5', since: '1h' }),
+      /--since works for the units/,
+    );
+    await showLogs(logsDeps(), 'intake-scripts', { lines: '5' });
+    assert.equal(calls.at(-1), 'journalctl --user --no-pager -n 5 -u agent-board-intake-scripts.service');
   } finally {
     rmSync(dir, { recursive: true });
   }

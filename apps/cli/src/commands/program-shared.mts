@@ -11,6 +11,7 @@ import type { EventsDeps } from '../events/run.mts';
 import type { Spawner } from './board.mts';
 import type { WatchRunner } from '../watch/attempt.mts';
 import type { WatchStore } from '../watch/store.mts';
+import type { IntakeRunDeps } from './intake.mts';
 
 export interface ProgramOptions {
   env?: Record<string, string | undefined>;
@@ -44,6 +45,8 @@ export interface ProgramOptions {
   restartListener?: SelfUpdateDeps['restartListener'];
   // The command line being run, set by runBoard.
   argv?: string[];
+  // What `board intake run` starts and listens to; tests replace the program, the clock tick and the signals.
+  intake?: Partial<Pick<IntakeRunDeps, 'starter' | 'every' | 'onInterrupt' | 'pid' | 'isAlive'>>;
   // Where `board watch` and `board wait --check` store their watches, how they run a command, and the directory it runs in.
   watches?: WatchStore;
   watchRunner?: WatchRunner;

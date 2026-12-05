@@ -22,13 +22,14 @@ import { z } from 'zod';
 import type { DbOrTx } from '../db/client';
 import { tasks, type NoteRow, type TaskRow } from '../db/schema';
 import { ACCOUNT_TABLES, deleteAccount, exportPage, importRows, summarize } from '../services/account';
+import { heldTasks, type Hold } from '../services/groups';
 import { getKeys, replaceSlots, setupKeys } from '../services/keys';
 import { getLinkRules, setLinkRules } from '../services/linkRules';
+import { getMachineSettings, setMachineSettings } from '../services/machineSettings';
 import { issueToken, listMachineCatalogs, listMachines, revokeMachine } from '../services/machines';
 import { sharedAgentsForBrowser } from '../services/sharedAgents';
 import {
   addSchedule,
-  heldTaskIds,
   listSchedules,
   removeSchedule,
   setPaused,
@@ -45,6 +46,7 @@ import {
   dismissQuestion,
   forkTask,
   editPrompt,
+  renameTask,
   getTask,
   listTasksWithLastNote,
   type LastNote,
@@ -147,7 +149,7 @@ export interface WireThreadNote extends WireNote {
 
 export type { LastNote };
 
-function toBoardTask(row: TaskRow, prs: Parameters<typeof toTask>[1], held = false): WireBoardTask {
+function toBoardTask(row: TaskRow, prs: Parameters<typeof toTask>[1], held?: Hold): WireBoardTask {
   return {
     ...toTask(row, prs, { held }),
     proposed: row.proposed,
@@ -163,12 +165,12 @@ async function boardTasks(db: DbOrTx, rows: TaskRow[]): Promise<WireBoardTask[]>
     db,
     rows.map(({ id }) => id),
   );
-  const held = await heldTaskIds(db, rows);
-  return rows.map((row) => toBoardTask(row, prs.get(row.id), held.has(row.id)));
+  const held = await heldTasks(db, rows);
+  return rows.map((row) => toBoardTask(row, prs.get(row.id), held.get(row.id)));
 }
 
 async function boardTask(db: DbOrTx, row: TaskRow): Promise<WireBoardTask> {
-  return toBoardTask(row, (await listTaskPrs(db, [row.id])).get(row.id), (await heldTaskIds(db, [row])).has(row.id));
+  return toBoardTask(row, (await listTaskPrs(db, [row.id])).get(row.id), (await heldTasks(db, [row])).get(row.id));
 }
 
 const threadNote = (row: NoteRow): WireThreadNote => ({ ...toNote(row), by: row.by });
@@ -183,11 +185,11 @@ const tasksRouter = router({
         ctx.db,
         rows.map(({ row }) => row.id),
       );
-      const held = await heldTaskIds(
+      const held = await heldTasks(
         ctx.db,
         rows.map(({ row }) => row),
       );
-      return rows.map(({ row, lastNote }) => ({ ...toBoardTask(row, prs.get(row.id), held.has(row.id)), lastNote }));
+      return rows.map(({ row, lastNote }) => ({ ...toBoardTask(row, prs.get(row.id), held.get(row.id)), lastNote }));
     }),
 
   get: procedure.input(z.object({ id })).query(async ({ ctx, input }) => {
@@ -214,6 +216,8 @@ const tasksRouter = router({
       z.object({
         id,
         title: sealed('title', 'title'),
+        /** False: the title is only the prompt's first line, and the agent names the task after its first turn. Absent is true. Not for a repeating schedule, which owns its title. */
+        titleSet: z.boolean().optional(),
         input: sealed('input', 'input'),
         priority: priority.default('normal'),
         /** The Claude model of its runs; absent is claude's default. */
@@ -258,6 +262,7 @@ const tasksRouter = router({
       const { row } = await addTask(ctx.db, {
         id: input.id,
         title,
+        ...(input.titleSet === undefined ? {} : { titleSet: input.titleSet }),
         input: input.input,
         priority: input.priority,
         ...(input.model === undefined ? {} : { model: input.model }),
@@ -285,6 +290,7 @@ const tasksRouter = router({
         id,
         parentId: id,
         title: sealed('title', 'title'),
+        titleSet: z.boolean().optional(),
         input: sealed('input', 'input'),
         workdir: sealed('workdir', 'directory'),
         agent: sealed('agent', 'agent').optional(),
@@ -297,6 +303,7 @@ const tasksRouter = router({
           id: input.id,
           parentId: input.parentId,
           title: input.title,
+          titleSet: input.titleSet,
           input: input.input,
           workdir: input.workdir,
           ...(input.agent === undefined ? {} : { agent: input.agent }),
@@ -394,15 +401,44 @@ const tasksRouter = router({
    * old text stays in a note of the user's (`previous`).
    */
   edit: procedure
-    .input(z.object({ id, title: sealed('title', 'title'), input: sealed('input', 'prompt'), previous: noteInput }))
+    .input(
+      z.object({
+        id,
+        title: sealed('title', 'title'),
+        /** Whether the title is the user's own; absent is true. */
+        titleSet: z.boolean().optional(),
+        input: sealed('input', 'prompt'),
+        previous: noteInput,
+      }),
+    )
     .mutation(async ({ ctx, input }) =>
       boardTask(
         ctx.db,
         await editPrompt(ctx.db, {
           taskId: input.id,
           title: input.title,
+          titleSet: input.titleSet,
           input: input.input,
           previous: input.previous,
+          by: ctx.username,
+        }),
+      ),
+    ),
+
+  /**
+   * A new title (sealed as the user's) for a task in any status; the old one stays in a note of the user's (`note`).
+   * `titleSet` false hands the naming back to the agent: the title is then the prompt's first line.
+   */
+  rename: procedure
+    .input(z.object({ id, title: sealed('title', 'title'), titleSet: z.boolean(), note: noteInput }))
+    .mutation(async ({ ctx, input }) =>
+      boardTask(
+        ctx.db,
+        await renameTask(ctx.db, {
+          taskId: input.id,
+          title: input.title,
+          titleSet: input.titleSet,
+          note: input.note,
           by: ctx.username,
         }),
       ),
@@ -582,7 +618,33 @@ const schedulesRouter = router({
   remove: procedure.input(z.object({ id })).mutation(({ ctx, input }) => removeSchedule(ctx.db, input.id)),
 });
 
+const settingsRouter = router({
+  /** The sealed tuning settings of one of the user's machines with their version and when they were saved, or null before the first save. */
+  get: procedure
+    .input(z.object({ machine: machineName }))
+    .query(({ ctx, input }) => getMachineSettings(ctx.db, input.machine)),
+  /** Stores the next version while the board's is still `expectedVersion` (0: none); CONFLICT when another save came first. */
+  set: procedure
+    .input(
+      z
+        .object({
+          machine: machineName,
+          document: sealed('machine.settings', 'settings'),
+          version: z.number().int().min(1).max(MAX_INT32),
+          expectedVersion: z.number().int().min(0).lt(MAX_INT32),
+        })
+        .refine(({ version, expectedVersion }) => expectedVersion === 0 || version === expectedVersion + 1, {
+          message: 'version must be expectedVersion + 1 unless it is a first save',
+        }),
+    )
+    .mutation(({ ctx, input }) => {
+      const { machine, ...save } = input;
+      return setMachineSettings(ctx.db, machine, save);
+    }),
+});
+
 const machinesRouter = router({
+  settings: settingsRouter,
   list: procedure.query(({ ctx }) => listMachines(ctx.db, ctx.config.cliVersion)),
   /** The sealed skills and models each machine sent, for the forms that complete `/skill` and offer models; not polled. */
   catalogs: procedure.query(({ ctx }) => listMachineCatalogs(ctx.db)),

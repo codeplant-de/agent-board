@@ -100,7 +100,14 @@ out=$(board schedules 2>&1) || fail "board schedules: $out"
 expect "board schedules" "smoke: a repeating task" "$out"
 
 step "a dispatch tick, dry run"
-board schedule --new --json "smoke: a task that is due" >/dev/null 2>"$work/err" || fail "board schedule: $(cat "$work/err")"
+out=$(board schedule --new --json "smoke: a task that is due" 2>"$work/err") || fail "board schedule: $(cat "$work/err")"
+# Find this task by id: from CLI 0.35.0 the worker titles an untitled task after its first turn,
+# and here the stub claude's output becomes that title.
+due=$(printf '%s\n' "$out" | sed -n 's/.*"id": *"\([^"]*\)".*/\1/p' | head -n 1)
+if [ -z "$due" ]; then
+  fail "board schedule printed no task id: $out"
+  exit 1
+fi
 out=$(board internal dispatch --dry-run 2>&1) || fail "board internal dispatch --dry-run: $out"
 expect "dispatch tick" "TICK started=" "$out"
 
@@ -111,15 +118,15 @@ expect "dispatch tick" "STARTED " "$out"
 waited=0
 while [ "$waited" -lt 60 ]; do
   running=$(board tasks --status running 2>&1) || true
-  printf '%s\n' "$running" | grep -Eq 'smoke: a task that is due' || break
+  printf '%s\n' "$running" | grep -Fq "$due" || break
   sleep 1
   waited=$((waited + 1))
 done
-if printf '%s\n' "$running" | grep -Eq 'smoke: a task that is due'; then
+if printf '%s\n' "$running" | grep -Fq "$due"; then
   fail "the worker left the task running after 60 s: $running"
 fi
 out=$(board tasks --status needs-me 2>&1) || fail "board tasks --status needs-me: $out"
-expect "the worker reported the task into needs-me" "smoke: a task that is due" "$out"
+expect "the worker reported the task into needs-me" "$due" "$out"
 
 step "the event stream opens (board internal listen for a few seconds)"
 out=$(timeout 6 env -i PATH="$work/bin:$PATH" HOME="$work/home" AGENT_BOARD_CONFIG_DIR="$config" \

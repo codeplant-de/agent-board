@@ -96,8 +96,8 @@ test('set prompt refuses what the board would, with the way out, before sending 
 
 test('--title and --file belong to set prompt, and a file excludes words; unset prompt is refused', async (context) => {
   const run = runner([task({ id: ID })]);
-  await assert.rejects(run.go(['task', ID, 'set', 'priority', 'high', '--title', 'x']), /belong to .*set prompt/);
-  await assert.rejects(run.go(['task', ID, '--file', '/tmp/x']), /belong to .*set prompt/);
+  await assert.rejects(run.go(['task', ID, 'set', 'priority', 'high', '--title', 'x']), /belongs to .*set prompt/);
+  await assert.rejects(run.go(['task', ID, '--file', '/tmp/x']), /belongs to .*set prompt/);
   await assert.rejects(
     run.go(['task', ID, 'set', 'prompt', 'words', '--file', promptFile(context, 'x')]),
     /words or with --file, not both/,

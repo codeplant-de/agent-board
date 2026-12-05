@@ -375,7 +375,8 @@ test('the keys are derived for the owner the server names, with the blind index 
 });
 
 test('an old server answer without owner and key id is a one-line failure', async () => {
-  const fetcher: Fetch = async () => new Response(JSON.stringify({ result: { contract: 9 } }));
+  const fetcher: Fetch = async () =>
+    new Response(JSON.stringify({ result: { contract: 10, api: { version: 10, minClient: 10 } } }));
   const backend = createWebBackend({ loadConfig: () => config, fetch: fetcher });
   await assert.rejects(backend.listTasks(), /version: version.owner must be a string/);
 });
@@ -586,6 +587,26 @@ test('an effort is sent only to a server that names task.effort', async () => {
   await having.backend.addSchedule({ ...schedule, effort: 'high' });
   await having.backend.configureTask('abc', { effort: 'low' });
   assert.deepEqual(having.seen, ['version', 'add-task', 'add-schedule', 'configure-task']);
+});
+
+test('supersede-task is sent only to a server that names task.supersede', async () => {
+  const make = (features: string[]) => {
+    const seen: string[] = [];
+    const fetcher: Fetch = async (url) => {
+      const command = url.slice(`${config.url}/api/machine/`.length);
+      seen.push(command);
+      const result = command === 'version' ? { ...VERSION_ANSWER, features } : await taskJson('abc');
+      return new Response(JSON.stringify({ result }));
+    };
+    return { seen, backend: createWebBackend({ loadConfig: () => config, fetch: fetcher }) };
+  };
+  const request = { head: 'abh1.head', expect: 'todo' as const };
+  const lacking = make(['events']);
+  await assert.rejects(lacking.backend.supersedeTask('abc', request), /does not support superseding yet/);
+  assert.deepEqual(lacking.seen, ['version']);
+  const having = make(['task.supersede']);
+  await having.backend.supersedeTask('abc', request);
+  assert.deepEqual(having.seen, ['version', 'supersede-task']);
 });
 
 test('an agent is sent only to a server that names task.agent, and refused before anything is sent otherwise', async () => {
@@ -842,6 +863,26 @@ test('a lane is sent only to a server that names task.lane, before anything else
   });
   await withIt.backend.configureTask('abc', { lane: 'reviews' });
   assert.deepEqual(withIt.seen[1]?.body, { id: 'abc', body: { lane: 'reviews' } });
+});
+
+test('a group is sent only to a server that names task.group, before anything else is sent', async () => {
+  const index = 'abh1.IM9yPqyL_9sR3hheBiJTuQC7qe9VO3re9G31PCVLygM';
+  const without = boardWith(['task.configure'], {});
+  await assert.rejects(
+    without.backend.addTask({ id: 'abc', title: 'abe1.t', input: 'abe1.i', group: index }),
+    (error: unknown) =>
+      error instanceof BackendError &&
+      error.missingFeature === 'task.group' &&
+      error.message === 'the board server does not support concurrency groups yet; update the board server',
+  );
+  await assert.rejects(without.backend.updateTask('abc', { group: index }), /does not support concurrency groups yet/);
+  assert.deepEqual(
+    without.seen.map((request) => request.command),
+    ['version'],
+  );
+  const withIt = boardWith(['task.group'], { 'update-task': { body: { result: await taskJson('abc') } } });
+  await withIt.backend.updateTask('abc', { group: index });
+  assert.deepEqual(withIt.seen[1]?.body, { id: 'abc', body: { group: index } });
 });
 
 test('PR states go to set-pr-states on a server with task.prs, as given', async () => {
@@ -1111,4 +1152,88 @@ test('a run names itself in the calls for its own task that the server checks ag
   const older = make(SERVER_FEATURES.filter((feature) => feature !== 'task.run'));
   await exercise(older.backend, 'abc');
   assert.ok(older.seen.every((request) => !('run' in request.body)));
+});
+
+test('rename-task and set-title go only to a server that names task.title; set-title names the run', async () => {
+  const note = { body: 'abe1.note' };
+  const without = boardWith(['task.configure'], {});
+  await assert.rejects(
+    without.backend.renameTask('abc', { title: 'abe1.t', titleSet: true, note }),
+    (error: unknown) =>
+      error instanceof BackendError &&
+      error.missingFeature === 'task.title' &&
+      error.message ===
+        'the board server does not support renaming a task and agent-written titles yet; update the board server',
+  );
+  await assert.rejects(without.backend.setAgentTitle('abc', { title: 'abe1.t' }), /does not support renaming a task/);
+  assert.deepEqual(
+    without.seen.map((request) => request.command),
+    ['version'],
+  );
+  const RUN = 'r'.repeat(22);
+  const seen: Seen[] = [];
+  const fetcher: Fetch = async (url, init) => {
+    const command = url.slice(`${config.url}/api/machine/`.length);
+    seen.push({
+      command,
+      body: JSON.parse(String(init.body)) as Record<string, unknown>,
+      headers: new Headers(init.headers),
+    });
+    const result =
+      command === 'version'
+        ? { ...VERSION_ANSWER, features: [...SERVER_FEATURES] }
+        : command === 'rename-task'
+          ? await taskJson('abc')
+          : null;
+    return new Response(JSON.stringify({ result }), { status: 200 });
+  };
+  const backend = createWebBackend({
+    loadConfig: () => config,
+    fetch: fetcher,
+    run: () => ({ task: 'abc', run: RUN }),
+  });
+  await backend.setAgentTitle('abc', { title: 'abe1.t' });
+  await backend.renameTask('abc', { title: 'abe1.t', titleSet: false, note });
+  assert.deepEqual(
+    seen.slice(1).map(({ command, body }) => [command, body]),
+    [
+      ['set-title', { id: 'abc', body: { title: 'abe1.t' }, run: RUN }],
+      ['rename-task', { id: 'abc', body: { title: 'abe1.t', titleSet: false, note } }],
+    ],
+  );
+});
+
+test('a draft that leaves the title to the agent goes to an older server as an ordinary task', async () => {
+  const draft = { id: 'abc', title: 'abe1.t', input: 'abe1.i', titleSet: false };
+  const answers = async () => ({ 'add-task': { body: { result: { task: await taskJson('abc'), created: true } } } });
+  const older = boardWith(['task.configure'], await answers());
+  await older.backend.addTask(draft);
+  assert.deepEqual(older.seen[1]?.body, { body: { id: 'abc', title: 'abe1.t', input: 'abe1.i' } });
+  const current = boardWith(['task.configure', 'task.title'], await answers());
+  await current.backend.addTask(draft);
+  assert.deepEqual(current.seen[1]?.body, { body: draft });
+  await current.backend.addTask({ ...draft, titleSet: true });
+  assert.deepEqual(current.seen[2]?.body, { body: { ...draft, titleSet: true } });
+});
+
+test('close-task is sent only to a server that names task.close', async () => {
+  const make = (features: string[]) => {
+    const seen: string[] = [];
+    const fetcher: Fetch = async (url) => {
+      const command = url.slice(`${config.url}/api/machine/`.length);
+      seen.push(command);
+      const result = command === 'version' ? { ...VERSION_ANSWER, features } : await taskJson('abc');
+      return new Response(JSON.stringify({ result }));
+    };
+    return { seen, backend: createWebBackend({ loadConfig: () => config, fetch: fetcher }) };
+  };
+  const lacking = make(['events']);
+  await assert.rejects(
+    lacking.backend.closeTask('abc', { expect: 'todo' }),
+    /does not support closing a task whatever it is doing yet/,
+  );
+  assert.deepEqual(lacking.seen, ['version']);
+  const having = make(['task.close']);
+  await having.backend.closeTask('abc', { expect: 'todo' });
+  assert.deepEqual(having.seen, ['version', 'close-task']);
 });

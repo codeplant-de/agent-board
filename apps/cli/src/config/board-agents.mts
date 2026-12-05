@@ -26,6 +26,9 @@ import type { AgentConfig, BoardAgentsState } from './config.mts';
 export const BOARD_SOURCE = 'board';
 
 /** SHA-256 of the agent's run-relevant keys (`agentHashInput`), the same on every machine and in the browser. */
+// The one reason the catalogue gives for an agent that cannot be used: the machine's own messages quote the definition.
+export const AGENT_UNUSABLE = 'its definition cannot be used on this machine (see board doctor there)';
+
 export const agentHashOf = (agent: AgentConfig): string =>
   createHash('sha256')
     .update(agentHashInput({ ...agent }))
@@ -353,12 +356,26 @@ export async function syncSharedAgents(deps: SyncDeps): Promise<SyncResult> {
 }
 
 /** The agents part of this machine's catalogue: the version applied and the hash of every agent it has, wherever defined. */
-export function catalogAgents(configFile: string, agents: Record<string, AgentConfig>): CatalogAgents {
+export function catalogAgents(
+  configFile: string,
+  agents: Record<string, AgentConfig>,
+  agentErrors: Record<string, string> = {},
+): CatalogAgents {
   const state = readBoardAgentsState(boardAgentsDirOf(configFile));
   const hashes: Record<string, string> = {};
   for (const name of Object.keys(agents).sort()) {
     const agent = agents[name];
     if (agent !== undefined) hashes[name] = agentHashOf(agent);
   }
-  return { version: state.version, hashes, replaced: Object.keys(replacedFiles(configFile)).sort() };
+  const errors = Object.fromEntries(
+    Object.keys(agentErrors)
+      .sort()
+      .map((name) => [name, AGENT_UNUSABLE]),
+  );
+  return {
+    version: state.version,
+    hashes,
+    replaced: Object.keys(replacedFiles(configFile)).sort(),
+    ...(Object.keys(errors).length === 0 ? {} : { errors }),
+  };
 }

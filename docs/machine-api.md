@@ -58,16 +58,17 @@ The CLI sends `version` once per process, before its first other call. The answe
 
 ```json
 {
-  "contract": 9,
+  "contract": 10,
   "owner": "<username>",
   "keyId": "<16 hex>",
-  "api": { "version": 9, "minClient": 9 },
+  "api": { "version": 10, "minClient": 10 },
   "features": ["<name>"],
   "cli": "<x.y.z>",
   "dirsIndex": "abh1.…",
   "catalogIndex": "abh1.…",
   "usageIndex": "abh1.…",
-  "agentsVersion": 4
+  "agentsVersion": 4,
+  "settingsVersion": 3
 }
 ```
 
@@ -82,14 +83,15 @@ The CLI sends `version` once per process, before its first other call. The answe
 | `cli`                                     | The newest CLI release the server knows of (`CLI_VERSION`). Left out when it knows none.                                                  |
 | `dirsIndex`, `catalogIndex`, `usageIndex` | The blind index of the document the calling machine last sent with `set-dirs`, `set-catalog` or `set-usage`, or `null` when it sent none. |
 | `agentsVersion`                           | The version of the user's [shared agents](#shared-agents), or `null` when they pushed none.                                               |
+| `settingsVersion`                         | The version of the calling machine's own [settings](#machine-settings), or `null` when the board holds none for it.                       |
 
-A server without `machine.dirs`, `machine.catalog`, `machine.usage` or `agents.shared` leaves the matching key out. A client reads the four leniently: anything that is not a blind index, or a whole number from 1 for `agentsVersion`, counts as `null`, never as an error.
+A server without `machine.dirs`, `machine.catalog`, `machine.usage`, `agents.shared` or `machine.settings` leaves the matching key out. A client reads them leniently: anything that is not a blind index, or a whole number from 1 for `agentsVersion` and `settingsVersion`, counts as `null`, never as an error.
 
-**The numbers.** `API_VERSION`, `MIN_CLIENT` and `MIN_SERVER` are in `packages/shared/src/contract.mts`. `MIN_SERVER` is the oldest server break level a CLI works with. None of them counts changes. They rise only with a breaking change, never with an additive one (see [Wire rules](#wire-rules)). They start at 9, the contract number that servers and CLIs already had when the range was introduced.
+**The numbers.** `API_VERSION`, `MIN_CLIENT` and `MIN_SERVER` are in `packages/shared/src/contract.mts`. `MIN_SERVER` is the oldest server break level a CLI works with. None of them counts changes. They rise only with a breaking change, never with an additive one (see [Wire rules](#wire-rules)). They started at 9, the contract number that servers and CLIs already had when the range was introduced, and are 10 since machine settings (CLI 0.38.0), a break: an older CLI would read the tuning keys from its file and ignore the board.
 
 **Reading the answer.** A client reads `api` when it is there. Otherwise it takes `contract` as both `version` and `minClient`. It refuses an `api` whose numbers are not whole numbers or whose `minClient` is above `version`.
 
-**The legacy number.** CLIs up to 0.7.0 compare `contract` exactly. `LEGACY_CONTRACT` stays 9, so `contract` stays 9 until a breaking change raises `minClient` above it. From then on those CLIs stop too, with their own "this CLI is older" message.
+**The legacy number.** CLIs up to 0.7.0 compare `contract` exactly. `LEGACY_CONTRACT` stays 9, so `contract` stayed 9 until a breaking change raised `minClient` above it. Since machine settings it is 10, and those CLIs stop too, with their own "this CLI is older" message.
 
 **Who stops.**
 
@@ -100,7 +102,7 @@ A server without `machine.dirs`, `machine.catalog`, `machine.usage` or `agents.s
 
 **After the handshake** the CLI derives its keys for `owner`. It stops when the board has no data key yet (`keyId: null`: set up encryption in the browser first) or when its key's id differs from `keyId`.
 
-`board --version` prints `(api 9)`. `board doctor` shows the CLI's break level, the server's range and the features the server lacks.
+`board --version` prints `(api 10)`. `board doctor` shows the CLI's break level, the server's range and the features the server lacks.
 
 ### Features
 
@@ -142,7 +144,13 @@ Capabilities and vocabulary have names. An additive change then needs no version
 | `task.lane`               | The `lane` key of `add-task`, `add-schedule` and `configure-task`, and the `requestedLane` field of a task and a schedule, see [Lane](#lane).   |          |
 | `schedule.update`         | The `settings` key of `edit-schedule`, see [`edit-schedule`](#edit-schedule).                                                                   |          |
 | `agents.shared`           | The `get-agents` and `set-agents` commands and `agentsVersion` in the `version` answer, see [Shared agents](#shared-agents).                    |          |
+| `machine.settings`        | The `get-settings` and `set-settings` commands and `settingsVersion` in the `version` answer, see [Machine settings](#machine-settings).        |          |
 | `task.effort`             | The `effort` key of `add-task`, `add-schedule`, `configure-task` and the `settings` of `edit-schedule`, and the field of a task and a schedule. |          |
+| `task.title`              | The `rename-task` and `set-title` commands, the `titleSet` key of `add-task` and `edit-prompt`, and `titleSet` and `agentTitle` on a task.      |          |
+| `task.supersede`          | The `supersede-task` command, see [`supersede-task`](#supersede-task).                                                                          |          |
+| `run-inbox.superseded`    | The `superseded` field of `run-inbox`.                                                                                                          |          |
+| `task.group`              | The `group` key of `add-task` and `update-task`, and the `group` and `heldBy` fields of a task, see [Concurrency groups](#concurrency-groups).  |          |
+| `task.close`              | The `close-task` command and the `closing` field of `run-inbox`, see [`close-task`](#close-task).                                               |          |
 
 - The baseline (`BASELINE_SERVER_FEATURES`) is what the server of contract 9 has. A server that answers no `features` key is taken to have exactly the baseline.
 - A new server capability appends its name to `ADDED_SERVER_FEATURES` in the same commit that implements it.
@@ -222,8 +230,8 @@ The stream says "look at the board again" and carries no data. The CLI then read
 
 **What sends an event.** `event: tasks` with an empty `data:` follows a committed change to a task or a schedule:
 
-- these commands: `add-task`, `update-task`, `configure-task`, `claim-task`, `add-note`, `add-pr`, `remove-pr`, `set-pr`, `ask`, `pause`, `stopped`, `fail`, `wait`, `wake`, `edit-prompt`, `add-schedule`, `update-schedule`, `edit-schedule` and `remove-schedule`;
-- `set-agents`, so that every machine's listener ticks and applies the new version at once;
+- these commands: `add-task`, `update-task`, `configure-task`, `claim-task`, `add-note`, `add-pr`, `remove-pr`, `set-pr`, `ask`, `pause`, `stopped`, `fail`, `wait`, `wake`, `edit-prompt`, `rename-task`, `set-title`, `add-schedule`, `update-schedule`, `edit-schedule` and `remove-schedule`;
+- `set-agents` and `set-settings`, so that every machine's listener ticks and applies the new version at once (and the browser's save of a machine's settings, which sends the same event);
 - any change to a task or schedule from the UI.
 
 A failed or rolled back call sends nothing.
@@ -352,24 +360,28 @@ The fields of the example are required, with these exceptions:
 | `watches`              | the task has none, or no `task.watches`     | `null`                          |
 | `watchStops`           | the server lacks `task.watches`             | `[]`                            |
 | `forkOf`               | the task is no fork, or no `task.fork`      | not a fork                      |
+| `titleSet`             | the server lacks `task.title`               | `true`                          |
+| `agentTitle`           | the server lacks `task.title`               | `null`                          |
 
 The CLI's plaintext `Task` adds `labels` and `unreadable`.
 
 ### Identity and content
 
-| Field           | Meaning                                                                                                                                                     |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`            | Opaque and stable for the life of the task. The client that makes the task chooses it: 12 random characters.                                                |
-| `title`         | Sealed for the task, or for its schedule on an occurrence. One line, shown in lists.                                                                        |
-| `input`         | Sealed for the task and its creator, or for its schedule and `user` on an occurrence. What to work on.                                                      |
-| `createdBy`     | `user`, `agent` or `intake`. Part of the context of `input`, so a changed value makes the task unreadable.                                                  |
-| `agent`         | Sealed, or absent. The name of the agent the task runs as. Needs `task.agent`.                                                                              |
-| `model`         | The Claude model of the task's runs, or `null` for claude's default. Clear, not sealed: it is a choice, not content.                                        |
-| `effort`        | The effort level of the task's runs, or `null` for claude's default. Clear, not sealed: it is a choice, not content. Needs `task.effort`.                   |
-| `requestedLane` | The lane the user asked for, or `null` for the default lane. Clear, not sealed: it is routing. Needs `task.lane`. Not the lane it runs in, which is `lane`. |
-| `head`          | The blind index (`abh1.…`) of `head:<sha>` for the version a task was made for (`board schedule --version`), or `null`.                                     |
-| `autoDone`      | Whether the task's agent may move it to Done itself. Clear, not sealed: it is a choice, not content. Needs `task.auto-done`.                                |
-| `forkOf`        | The id of the task this one was forked from, or absent. Clear. Needs `task.fork`.                                                                           |
+| Field           | Meaning                                                                                                                                                                                          |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`            | Opaque and stable for the life of the task. The client that makes the task chooses it: 12 random characters.                                                                                     |
+| `title`         | Sealed for the task, or for its schedule on an occurrence. One line, shown in lists. Under `titleSet: false` it is the prompt's first line, and the title shown is `agentTitle` when that opens. |
+| `titleSet`      | Whether `title` is the user's own. `false`: the user left it unset, and the agent may write `agentTitle` once. Clear, not sealed. Needs `task.title`; absent counts as `true`.                   |
+| `agentTitle`    | The sealed title the task's agent wrote, or `null`. Bound to `task:<id>:agent`, never to the user's `title` binding. Only while `titleSet` is `false`. Needs `task.title`.                       |
+| `input`         | Sealed for the task and its creator, or for its schedule and `user` on an occurrence. What to work on.                                                                                           |
+| `createdBy`     | `user`, `agent` or `intake`. Part of the context of `input`, so a changed value makes the task unreadable.                                                                                       |
+| `agent`         | Sealed, or absent. The name of the agent the task runs as. Needs `task.agent`.                                                                                                                   |
+| `model`         | The Claude model of the task's runs, or `null` for claude's default. Clear, not sealed: it is a choice, not content.                                                                             |
+| `effort`        | The effort level of the task's runs, or `null` for claude's default. Clear, not sealed: it is a choice, not content. Needs `task.effort`.                                                        |
+| `requestedLane` | The lane the user asked for, or `null` for the default lane. Clear, not sealed: it is routing. Needs `task.lane`. Not the lane it runs in, which is `lane`.                                      |
+| `head`          | The blind index (`abh1.…`) of `head:<sha>` for the version a task was made for (`board schedule --version`), or `null`.                                                                          |
+| `autoDone`      | Whether the task's agent may move it to Done itself. Clear, not sealed: it is a choice, not content. Needs `task.auto-done`.                                                                     |
+| `forkOf`        | The id of the task this one was forked from, or absent. Clear. Needs `task.fork`.                                                                                                                |
 
 - **`id`.** The client chooses it because the sealed fields are bound to it. It ends up in a systemd unit name, a log file name and argv. So the core refuses any id that does not match `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`, and the ids `dispatch` and `intake`.
 - **`createdBy`.** `agent` is a proposal the user has not started. No worker runs it, and starting it changes it to `user` with the prompt sealed again. `intake` is only on the tasks of the removed built-in intake: with an agent they run as it, and without one no worker runs them.
@@ -383,21 +395,23 @@ The CLI's plaintext `Task` adds `labels` and `unreadable`.
 
 ### State
 
-| Field          | Meaning                                                                                   |
-| -------------- | ----------------------------------------------------------------------------------------- |
-| `status`       | One of `backlog`, `todo`, `running`, `waiting`, `needs-me`, `done`.                       |
-| `priority`     | One of `urgent`, `high`, `normal`, `low`.                                                 |
-| `closed`       | `true` for a task out of the workflow. Closed tasks are only listed with `all`.           |
-| `next`         | `fresh` or `resume`: what the next run does.                                              |
-| `openQuestion` | The agent's last question has no answer yet.                                              |
-| `notBefore`    | Todo only: no machine may claim the task before this time, ISO 8601. Otherwise `null`.    |
-| `scheduleId`   | The schedule the task is an occurrence of, or `null`.                                     |
-| `paused`       | The last run gave up its slot (`pause`) and the task has not run since.                   |
-| `woken`        | The task's wait ended into Todo and it has not run since.                                 |
-| `wakeAt`       | Waiting only: when the wait ends at the latest, ISO 8601. Otherwise `null`.               |
-| `waitCheck`    | Waiting only: a check on `machine` may end the wait earlier. Otherwise `false`.           |
-| `noteCount`    | Optional. The number of notes `read-notes` gives for this client, a non-negative integer. |
-| `held`         | Optional, `true` only. A Todo task whose schedule is at its `maxConcurrent` limit.        |
+| Field          | Meaning                                                                                                                                                   |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`       | One of `backlog`, `todo`, `running`, `waiting`, `needs-me`, `done`.                                                                                       |
+| `priority`     | One of `urgent`, `high`, `normal`, `low`.                                                                                                                 |
+| `closed`       | `true` for a task out of the workflow. Closed tasks are only listed with `all`.                                                                           |
+| `next`         | `fresh` or `resume`: what the next run does.                                                                                                              |
+| `openQuestion` | The agent's last question has no answer yet.                                                                                                              |
+| `notBefore`    | Todo only: no machine may claim the task before this time, ISO 8601. Otherwise `null`.                                                                    |
+| `scheduleId`   | The schedule the task is an occurrence of, or `null`.                                                                                                     |
+| `paused`       | The last run gave up its slot (`pause`) and the task has not run since.                                                                                   |
+| `woken`        | The task's wait ended into Todo and it has not run since.                                                                                                 |
+| `wakeAt`       | Waiting only: when the wait ends at the latest, ISO 8601. Otherwise `null`.                                                                               |
+| `waitCheck`    | Waiting only: a check on `machine` may end the wait earlier. Otherwise `false`.                                                                           |
+| `noteCount`    | Optional. The number of notes `read-notes` gives for this client, a non-negative integer.                                                                 |
+| `held`         | Optional, `true` only. A Todo task that no worker may claim yet: its schedule is at its `maxConcurrent` limit, or another task of its group is under way. |
+| `group`        | Optional. The blind index (`abh1.…`) of `group:<name>`; absent without a group. Needs `task.group`.                                                       |
+| `heldBy`       | Optional, with `held` only. The id of the task of the group that holds this one. Needs `task.group`.                                                      |
 
 - **`closed`.** The core never starts, requeues or writes to a closed task.
 - **`notBefore`.** The server clears it whenever the task leaves Todo, the claim included.
@@ -405,7 +419,8 @@ The CLI's plaintext `Task` adds `labels` and `unreadable`.
 - **`paused` and `woken`.** Both stay `true` through the claim, so the worker that resumes the task can tell the agent. The worker's first `update-task` of the run clears them, as does the task leaving Running another way. `woken` is also cleared when the task leaves Todo another way. The board's "Paused" badge is narrower than `paused`: it shows only in Todo. A wait ends into Todo by `wake`, Wake now, a reply or a drag.
 - **`wakeAt`.** A timer's end or a check's timeout. The server clears it whenever the task leaves Waiting.
 - **`waitCheck`.** The check's command is never sent to the board.
-- **`held`.** Present, as `true`, on a task in Todo that is not closed and whose schedule has a `maxConcurrent` limit that other tasks of it already use (Running or Waiting), whether the task is due or not. `claim-task` refuses it then, and a dispatcher need not try. Absent otherwise, and from a server without `task.held`. `list-tasks` computes it for the whole list with one query.
+- **`held`.** Present, as `true`, on a task in Todo that is not closed and either has a schedule with a `maxConcurrent` limit that other tasks of it already use (Running or Waiting), or has a group (see [Concurrency groups](#concurrency-groups)) of which another task is under way, whether the task is due or not. `claim-task` refuses it then, and a dispatcher need not try. Absent otherwise, and from a server without `task.held`. `list-tasks` computes it for the whole list with one query.
+- **`group` and `heldBy`.** See [Concurrency groups](#concurrency-groups). `heldBy` is a clear value from the server: a client shape-checks it as a task id before it shows or uses it.
 - **`noteCount`.** Notes are never deleted, so it only grows. A client that keeps the number sees that the thread grew when it rises, and reads `read-notes` (oldest first) from the old count up to the new one. `list-tasks`, `get-task` and every command that returns a task answer it. The browser's own API does not carry it.
 
 ### Run
@@ -512,6 +527,15 @@ A fork is a task whose first run continues a copy of another task's Claude sessi
 - **The prompt is bound to the link.** `input` is sealed under `<origin>:<creator>:fork:<parentId>`, and with an agent `<origin>:<creator>:fork:<parentId>:agent:<name>`. A client opens it under the `forkOf` the board shows (see [Forks](encryption.md#forks)), so a task whose link the server dropped, added or changed is unreadable. A CLI that does not know the field cannot open the prompt, and its dispatcher skips the task.
 - **What the worker does.** A start-over of a fork reads the parent with `get-task` and requires its `sessionId` to be one this machine started for it. It then runs `claude -p --resume=<parent session> --fork-session --session-id=<new uuid>` and stores the new id on the fork with `update-task`, as a fresh run does (see [Workers](workers.md#how-a-task-runs)). A parent that is gone (404), has no session or ran on another machine blocks the run, and the worker fails the task with the reason.
 - **The patch seal.** `patch.seal` in the CLI's `update-task` states `forkOf` (`null` for none) next to `createdBy`, `scheduleId` and `agent`, so a new `input` stays readable.
+
+### Concurrency groups
+
+Tasks that name the same group never run at the same time. The group is a clear-text name for the user and a blind index for the board: the CLI sends `abh1.…` of `group:<name>`, computed with the data key like `head`, and the server matches equal values per owner without reading one. `add-task` and `update-task` carry it as `group`; both need `task.group`, and the CLI refuses `--group` against a server without it. A task with a group answers it as `group`. The name is at most 200 characters with no control characters, checked by the CLI. A server cannot check it, and it cannot be cleared by `update-task`. `update-task` with a different `group` is 409 while the task is busy by the rule below, so a group is never freed mid-edit.
+
+- **Busy.** A group is busy while a task of it is Running, Waiting, in Needs me with an unanswered question (`openQuestion`), or in Todo with `next: resume` (answered, replied to, paused or woken), because its agent's worktree is mid-edit. A task waiting to resume is never held by another that also waits to resume, so one of them can always start. A closed task never holds a group. Finished work in Needs me, Done, Backlog and a fresh Todo task do not hold it.
+- **`claim-task`.** The server takes an advisory lock on the owner's group after the task's row lock and before the schedule's row lock, and refuses the claim with 409 while another task of the group is busy. Two machines claiming two members at once cannot both pass.
+- **`held` and `heldBy`.** A Todo task that cannot be claimed because of its group has `held: true` and `heldBy`, the id of the oldest busy member. Without `task.group` a client reads only `held`, so an older dispatcher already skips the task. A task held by its schedule's limit alone has no `heldBy`. A member that is held by both shows the group's.
+- **Release.** When the group frees, the next claim goes by the normal dispatch order (priority, then position), and the claimed task makes the others held again. The server does not queue members.
 
 ### Pickup order
 
@@ -644,10 +668,14 @@ A resume prompt is built from the `user` notes after the last `agent` note. Two 
 | `list-tasks`      | `all?`                                                                                                                                                                                                                                        | `[Task, ...]` in pickup order                                                                           |
 | `get-task`        | `id`                                                                                                                                                                                                                                          | `Task`                                                                                                  |
 | `attach-session`  | `id`                                                                                                                                                                                                                                          | `Task`                                                                                                  |
-| `add-task`        | `body`: `{"id", "title", "input", "status"?, "priority"?, "model"?, "effort"?, "lane"?, "autoDone"?, "dedupeKey"?, "parentId"?, "createdBy"?, "machine"?, "workdir"?, "agent"?, "head"?, "notBefore"?}`                                       | `{"task": Task, "created": bool}`                                                                       |
+| `add-task`        | `body`: `{"id", "title", "titleSet"?, "input", "status"?, "priority"?, "model"?, "effort"?, "lane"?, "autoDone"?, "dedupeKey"?, "parentId"?, "createdBy"?, "machine"?, "workdir"?, "agent"?, "head"?, "group"?, "notBefore"?}`                | `{"task": Task, "created": bool}`                                                                       |
 | `update-task`     | `id`, `body`: `{"status"?, "priority"?, "input"?, "sessionId"?, "workdir"?, "next"?, "head"?, "notBefore"?, "expect"?}`                                                                                                                       | the updated `Task`, or 409                                                                              |
+| `supersede-task`  | `id`, `body`: `{"head", "expect", "notBefore"?}`                                                                                                                                                                                              |
+| `close-task`      | `id`, `body`: `{"expect"}`                                                                                                                                                                                                                    | the `Task`, or 409                                                                                      |
 | `configure-task`  | `id`, `body`: `{"priority"?, "model"?, "effort"?, "lane"?, "autoDone"?, "place"?}`                                                                                                                                                            | the updated `Task`, or 409                                                                              |
-| `edit-prompt`     | `id`, `body`: `{"title", "input", "previous"}`                                                                                                                                                                                                | the updated `Task`, or 403 or 409                                                                       |
+| `edit-prompt`     | `id`, `body`: `{"title", "titleSet"?, "input", "previous"}`                                                                                                                                                                                   | the updated `Task`, or 403 or 409                                                                       |
+| `rename-task`     | `id`, `body`: `{"title", "titleSet", "note"}`                                                                                                                                                                                                 | the updated `Task`, or 409                                                                              |
+| `set-title`       | `id`, `run?`, `body`: `{"title"}`, the sealed agent title                                                                                                                                                                                     | `null`, or 409                                                                                          |
 | `claim-task`      | `id`, `machine`                                                                                                                                                                                                                               | the claimed `Task`, or 409                                                                              |
 | `add-note`        | `id`, `author?`, `kind?`, `body`: `{"body", "preview"?, "suggestion"?}`                                                                                                                                                                       | `null`                                                                                                  |
 | `read-notes`      | `id`                                                                                                                                                                                                                                          | `[Note, ...]`, oldest first                                                                             |
@@ -664,11 +692,13 @@ A resume prompt is built from the `user` notes after the last `agent` note. Two 
 | `set-usage`       | `body`: `{"usage", "index"}`                                                                                                                                                                                                                  | `null`                                                                                                  |
 | `get-agents`      | -                                                                                                                                                                                                                                             | `{"version", "document"}`, or `null`                                                                    |
 | `set-agents`      | `body`: `{"document", "version", "expectedVersion"}`                                                                                                                                                                                          | `null`, or 409                                                                                          |
+| `get-settings`    | -                                                                                                                                                                                                                                             | `{"version", "document"}`, or `null`; the token's own machine                                           |
+| `set-settings`    | `body`: `{"document", "version", "expectedVersion"}`                                                                                                                                                                                          | `null`, or 409                                                                                          |
 | `heartbeat`       | `id`, `body`: `{"lane": string, "borrowed": bool}`                                                                                                                                                                                            | `null`                                                                                                  |
 | `pause`           | `id`, `body`: `{"body", "preview"?}`                                                                                                                                                                                                          | the updated `Task`                                                                                      |
 | `fail`            | `id`, `body`: `{"body", "preview"?}`                                                                                                                                                                                                          | `{"applied": bool, "task": Task}`                                                                       |
 | `stopped`         | `id`, `body`: `{"body", "preview"?}`                                                                                                                                                                                                          | the updated `Task`                                                                                      |
-| `run-inbox`       | `id`                                                                                                                                                                                                                                          | `{"stop": bool, "stopMessage"?: noteId, "messages": [Note]}`                                            |
+| `run-inbox`       | `id`                                                                                                                                                                                                                                          | `{"stop": bool, "stopMessage"?: noteId, "superseded"?: true, "closing"?: true, "messages": [Note]}`     |
 | `ack-messages`    | `id`, `body`: `{"ids": [noteId, ...], "stop"?: bool}`                                                                                                                                                                                         | `null`                                                                                                  |
 | `wait`            | `id`, `body`: `{"body", "preview"?, "wakeAt", "check"}`                                                                                                                                                                                       | the updated `Task`                                                                                      |
 | `wake`            | `id`, `body`: `{"body", "preview"?}`                                                                                                                                                                                                          | `{"applied": bool, "task": Task}`                                                                       |
@@ -698,7 +728,7 @@ A leaked token, with the data key from the same `env` file, controls the whole b
 
 **Leaving `waiting`.** A task that leaves `waiting` for `todo` by a drag or a reply is woken: `woken: true`, and `next` as for `wake`. One that leaves it for another status just loses its wait.
 
-**Leaving `running`.** The task loses `runStartedAt`, `run`, the lane details and the stop request.
+**Leaving `running`.** The task loses `runStartedAt`, `run`, the lane details, the stop request and the marks of a superseded or closing run.
 
 #### Pending messages when a run ends
 
@@ -710,6 +740,10 @@ A run can end while the user's messages are still pending, because the worker ne
 - The server event "Your message reached the agent after its run ended; resuming with it." goes into the thread.
 
 This redirect applies only to a run whose worker has read `run-inbox`. The server remembers that for the run, and the worker reads the inbox once right after the process starts. A worker that never reads the inbox would not put the message into a resume prompt.
+
+**A superseded run.** A run that `supersede-task` marked goes to Todo with `next: fresh` however it ends. The server handles it in the same place, for every way out of Running, and it wins over the redirect above: `update-task` to `needs-me` or `done`, `ask`, `wait`, `pause`, `fail`, `stopped` and the user's Take back. The open question, the wait, the pause, the watches and the stop request go, and the task takes the start time the call gave. Pending messages become replies, and no "reached the agent after its run ended" event is written. The task is not put at the top of Todo. A task leaving Running for Backlog, or closed, would clear the mark and stay where it was put, but neither is possible while a task runs: the browser refuses both. So the mark holds for every exit that exists.
+
+**A closing run.** A run that `close-task` marked goes to Done however it ends, `movedBy: machine`, by the same code and for the same exits as a superseded run: `update-task` to `needs-me` or `done`, `ask`, `wait`, `pause`, `fail`, `stopped` and Take back. The open question, the wait, the pause, the watches and the stop request go. Pending messages become replies, and no "reached the agent after its run ended" event is written. A supersede wins: `supersede-task` on a closing run clears the closing, and `close-task` on a superseded run changes nothing.
 
 For any other run, and for the user's own stops (`stopped`, Take back), the pending notes become plain replies and the task goes where it was going. The next Send & continue carries them.
 
@@ -731,23 +765,25 @@ For any other run, and for the user's own stops (`stopped`, Take back), the pend
 
 Creates a task at the bottom of its status.
 
-| Key                  | Rule                                                                                                                                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                 | The client's, of the safe shape. A taken id is 409, whoever holds it, with the same message.                                                                              |
-| `title`, `input`     | Sealed. An empty input is sealed too.                                                                                                                                     |
-| `status`             | `backlog`, `todo` (the default) or `needs-me`. Anything else is 400: a task gets into `running`, `waiting` and `done` only through `claim-task`, `wait` and a close.      |
-| `priority`           | Defaults to the parent's with a `parentId`, and to `normal` without.                                                                                                      |
-| `model`              | A model name. Defaults to none, which is claude's default. Only for a server that lists `task.model`.                                                                     |
-| `effort`             | `low`, `medium`, `high`, `xhigh` or `max`. Defaults to none, which is claude's default. Only for a server that lists `task.effort`; the CLI refuses to send it otherwise. |
-| `lane`               | A lane name of the shape of a machine name. Defaults to none. Only for a server that lists `task.lane`; the CLI refuses to send it otherwise.                             |
-| `autoDone`           | A boolean, default `false`. Only for a server that lists `task.auto-done`.                                                                                                |
-| `createdBy`          | `intake`, `user` or `agent`. Defaults to `user`.                                                                                                                          |
-| `machine`, `workdir` | Come together and pin the task there. `workdir` is sealed.                                                                                                                |
-| `agent`              | Sealed. Only for a server that lists `task.agent`. The CLI refuses to send it otherwise.                                                                                  |
-| `dedupeKey`          | The blind index of the key (`abh1.…`).                                                                                                                                    |
-| `head`               | The blind index of the sha (`abh1.…`).                                                                                                                                    |
-| `notBefore`          | ISO 8601. Accepted only with status `todo`.                                                                                                                               |
-| `parentId`           | The task this one follows up on.                                                                                                                                          |
+| Key                  | Rule                                                                                                                                                                                                                                              |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                 | The client's, of the safe shape. A taken id is 409, whoever holds it, with the same message.                                                                                                                                                      |
+| `title`, `input`     | Sealed. An empty input is sealed too.                                                                                                                                                                                                             |
+| `titleSet`           | A boolean, default `true`. `false` says `title` is only the prompt's first line, and the agent names the task after its first turn. Only for a server that lists `task.title`; the CLI drops it otherwise. A card of a schedule is always `true`. |
+| `status`             | `backlog`, `todo` (the default) or `needs-me`. Anything else is 400: a task gets into `running`, `waiting` and `done` only through `claim-task`, `wait` and a close.                                                                              |
+| `priority`           | Defaults to the parent's with a `parentId`, and to `normal` without.                                                                                                                                                                              |
+| `model`              | A model name. Defaults to none, which is claude's default. Only for a server that lists `task.model`.                                                                                                                                             |
+| `effort`             | `low`, `medium`, `high`, `xhigh` or `max`. Defaults to none, which is claude's default. Only for a server that lists `task.effort`; the CLI refuses to send it otherwise.                                                                         |
+| `lane`               | A lane name of the shape of a machine name. Defaults to none. Only for a server that lists `task.lane`; the CLI refuses to send it otherwise.                                                                                                     |
+| `autoDone`           | A boolean, default `false`. Only for a server that lists `task.auto-done`.                                                                                                                                                                        |
+| `createdBy`          | `intake`, `user` or `agent`. Defaults to `user`.                                                                                                                                                                                                  |
+| `machine`, `workdir` | Come together and pin the task there. `workdir` is sealed.                                                                                                                                                                                        |
+| `agent`              | Sealed. Only for a server that lists `task.agent`. The CLI refuses to send it otherwise.                                                                                                                                                          |
+| `dedupeKey`          | The blind index of the key (`abh1.…`).                                                                                                                                                                                                            |
+| `group`              | The blind index of the group (`abh1.…`), see [Concurrency groups](#concurrency-groups). Only for a server that lists `task.group`.                                                                                                                |
+| `head`               | The blind index of the sha (`abh1.…`).                                                                                                                                                                                                            |
+| `notBefore`          | ISO 8601. Accepted only with status `todo`.                                                                                                                                                                                                       |
+| `parentId`           | The task this one follows up on.                                                                                                                                                                                                                  |
 
 - **Deduplication.** With a `dedupeKey` that a task already has, nothing is created. The answer is that task with `created: false`.
 - **Proposals.** `createdBy: agent` makes the task a proposal. It lands in `backlog` whatever `status` the draft names. A draft with both `agent` and `createdBy: agent` is 400.
@@ -765,6 +801,7 @@ Changes a task. It needs at least one key besides `expect`.
 | `sessionId` | A UUID, or `null`.                                                                        |
 | `next`      | `fresh` or `resume`.                                                                      |
 | `head`      | A blind index, or `null` to clear it.                                                     |
+| `group`     | A blind index: the group the task moves to. Needs `task.group`. It cannot be cleared.     |
 | `notBefore` | An ISO 8601 time, or `null` to clear it. A time is 409 unless the task ends up in `todo`. |
 | `expect`    | A status the task must have. It is a condition, not a change.                             |
 
@@ -772,6 +809,44 @@ Changes a task. It needs at least one key besides `expect`.
 - **Proposals.** A status change of a proposal is 403.
 - **Questions.** Leaving `needs-me` for `todo` or `done` clears `openQuestion`.
 - **Runs.** With `run`, see [Runs](#runs).
+
+#### `supersede-task`
+
+A newer version of the work of a keyed task arrived: the task starts over with it. It needs the `task.supersede` feature, and the CLI refuses `board schedule --supersede` without it, before it writes anything.
+
+| Key         | Rule                                                                                                             |
+| ----------- | ---------------------------------------------------------------------------------------------------------------- |
+| `head`      | A blind index, as for `update-task`. The task's new head.                                                        |
+| `expect`    | The status the caller saw. Required.                                                                             |
+| `notBefore` | An ISO 8601 time. The task starts then once it is in Todo. For a running task it applies when the run has ended. |
+
+The answer is the task. What happens depends on the status under the lock:
+
+- **`todo`.** The task stays in Todo with the new head and `next: fresh`. An answered, paused or woken task that waited to resume loses that: `pausedAt` and `woken` go, and the next run starts a fresh session.
+- **`waiting`.** The task moves to Todo with the new head and `next: fresh`. The wait, `watches` and `watchStops` go, as for Re-run fresh. It is not a wake: `woken` stays false.
+- **`running`.** The task stays running and takes the new head at once, so the same version again is `same-version` to the CLI. The server sets a stop request as the user's plain Stop does (`stopRequested: true`, no message) and remembers that the run was superseded. When the run ends, see [the redirect when a run ends](#pending-messages-when-a-run-ends). A third version while the run is still stopping changes the head only.
+- **Any other status.** 409. `needs-me` and `done` are requeued with `update-task`, and Backlog is the user's hold.
+
+409 and nothing written when the status differs from `expect`, the task is closed, or it already has this head. The CLI turns a 409 into `exists (changed)`.
+
+The call writes no note. The CLI adds the system note "Superseded by version <v>." with `add-note`, which carries the version text and so must be sealed there.
+
+#### `close-task`
+
+Intake no longer lists the task, and its registration closes whatever the task is doing (`close: "open"`, see [Closing](usage.md#closing)). It needs the `task.close` feature. The CLI falls back to `update-task` for a task in Todo without it.
+
+| Key      | Rule                                 |
+| -------- | ------------------------------------ |
+| `expect` | The status the caller saw. Required. |
+
+The answer is the task. What happens depends on the status under the lock:
+
+- **`todo`, `waiting`, `needs-me`.** The task moves to Done, `movedBy: machine`. The wait, the open question, the pause, `watches` and `watchStops` go.
+- **`running`.** The task stays running. The server sets a stop request as the user's plain Stop does (`stopRequested: true`, no message) and marks the run as closing. When the run ends, it goes to Done, see [the closing run](#pending-messages-when-a-run-ends). The same call again changes nothing. On a run that a newer version superseded it changes nothing at all.
+- **A closed task, or `done`.** The task is returned as it is.
+- **`backlog`.** 409: Backlog is the user's hold.
+
+409 and nothing written when the status differs from `expect`, and for Backlog. The call writes no note. The CLI adds the system note "Closed: no longer listed by intake <name>." with `add-note`, once per task.
 
 #### `configure-task`
 
@@ -820,7 +895,38 @@ On success the server stores the `previous` note and replaces `title` and `input
 
 This is the one command where a machine stores a note of the user's. `add-note` still refuses `author: "user"`. The server cannot tell the user from an agent that holds the token, so the CLI is what keeps an agent out: it refuses `board task set prompt` inside a board run. See [Encryption](encryption.md#what-the-bindings-stop), "Editing a prompt".
 
-The browser makes the same change with `tasks.edit`.
+The browser makes the same change with `tasks.edit`. `titleSet` is whether the new title is the user's own; absent counts as `true`, which is what a client without `task.title` means. It clears `agentTitle`.
+
+#### `rename-task`
+
+The user's new title for a task in any status, in one atomic step. It needs the `task.title` feature, and the CLI refuses without it.
+
+| Key        | Rule                                                                                                                                          |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `title`    | Sealed under the task's own row as the user's (`<origin>`, which is the schedule for a card of one).                                          |
+| `titleSet` | `true` for a title the user wrote, `false` to hand the naming back to the agent: `title` is then the prompt's first line, made by the client. |
+| `note`     | A `{"body", "preview"?}` note input: the old title as a note of the `user`'s, kind `event`, which runs never receive.                         |
+
+It works in every status, running and closed included, for a task of any creator, a proposal and a card of a schedule too. The status, position, session and prompt stay. It sets `titleSet` as asked and clears `agentTitle`. A `titleSet: false` on a card of a schedule is 409: the schedule owns its title.
+
+This is the second place where a machine stores a note of the user's. The CLI refuses `board task set title` inside a board run. The browser makes the same change with `tasks.rename`.
+
+#### `set-title`
+
+The title the agent wrote for its task. It needs the `task.title` feature.
+
+| Key     | Rule                                                                                                            |
+| ------- | --------------------------------------------------------------------------------------------------------------- |
+| `title` | Sealed under `task:<id>:agent`, field `title`. The client checks that it is one line of at most 100 characters. |
+| `run`   | The run that wrote it, as in other calls of a run.                                                              |
+
+The server stores it once. It is refused with 409 when:
+
+- the task's `titleSet` is `true`,
+- `agentTitle` is set already (a rename clears it, so the agent may write another one then),
+- the task is running in another run than `run`.
+
+The call must also come from the machine that last ran the task (409 otherwise). The agent usually ends its status before the turn that the title is written after, so a task that no longer runs accepts the title: no run id is left to check then. The worker sends it from a background call after the first turn of a run, see [Workers](workers.md#titles-the-agent-writes).
 
 #### `claim-task`
 
@@ -954,10 +1060,10 @@ The user's Stop adds an id to `watchStops` through the browser (`tasks.stopWatch
 The directory list, as advice for the New task form's Working directory field. The machine's own `config.json` is what workers enforce.
 
 ```json
-{ "dirs": [{ "path": "/abs/path", "label": "Board" }] }
+{ "dirs": [{ "path": "/abs/path", "label": "Board", "default": true, "lane": "reviews" }] }
 ```
 
-`label` is there only when the directory has one.
+`label` is there only when the machine's [settings](#machine-settings) give the directory one, `default` (always `true`) only on the default directory, and `lane` only on a directory whose lane the settings have. `repo` and `ciIgnore` are never sent. A reader keeps a `label` or `lane` that is a safe one and drops it otherwise, and ignores keys it does not know, so an older browser reads the new fields as nothing.
 
 A CLI sends the list when `config.json` has a `dirs` key: at the start of a dispatch tick, and after a `board dirs` change.
 
@@ -971,7 +1077,14 @@ The machine's skills and models, as advice for completing `/skill` in a prompt o
   "models": [{ "value": "…", "label": "…", "description": "…" }],
   "skills": [{ "name": "…", "description": "…", "argumentHint": "…" }],
   "dirs": { "/abs/path": [{ "name": "…" }] },
-  "agents": { "version": 4, "hashes": { "reviewer": "<64 hex>" }, "replaced": ["reviewer"] }
+  "agents": {
+    "version": 4,
+    "hashes": { "reviewer": "<64 hex>" },
+    "replaced": ["reviewer"],
+    "errors": { "broken": "…" }
+  },
+  "settings": { "applied": 3, "error": "…" },
+  "autoUpdate": "incompatible"
 }
 ```
 
@@ -980,7 +1093,8 @@ The machine's skills and models, as advice for completing `/skill` in a prompt o
 - The caps are 50 models, 500 skills, 200 directories and 200 skills in one directory.
 - A skill name is letters, digits and `_ . : -`, starts with a letter or digit, and has at most 100 characters.
 - A description is one line of at most 200 characters, and an argument hint of at most 100.
-- `agents` is what the machine has of the agents: the version of the [shared agents](#shared-agents) it applied (`null` for none), the hash of every agent it has, wherever defined, and the names whose local definition an apply moved aside. At most 500 agents. A CLI from before shared agents leaves the key out; one of the wrong shape loses only that key.
+- `agents` is what the machine has of the agents: the version of the [shared agents](#shared-agents) it applied (`null` for none), the hash of every agent it has, wherever defined, and the names whose local definition an apply moved aside. `errors` names the agents the machine defines and cannot use, each with the same generic reason and nothing of the definition or of the local error message, and is left out when there are none. At most 500 agents. A CLI from before shared agents leaves the key out; one of the wrong shape loses only that key.
+- `settings` is what the machine did with its [settings](#machine-settings): the version it applies (`null` for none, so it runs on the defaults) and, in `error`, why it did not apply a newer one (one clean line of at most 300 characters). `autoUpdate` is the machine's local update policy (`incompatible`, `always` or `never`). Both are for the browser's read-only view of a machine, and a CLI before machine settings leaves them out. Neither the definition of an agent, nor `repo`, nor `ciIgnore` is ever in the catalogue.
 
 A reader opens it with `parseMachineCatalog` in `packages/shared/src/catalog.mts`. It drops an entry of the wrong shape and keeps the rest. A list over its cap makes the whole document unreadable. It ignores other keys, so a later CLI can add some.
 
@@ -1043,6 +1157,45 @@ Compare-and-set. The server stores the document only while its stored version is
 
 Only the CLI writes the document (`board agents push`, `board agents rm --board`); the browser never writes it. The browser reads it with `agents.shared`, a call of its own outside the machine API: `{"version", "document", "pushedAt"}` of the user's row, or `null`. It opens the document under `agents:v<version>` as a machine does and computes each agent's hash to compare with the hashes in the machines' catalogues (`machines.catalogs`). There is no browser call that writes it. Export and import of the account carry the row as the table `shared_agents`; an import into a board that has its own keeps the board's.
 
+### Machine settings
+
+The tuning of one machine: its lanes and their slots, the three time limits, its usage limits and the label of each of its directories (see [Machine settings on the board](setup.md#machine-settings-on-the-board)). One sealed document per machine, bound to the machine and its version. They are the one document of this section that a machine reads back, and that decides what it does.
+
+```json
+{
+  "version": 3,
+  "lanes": { "general": { "slots": 3, "default": true }, "reviews": { "slots": 2 } },
+  "pauseAfterMinutes": 5,
+  "inactivityMinutes": 15,
+  "maxRunHours": 6,
+  "usageLimits": { "fiveHour": 80, "sevenDay": 90, "priority": "urgent" },
+  "labels": { "/abs/path": "Board" }
+}
+```
+
+- The document is sealed as `machine.settings` with the context `machine:<name>:settings:v<version>` (see [Encryption](encryption.md#the-machine-settings)), and the same `version` is inside it. The server keeps `version` in the clear beside it, so a tick compares versions without opening anything, and it can neither hand an old document out as a newer one nor move one to another machine.
+- A key left out takes its default; a key that is not listed (a `cwd` in a lane included) is refused when a CLI writes it and ignored with a warning when a machine opens it, so a newer CLI can add keys. Lanes are 1 to 20 with at most one `default`, `slots` and the time limits whole numbers from 1, `usageLimits` percents from 1 to 100 with a `priority` of `urgent`, `high` or `normal`, and a label 1 to 64 characters keyed by an absolute path (at most 200). The checks are `parseMachineSettings` in `packages/shared/src/machine-settings-document.mts`, which the browser runs as well. A document that fails them is unreadable, and the machine keeps its last version.
+- At most 512 KiB. The server checks only that the document is a sealed value of that size.
+- The version is a counter from 1 that only goes up, one per save.
+
+#### `get-settings`
+
+No body. The answer is `{"version": 3, "document": "abe1.…"}`, or `null` when the board holds none for the machine. **The token's own machine only:** the machine is the token's and no key names another, so a token cannot read another machine's document.
+
+#### `set-settings`
+
+```json
+{ "document": "abe1.…", "version": 4, "expectedVersion": 3 }
+```
+
+Compare-and-set, as `set-agents` is: the server stores the document only while its stored version is still `expectedVersion` (`0` when it holds none), and the new version is `expectedVersion + 1`. It writes the token's own machine only.
+
+- 400 for a `version` that is not `expectedVersion + 1` (a first save, `expectedVersion` 0, may carry any version from 1, so a machine whose board lost the document can save its copy above the version it applied), an `expectedVersion` below 0, a document that is not a sealed value or is too long, and any other key.
+- 409 when the stored version moved on, because another save came first (another command, or the browser's `machines.settings.set`). `board config set` then says to run it again.
+- It sends the `tasks` event, so the machine's tick applies the settings at once.
+
+The CLI writes it for `board config set`, `unset` and `edit --board` and `board dirs set label`, which are refused inside a run, and for the one-time import of `config.json` (`expectedVersion` 0; on a 409 the CLI takes the board's document). The tick fetches the document when `settingsVersion` is above the version it applied, opens it under its own name and that version, checks it, writes `settings.board.json` and applies it; a document that does not open, fails the checks or is not newer is not applied. The browser reads and writes the documents of any of the user's machines with `machines.settings.get` and `machines.settings.set` (`{machine}`, and for `set` also `document`, `version` and `expectedVersion`), calls of their own outside the machine API; `get` answers `{"version", "document", "updatedAt"}` or `null`, `set` is compare-and-set with a `CONFLICT` for a lost race and `NOT_FOUND` for a machine the user does not have. The settings go with the machine row, survive a new token for the same name, and are carried by export and import of the account as the table `machine_settings`; an import keeps the board's own document for a machine.
+
 ### Run control
 
 #### `heartbeat`
@@ -1059,7 +1212,7 @@ In one step, if the task is still `running` on the token's machine and not close
 
 #### `stopped`
 
-The worker ended the run on the user's request, with nothing to carry on with. It needs the `run-inbox` feature and follows the rule of `run-inbox`.
+The worker ended the run on a stop request (the user's, or a supersede's), with nothing to carry on with. It needs the `run-inbox` feature and follows the rule of `run-inbox`.
 
 It adds the sealed note as a `system` event, moves the task to `needs-me` as the user asked, and clears the stop request. It is exempt from the [redirect for pending messages](#pending-messages-when-a-run-ends).
 
@@ -1075,6 +1228,8 @@ Returns the user's stop request and the messages not yet handed to the agent, ol
 - `stop` is true while the user's stop request stands.
 - With `stopMessage`, the id of one of `messages`, the request is Stop & send. The worker interrupts, hands over all the messages, and the run carries on.
 - Without `stopMessage` the stop is plain. The worker interrupts, ends the run and hands nothing over, so earlier pending messages stay pending.
+- `superseded: true` says the run was superseded (`supersede-task`), so the stop came from a newer version of the task, not from the user. It stays set after `ack-messages` acknowledges the stop, until the task leaves `running`. The worker then writes "Stopped: a newer version superseded this run." with `stopped` instead of "Stopped by you.". The field is absent otherwise and from a server without the `run-inbox.superseded` feature, and a worker treats a missing field as a stop by the user.
+- `closing: true` says `close-task` closed the task while it runs, so the stop came from the task being closed, not from the user. It stays set after `ack-messages` acknowledges the stop, until the task leaves `running`, and is absent while a newer version superseded the run. The worker then writes "Stopped: the task was closed (its intake item went away)." with `stopped`. A server without `task.close` never sends it, and a worker that does not know it says "Stopped by you.".
 
 The worker reads the inbox on every watch tick and whenever the event stream says tasks changed. It answers with `ack-messages`.
 

@@ -162,3 +162,45 @@ test('the agents part carries the applied version, a hash per agent and the repl
   );
   assert.ok(parseMachineCatalog({ models: [], agents: 'x' }) !== undefined, 'a broken agents part loses only itself');
 });
+
+test('the agent errors, the settings status and the update policy are part of the document, and lose only themselves when broken', () => {
+  const catalog: MachineCatalog = {
+    models: [],
+    skills: [],
+    dirs: {},
+    agents: { version: null, hashes: {}, replaced: [], errors: { writer: 'agents.writer has no key "tool"' } },
+    settings: { applied: 3, error: 'the board settings v4 are refused' },
+    autoUpdate: 'always',
+  };
+  assert.equal(catalogProblem(catalog), undefined);
+  assert.deepEqual(parseMachineCatalog(JSON.parse(machineCatalogJson(catalog))), catalog);
+  assert.match(
+    machineCatalogJson(catalog),
+    /"settings":\{"applied":3,"error":"the board settings v4 are refused"\},"autoUpdate":"always"\}$/,
+  );
+  const none = parseMachineCatalog({ models: [], settings: { applied: null }, autoUpdate: 'never' });
+  assert.deepEqual(none?.settings, { applied: null });
+  assert.equal(none?.autoUpdate, 'never');
+  for (const settings of [{ applied: 0 }, { applied: 'x' }, 'x', { error: 'no applied' }])
+    assert.equal(parseMachineCatalog({ models: [], settings })?.settings, undefined, JSON.stringify(settings));
+  assert.equal(parseMachineCatalog({ models: [], autoUpdate: 'sometimes' })?.autoUpdate, undefined);
+  const hash = 'a'.repeat(64);
+  const kept = parseMachineCatalog({
+    models: [],
+    agents: {
+      version: 1,
+      hashes: { ok: hash },
+      replaced: [],
+      errors: { ok: 'fine', 'Bad Name': 'x', other: 'a\nb', third: 5 },
+    },
+  });
+  assert.deepEqual(kept?.agents?.errors, { ok: 'fine' });
+  assert.equal(
+    parseMachineCatalog({ models: [], agents: { version: 1, hashes: {}, replaced: [] } })?.agents?.errors,
+    undefined,
+  );
+  assert.equal(
+    catalogProblem({ ...catalog, settings: { applied: 1, error: 'a\nb' } })?.includes('not of its shape'),
+    true,
+  );
+});

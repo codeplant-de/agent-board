@@ -29,6 +29,7 @@ const blindIndex = (table: string, column: string): SealedColumn => ({
 
 export const SEALED_COLUMNS: readonly SealedColumn[] = [
   envelope('task', 'title'),
+  envelope('task', 'agent_title'),
   envelope('task', 'input'),
   envelope('task', 'workdir'),
   envelope('task', 'home_workdir'),
@@ -41,10 +42,12 @@ export const SEALED_COLUMNS: readonly SealedColumn[] = [
   blindIndex('machine', 'catalog_index'),
   envelope('machine', 'usage'),
   blindIndex('machine', 'usage_index'),
+  envelope('machine_settings', 'document'),
   envelope('shared_agents', 'document'),
   envelope('link_rules', 'document'),
   blindIndex('task', 'dedupe_key'),
   blindIndex('task', 'head'),
+  blindIndex('task', 'group_index'),
   envelope('schedule', 'title'),
   envelope('schedule', 'input'),
   envelope('schedule', 'workdir'),

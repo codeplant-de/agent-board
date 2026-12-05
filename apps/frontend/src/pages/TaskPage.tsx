@@ -14,7 +14,6 @@ import {
   Spoiler,
   Stack,
   Text,
-  Title,
 } from '@mantine/core';
 import { modals } from '@mantine/modals';
 import { IconCornerDownRight, IconGitFork, IconLockOff, IconTerminal2, IconX } from '@tabler/icons-react';
@@ -24,6 +23,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ActionPanel } from '../components/ActionPanel';
 import { ForkModal } from '../components/ForkModal';
 import { EditTaskPrompt } from '../components/EditPrompt';
+import { RenameTitle } from '../components/RenameTitle';
 import { WatchList } from '../components/WatchList';
 import { Markdown } from '../components/Markdown';
 import { PriorityPicker } from '../components/PriorityPicker';
@@ -55,6 +55,22 @@ function HeldNotice({ scheduleId }: { scheduleId: string }) {
     <Text size="sm" c="dimmed">
       Waits for a free slot: its schedule runs{limit === null ? ' only a limited number of cards' : ` at most ${limit}`}{' '}
       at once. It starts when one of them finishes or leaves Running and Waiting.
+    </Text>
+  );
+}
+
+/** Why a card in Todo is not started although it is due: another task of its concurrency group is Running, Waiting, asking or waiting in Todo to resume. */
+function GroupHeldNotice({ holderId }: { holderId: string }) {
+  const trpc = useTRPC();
+  const holder = useQuery({ ...trpc.tasks.get.queryOptions({ id: holderId }), refetchInterval: POLL_MS });
+  return (
+    <Text size="sm" c="dimmed">
+      Waits for{' '}
+      <Anchor component={Link} to={`/t/${holderId}`} size="sm">
+        {holder.data?.task.title ?? holderId}
+      </Anchor>{' '}
+      in the same group: tasks of a group never run at the same time. It starts when that task finishes, stops asking or
+      has run.
     </Text>
   );
 }
@@ -126,9 +142,7 @@ function TaskView({ id }: { id: string }) {
         </Breadcrumbs>
 
         <Stack gap="xs">
-          <Title order={3} className="wrap-anywhere">
-            {task.title}
-          </Title>
+          <RenameTitle task={task} />
           <Group gap="xs">
             <Badge color={STATUS_COLOR[task.status]}>{task.closed ? 'Closed' : STATUS_LABEL[task.status]}</Badge>
             <PriorityPicker
@@ -233,7 +247,10 @@ function TaskView({ id }: { id: string }) {
           )}
         </Stack>
 
-        {task.status === 'todo' && task.held === true && task.scheduleId !== null && (
+        {task.status === 'todo' && task.held === true && task.heldBy !== undefined && (
+          <GroupHeldNotice holderId={task.heldBy} />
+        )}
+        {task.status === 'todo' && task.held === true && task.heldBy === undefined && task.scheduleId !== null && (
           <HeldNotice scheduleId={task.scheduleId} />
         )}
 
