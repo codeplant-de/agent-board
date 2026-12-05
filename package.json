@@ -2,6 +2,7 @@
   "name": "agent-board",
   "version": "0.2.0",
   "private": true,
+  "license": "AGPL-3.0-only",
   "packageManager": "pnpm@11.28.9",
   "type": "module",
   "engines": {

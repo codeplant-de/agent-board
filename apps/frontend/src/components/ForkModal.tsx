@@ -17,7 +17,7 @@ interface Props {
 export function ForkModal({ opened, onClose, parent }: Props) {
   const trpc = useTRPC();
   const navigate = useNavigate();
-  const [title, setTitle] = useState(`Fork of ${parent.title}`);
+  const [title, setTitle] = useState(parent.titleBy === 'agent' ? '' : `Fork of ${parent.title}`);
   const [input, setInput] = useState('');
   const fork = useMutation(trpc.tasks.fork.mutationOptions());
   const problem = forkProblem(parent);

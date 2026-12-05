@@ -21,6 +21,7 @@ import {
   parseClientVersion,
   parseHeartbeat,
   parseSchedulePatch,
+  parseWireAgentTitle,
   parseWireAsk,
   parseWireCatalog,
   parseWireDirs,
@@ -32,11 +33,15 @@ import {
   parseWireWatches,
   parseWireWatchStopAck,
   parseWirePromptEdit,
+  parseWireRename,
   parseWireScheduleDraft,
   parseWireSetAgents,
+  parseWireSetMachineSettings,
   parseWireScheduleEdit,
   parseWireTaskConfig,
   parseWireTaskDraft,
+  parseWireClose,
+  parseWireSupersede,
   parseWireTaskPatch,
   parseWireTranscriptBatch,
   parseWireUsage,
@@ -64,10 +69,10 @@ import {
   setMachineDirs,
   setMachineUsage,
 } from './services/machines';
+import { heldTasks } from './services/groups';
 import {
   addSchedule,
   editSchedule,
-  heldTaskIds,
   listSchedules,
   removeSchedule,
   setPaused,
@@ -75,6 +80,7 @@ import {
   updateSchedule,
 } from './services/schedules';
 import type { ScheduleUpdate } from './services/schedules';
+import { getMachineSettings, machineSettingsVersion, setMachineSettings } from './services/machineSettings';
 import { getSharedAgents, setSharedAgents, sharedAgentsVersion } from './services/sharedAgents';
 import { appendTranscript } from './services/transcripts';
 import {
@@ -86,6 +92,7 @@ import {
   claimTask,
   configureTask,
   editPrompt,
+  renameTask,
   failTask,
   getTask,
   heartbeat,
@@ -98,11 +105,14 @@ import {
   removePr,
   countTaskNotes,
   listTaskPrs,
+  setAgentTitle,
   setPr,
   setPrState,
   setPrStates,
   setWatches,
   stopped,
+  closeTask,
+  supersedeTask,
   toNote,
   toTask,
   updateTask,
@@ -199,7 +209,7 @@ async function handleMachineCall(
     visible.one(
       toTask(row, (await listTaskPrs(db, [row.id])).get(row.id), {
         noteCount: (await countTaskNotes(db, [row.id])).get(row.id) ?? 0,
-        held: (await heldTaskIds(db, [row])).has(row.id),
+        held: (await heldTasks(db, [row])).get(row.id),
       }),
       'task',
     );
@@ -218,6 +228,7 @@ async function handleMachineCall(
         catalogIndex: await machineCatalogIndex(db, machine),
         usageIndex: await machineUsageIndex(db, machine),
         agentsVersion: await sharedAgentsVersion(db),
+        settingsVersion: await machineSettingsVersion(db, machine),
         ...(config.cliVersion === null ? {} : { cli: config.cliVersion }),
       };
     case 'list-tasks': {
@@ -230,10 +241,10 @@ async function handleMachineCall(
         db,
         rows.map(({ id }) => id),
       );
-      const held = await heldTaskIds(db, rows);
+      const held = await heldTasks(db, rows);
       return visible.only(
         rows.map((row) =>
-          toTask(row, prs.get(row.id), { noteCount: noteCounts.get(row.id) ?? 0, held: held.has(row.id) }),
+          toTask(row, prs.get(row.id), { noteCount: noteCounts.get(row.id) ?? 0, held: held.get(row.id) }),
         ),
       );
     }
@@ -256,16 +267,37 @@ async function handleMachineCall(
           runOf(body),
         ),
       );
+    case 'supersede-task': {
+      const { head, expect, notBefore } = parsed(() => parseWireSupersede(body['body']));
+      return task(await supersedeTask(db, idOf(body, 'task'), { head, expect, notBefore }));
+    }
+    case 'close-task':
+      return task(
+        await closeTask(
+          db,
+          idOf(body, 'task'),
+          parsed(() => parseWireClose(body['body'])),
+        ),
+      );
     case 'configure-task': {
       const { place, ...config } = parsed(() => parseWireTaskConfig(body['body']));
       // A machine pins a task to itself only: the token names the machine, never the body.
       const pinned = place === undefined ? {} : { place: place === null ? null : { machine, workdir: place.workdir } };
       return task(await configureTask(db, idOf(body, 'task'), { ...config, ...pinned }, machine));
     }
-    // The one place a machine stores a note of the user's: the user's own CLI edits a prompt, and refuses to inside a run.
+    // The only places a machine stores a note of the user's: the user's own CLI edits a prompt or renames, and refuses to inside a run.
     case 'edit-prompt': {
       const edit = parsed(() => parseWirePromptEdit(body['body']));
       return task(await editPrompt(db, { taskId: idOf(body, 'task'), ...edit, by: machine }));
+    }
+    case 'rename-task': {
+      const rename = parsed(() => parseWireRename(body['body']));
+      return task(await renameTask(db, { taskId: idOf(body, 'task'), ...rename, by: machine }));
+    }
+    case 'set-title': {
+      const { title } = parsed(() => parseWireAgentTitle(body['body']));
+      await setAgentTitle(db, { taskId: idOf(body, 'task'), title, machine, run: runOf(body) });
+      return null;
     }
     case 'claim-task': {
       const id = idOf(body, 'task');
@@ -359,6 +391,18 @@ async function handleMachineCall(
         parsed(() => parseWireSetAgents(body['body'])),
       );
       return null;
+    // Only the calling machine's own document: the machine is the token's, never a name in the request.
+    case 'get-settings':
+      return getMachineSettings(db, machine).then((stored) =>
+        stored === null ? null : { version: stored.version, document: stored.document },
+      );
+    case 'set-settings':
+      await setMachineSettings(
+        db,
+        machine,
+        parsed(() => parseWireSetMachineSettings(body['body'])),
+      );
+      return null;
     case 'ask': {
       const asked = parsed(() => parseWireAsk(body['body']));
       await ask(db, idOf(body, 'task'), asked, machine, runOf(body));
@@ -396,6 +440,8 @@ async function handleMachineCall(
       return {
         stop: inbox.stop,
         ...(inbox.stopMessage === undefined ? {} : { stopMessage: inbox.stopMessage }),
+        ...(inbox.superseded ? { superseded: true } : {}),
+        ...(inbox.closing ? { closing: true } : {}),
         messages: visible.only(inbox.messages.map(toNote)).map(serializeWireNote),
       };
     }
@@ -462,8 +508,12 @@ function updateOf(settings: WireScheduleSettings): Omit<ScheduleUpdate, 'id' | '
 const DISPATCH_WRITES = new Set([
   'add-task',
   'update-task',
+  'supersede-task',
+  'close-task',
   'configure-task',
   'edit-prompt',
+  'rename-task',
+  'set-title',
   'claim-task',
   'add-note',
   'set-pr',
@@ -481,6 +531,8 @@ const DISPATCH_WRITES = new Set([
   'remove-schedule',
   // Every machine applies a pushed document on its next tick; this makes that tick now.
   'set-agents',
+  // The slots and time limits of a machine apply from its next tick.
+  'set-settings',
 ]);
 
 export interface MachineApiOptions {

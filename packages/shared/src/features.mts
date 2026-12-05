@@ -36,6 +36,12 @@ export const ADDED_SERVER_FEATURES = [
   'schedule.update',
   'agents.shared',
   'task.effort',
+  'task.title',
+  'task.supersede',
+  'run-inbox.superseded',
+  'task.group',
+  'task.close',
+  'machine.settings',
   'task.icon',
 ] as const;
 
@@ -74,6 +80,12 @@ export const SERVER_FEATURE_LABELS: Record<ServerFeature, string> = {
   'schedule.update': 'changing every setting of a schedule',
   'agents.shared': 'agent definitions held on the board',
   'task.effort': 'choosing an effort level',
+  'task.title': 'renaming a task and agent-written titles',
+  'task.supersede': 'superseding',
+  'run-inbox.superseded': 'telling a stop by a newer version from a stop by you',
+  'task.group': 'concurrency groups',
+  'task.close': 'closing a task whatever it is doing',
+  'machine.settings': 'machine settings held on the board',
   'task.icon': 'task icons',
   wait: 'waiting',
 };

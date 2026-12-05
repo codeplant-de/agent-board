@@ -85,6 +85,8 @@ export interface TaskShapes {
   parentId: string | null;
   /** The task this one was forked from; absent for any other task. */
   forkOf?: string;
+  /** The member of the task's concurrency group it waits for; absent when it waits for nothing of its group. */
+  heldBy?: string;
   // The fields that did not have the shape the board promises, for the page to say so.
   invalid: string[];
 }
@@ -106,6 +108,7 @@ export function checkTaskShapes(wire: {
   scheduleId: string | null;
   parentId?: string | null;
   forkOf?: string | null;
+  heldBy?: string | null;
 }): TaskShapes {
   safeId(wire.id, 'task id');
   const status = guarded(wire.status, isStatus, NEUTRAL_STATUS);
@@ -155,6 +158,7 @@ export function checkTaskShapes(wire: {
     scheduleId: safeNullableId(wire.scheduleId, 'schedule id'),
     parentId: safeNullableId(wire.parentId, 'parent id'),
     ...(wire.forkOf == null ? {} : { forkOf: safeId(wire.forkOf, 'fork id') }),
+    ...(wire.heldBy == null ? {} : { heldBy: safeId(wire.heldBy, 'held-by id') }),
     invalid: fields.filter(([, { invalid }]) => invalid).map(([name]) => name),
   };
 }

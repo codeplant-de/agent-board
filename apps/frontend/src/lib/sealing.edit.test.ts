@@ -13,6 +13,7 @@ const keys = await deriveKeys(
 const target = (overrides: Partial<EditTarget> = {}): EditTarget => ({
   id: 'task0001',
   title: 'Old title',
+  titleSet: true,
   input: 'Old prompt',
   createdBy: 'user',
   scheduleId: null,
@@ -66,6 +67,23 @@ describe('sealEdit', () => {
     const row: RowRef = { kind: 'task', id: 'task0001', createdBy: 'user', scheduleId: null, forkOf: null };
     expect((await opened(row, sealed)).title).toBe('Fix the export');
     await expect(sealEdit(keys, { target: target(), title: 't', input: '  ' })).rejects.toThrow(InputError);
+  });
+
+  it('a title that is changed is the user’s; an empty one, or an unnamed task’s title left as it was, stays the agent’s to write', async () => {
+    const row: RowRef = { kind: 'task', id: 'task0001', createdBy: 'user', scheduleId: null, forkOf: null };
+    const named = await sealEdit(keys, { target: target(), title: 'Typed', input: 'Fix it\nmore' });
+    expect(named.titleSet).toBe(true);
+    expect((await opened(row, named)).title).toBe('Typed');
+    const same = await sealEdit(keys, { target: target(), title: 'Old title', input: 'b' });
+    expect(same.titleSet).toBe(true);
+    const cleared = await sealEdit(keys, { target: target(), title: ' ', input: 'Fix it\nmore' });
+    expect(cleared.titleSet).toBe(false);
+    expect((await opened(row, cleared)).title).toBe('Fix it');
+    const unnamed = target({ titleSet: false, title: 'Old prompt' });
+    const kept = await sealEdit(keys, { target: unnamed, title: 'Old prompt', input: 'New first line' });
+    expect([kept.titleSet, (await opened(row, kept)).title]).toEqual([false, 'New first line']);
+    const typed = await sealEdit(keys, { target: unnamed, title: 'Mine', input: 'New first line' });
+    expect([typed.titleSet, (await opened(row, typed)).title]).toEqual([true, 'Mine']);
   });
 
   it('refuses a task that is not the user’s or that cannot be read, since the old text could not be kept', async () => {

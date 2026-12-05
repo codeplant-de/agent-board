@@ -1441,6 +1441,29 @@ test('a stop with nothing to say ends the run and, once it ended, puts the task 
   assert.equal(backend.tasks[0]?.status, 'needs-me');
 });
 
+test('a stop from a newer version of the task says so in its note, not that the user stopped it', async () => {
+  const { channel, backend } = await runWith(async ({ watch, backend }) => {
+    backend.inboxes.set('w1', { stop: true, superseded: true, messages: [] });
+    await watch.tick();
+    await settle();
+  });
+  assert.deepEqual(channel.calls, ['interrupt', 'end']);
+  assert.ok(backend.writes.includes('ack w1:  stop'));
+  assert.ok(backend.writes.includes('stopped w1: Stopped: a newer version superseded this run.'));
+  assert.ok(!backend.writes.includes('stopped w1: Stopped by you.'));
+});
+
+test('a stop from close-task says the task was closed, not that the user stopped it', async () => {
+  const { channel, backend } = await runWith(async ({ watch, backend }) => {
+    backend.inboxes.set('w1', { stop: true, closing: true, messages: [] });
+    await watch.tick();
+    await settle();
+  });
+  assert.deepEqual(channel.calls, ['interrupt', 'end']);
+  assert.ok(backend.writes.includes('stopped w1: Stopped: the task was closed (its intake item went away).'));
+  assert.ok(!backend.writes.includes('stopped w1: Stopped by you.'));
+});
+
 test('a plain stop ends the run and hands nothing over: earlier messages stay pending', async () => {
   const earlier = userMessage('an earlier thought');
   const { channel, backend } = await runWith(async ({ watch, backend }) => {
@@ -2350,4 +2373,70 @@ test('events are not handed over once a pause was requested or the task left Run
     assert.equal(await watch.onTurnEnd?.(), undefined);
     assert.equal(deps.watches.events('w1').length, 1);
   });
+});
+
+test('the first turn of a task its user left unnamed starts a title in the background, which the worker awaits before it ends', async () => {
+  const { deps, backend, calls } = setup({ exitCode: 0, signal: null });
+  Object.assign(backend.tasks[0]!, { titleSet: false, titleBy: 'default' });
+  const asked: string[] = [];
+  let release: () => void = () => undefined;
+  deps.spawnTitle = async (call) => {
+    asked.push(call.input);
+    await new Promise<void>((resolve) => (release = resolve));
+    return { exitCode: 0, stdout: 'Run the selftest\n', stderr: '', timedOut: false };
+  };
+  let handedBack = false;
+  deps.run = async (_invocation, _taskId, _env, _watch, onLine) => {
+    onLine(JSON.stringify({ type: 'result', result: 'Done with the first turn', is_error: false }));
+    onLine(JSON.stringify({ type: 'result', result: 'A second turn', is_error: false }));
+    backend.tasks[0]!.status = 'needs-me';
+    return { exitCode: 0, signal: null };
+  };
+  const finished = runWorker(deps, 'w1').then(() => {
+    handedBack = true;
+  });
+  await settle();
+  assert.equal(handedBack, false, 'the worker waits for the title');
+  assert.equal(asked.length, 1);
+  assert.ok(asked[0]?.includes('/selftest go') && asked[0].includes('Done with the first turn'));
+  release();
+  await finished;
+  assert.ok(backend.writes.includes('set-title w1: Run the selftest'));
+  assert.ok(calls.includes('append w1: the agent named the task: Run the selftest'));
+  assert.equal(backend.tasks[0]?.title, 'Run the selftest');
+});
+
+test('a title that cannot be written fails nothing: the run ends as it would, and the log says why', async () => {
+  const { deps, backend, calls } = setup({ exitCode: 0, signal: null });
+  Object.assign(backend.tasks[0]!, { titleSet: false, titleBy: 'default' });
+  deps.spawnTitle = async () => ({ exitCode: 1, stdout: '', stderr: 'not logged in', timedOut: false });
+  deps.run = async (_invocation, _taskId, _env, _watch, onLine) => {
+    onLine(JSON.stringify({ type: 'result', result: 'Done', is_error: false }));
+    backend.tasks[0]!.status = 'needs-me';
+    return { exitCode: 0, signal: null };
+  };
+  await runWorker(deps, 'w1');
+  assert.ok(calls.some((line) => line.startsWith('append w1: no title: claude exited with 1')));
+  assert.ok(!backend.writes.some((w) => w.startsWith('fail w1') || w.startsWith('set-title')));
+});
+
+test('a task the user named, and a worker without a title call, write no title', async () => {
+  for (const named of [true, false]) {
+    const { deps, backend } = setup({ exitCode: 0, signal: null });
+    if (!named) Object.assign(backend.tasks[0]!, { titleSet: false, titleBy: 'default' });
+    let called = false;
+    if (named)
+      deps.spawnTitle = async () => {
+        called = true;
+        return { exitCode: 0, stdout: 'x', stderr: '', timedOut: false };
+      };
+    deps.run = async (_invocation, _taskId, _env, _watch, onLine) => {
+      onLine(JSON.stringify({ type: 'result', result: 'Done', is_error: false }));
+      backend.tasks[0]!.status = 'needs-me';
+      return { exitCode: 0, signal: null };
+    };
+    await runWorker(deps, 'w1');
+    assert.equal(called, false);
+    assert.ok(!backend.writes.some((w) => w.startsWith('set-title')));
+  }
 });

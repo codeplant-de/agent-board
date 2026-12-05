@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import {
   appUsers,
   machines,
+  machineSettings,
   notes,
   schedules,
   sharedAgents,
@@ -138,6 +139,9 @@ async function seed(owner = 'jascha'): Promise<{ token: string }> {
       .set({ dirs: SEALED, dirsIndex: BLIND, lastSeenAt: new Date() })
       .where(eq(machines.name, 'laptop')),
   );
+  await asOwner(db, owner, (tx) =>
+    tx.insert(machineSettings).values({ machine: 'laptop', version: 4, document: SEALED }),
+  );
   await asOwner(db, owner, (tx) => tx.insert(sharedAgents).values({ version: 3, document: SEALED }));
   await asOwner(db, owner, (tx) => tx.insert(linkRules).values({ version: 2, document: SEALED }));
   return { token };
@@ -149,6 +153,7 @@ const countsOf = async (owner: string) => {
       (select count(*) from task where owner = ${owner}) + (select count(*) from schedule where owner = ${owner}) +
       (select count(*) from note where owner = ${owner}) + (select count(*) from task_pr where owner = ${owner}) +
       (select count(*) from machine where owner = ${owner}) + (select count(*) from transcript_run where owner = ${owner}) +
+      (select count(*) from machine_settings where owner = ${owner}) +
       (select count(*) from shared_agents where owner = ${owner}) +
       (select count(*) from link_rules where owner = ${owner}) +
       (select count(*) from transcript_event where owner = ${owner})
@@ -166,6 +171,7 @@ describe('account.summary', () => {
       notes: 3,
       taskPrs: 1,
       machines: 1,
+      machineSettings: 1,
       sharedAgents: 1,
       linkRules: 1,
       transcriptRuns: 1,
@@ -181,6 +187,7 @@ describe('account.summary', () => {
       notes: 0,
       taskPrs: 0,
       machines: 0,
+      machineSettings: 0,
       sharedAgents: 0,
       linkRules: 0,
       transcriptRuns: 0,
@@ -300,6 +307,7 @@ describe('account.import', () => {
       { inserted: 1, existing: 0, invalid: 0, orphaned: 0 },
       { inserted: 1, existing: 0, invalid: 0, orphaned: 0 },
       { inserted: 1, existing: 0, invalid: 0, orphaned: 0 },
+      { inserted: 1, existing: 0, invalid: 0, orphaned: 0 },
       { inserted: 2, existing: 0, invalid: 0, orphaned: 0 },
     ]);
     const after = await exportEverything(jascha);
@@ -339,13 +347,14 @@ describe('account.import', () => {
       note: data.note.map(named),
       task_pr: data.task_pr.map(named),
       machine: data.machine.map(named),
+      machine_settings: data.machine_settings.map(named),
       shared_agents: data.shared_agents.map(named),
       link_rules: data.link_rules.map(named),
       transcript_run: data.transcript_run.map(named),
       transcript_event: data.transcript_event.map(named),
     };
     await importEverything(carol, withOwner);
-    expect(await countsOf('carol')).toBe(14);
+    expect(await countsOf('carol')).toBe(15);
     expect(await countsOf('jascha')).toBe(0);
   });
 
@@ -358,6 +367,7 @@ describe('account.import', () => {
       [0, 3],
       [0, 1],
       [0, 3],
+      [0, 1],
       [0, 1],
       [0, 1],
       [0, 1],
@@ -387,6 +397,32 @@ describe('account.import', () => {
       orphaned: 0,
     });
     expect(await jascha.account.summary()).toMatchObject({ tasks: 0, machines: 0 });
+  });
+
+  it('brings a machine’s settings only for a machine that is on the board, and keeps the board’s own', async () => {
+    await seed();
+    const data = await exportEverything(caller(db));
+    const row = data.machine_settings[0]!;
+    const carol = caller(db, 'carol');
+    await carol.keys.setup({ keyId: KEY, slots: slots() });
+    const orphaned = await carol.account.import({ keyId: KEY, table: 'machine_settings', rows: [row] });
+    expect(orphaned).toEqual({ inserted: 0, existing: 0, invalid: 0, orphaned: 1 });
+    await carol.account.import({
+      keyId: KEY,
+      table: 'machine',
+      rows: [{ ...data.machine[0]!, tokenHash: 'c'.repeat(64) }],
+    });
+    const placed = await carol.account.import({ keyId: KEY, table: 'machine_settings', rows: [row] });
+    expect(placed).toEqual({ inserted: 1, existing: 0, invalid: 0, orphaned: 0 });
+    const again = await carol.account.import({ keyId: KEY, table: 'machine_settings', rows: [{ ...row, version: 9 }] });
+    expect(again).toEqual({ inserted: 0, existing: 1, invalid: 0, orphaned: 0 });
+    expect(await exportAll(carol, 'machine_settings')).toMatchObject([{ machine: 'laptop', version: 4 }]);
+    const bad = await carol.account.import({
+      keyId: KEY,
+      table: 'machine_settings',
+      rows: [{ ...row, document: 'plain' }],
+    });
+    expect(bad.invalid).toBe(1);
   });
 
   it('counts invalid and orphaned rows and skips them without failing the batch', async () => {
@@ -853,7 +889,7 @@ describe('account.delete', () => {
     await seed();
     await expect(caller(db).account.delete({ username: 'carol' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await expect(caller(db).account.delete({ username: '' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    expect(await countsOf('jascha')).toBe(14);
+    expect(await countsOf('jascha')).toBe(15);
   });
 
   it('removes the user and every table of theirs, and leaves another user alone', async () => {
@@ -879,7 +915,7 @@ describe('account.delete', () => {
       expect(await admin.select().from(table).where(eq(table.owner, 'jascha'))).toEqual([]);
     expect(await authenticates(token)).toBe(401);
     expect(await authenticates(other.token)).toBe(200);
-    expect(await countsOf('carol')).toBe(14);
+    expect(await countsOf('carol')).toBe(15);
     await app.close();
   });
 

@@ -40,6 +40,8 @@ import {
   sealMachineDirs,
   noteBinding,
   prBinding,
+  agentTitleBinding,
+  openAgentTitle,
   openFields,
   openNote,
   openPr,
@@ -50,6 +52,7 @@ import {
   sealFields,
   sealInput,
   sealNote,
+  sealAgentTitle,
   sealPr,
   sealQuestions,
   sealWorkdir,
@@ -117,6 +120,7 @@ const VECTORS = {
     input: 'abe1.0iNfnKFxhydjy_hybXCfOtHIq-FIfqPKqBf9gOYMM1l0kg',
     workdir: 'abe1.LSkXfHv3xtivHuki5Q-UZuft4HQo_mBqzXNdV2pZiOh7HHgy1uuMmw',
   },
+  agentTitle: 'abe1.AB20rF7rWMLO_7Bs0daQ5ky8wzDM2dAYr6S9GTpm46zZEmVjIx9DkfHbAtZuBKWeHg',
   rewrite: 'abe1.SV7pRZ9y6ivhEbRRaSOcl6fTtYT-qbwktmVsK8Az0cYR10eNPEKSrsGPPZVZ1JOKN7ZhvEY',
   agent: {
     body: 'abe1.OxMbGGADzlXNWwbpdkuLKqad2r8Wt5s4F1TE2xgGg0t_XpqHO0KejXF5aIbP',
@@ -159,11 +163,22 @@ test('known-answer: every field of a task, an intake task, a schedule, an occurr
   };
   assert.deepEqual(await openFields(opens, userTask, VECTORS.task), {
     title: 'Fix the build',
+    titleSet: true,
+    titleBy: 'user',
     input: 'Fix the build on main',
     workdir: '/home/me/app',
     agent: null,
     unreadable: [],
   });
+  const agentTitled = await openFields(opens, userTask, {
+    ...VECTORS.task,
+    titleSet: false,
+    agentTitle: VECTORS.agentTitle,
+  });
+  assert.deepEqual(
+    [agentTitled.title, agentTitled.titleSet, agentTitled.titleBy],
+    ['Fix the failing build', false, 'agent'],
+  );
   const intake = await openFields(opens, { ...userTask, createdBy: 'intake' }, { ...VECTORS.intake, workdir: null });
   assert.deepEqual(
     [intake.title, intake.input, intake.unreadable],
@@ -171,6 +186,8 @@ test('known-answer: every field of a task, an intake task, a schedule, an occurr
   );
   assert.deepEqual(await openFields(opens, schedule, VECTORS.schedule), {
     title: 'Sweep',
+    titleSet: true,
+    titleBy: 'user',
     input: '/sweep',
     workdir: '/home/me/app',
     agent: null,
@@ -353,6 +370,8 @@ test('plain text and legacy values are unreadable in every field', async () => {
   const opened = await openFields(opens, userTask, { title: 'plain', input: 'plain', workdir: '/plain' });
   assert.deepEqual(opened, {
     title: '(cannot decrypt this title)',
+    titleSet: true,
+    titleBy: 'user',
     input: '',
     workdir: null,
     agent: null,
@@ -383,6 +402,8 @@ test('a sealed agent opens with its input, and with no other agent or none', asy
     const wire = await sealFields(seals, row, { title: 't', input: 'i' });
     assert.deepEqual(await openFields(opens, userTask, wire), {
       title: 't',
+      titleSet: true,
+      titleBy: 'user',
       input: 'i',
       workdir: null,
       agent: name,
@@ -446,6 +467,8 @@ test('a fork opens only under the link it was sealed with: not dropped, added or
   const wire = await sealFields(seals, fork, { title: 't', input: 'do the side work' });
   assert.deepEqual(await openFields(opens, fork, wire), {
     title: 't',
+    titleSet: true,
+    titleBy: 'user',
     input: 'do the side work',
     workdir: null,
     agent: null,
@@ -811,6 +834,28 @@ test('a machine directory list is one JSON document, sealed under the machine an
   assert.deepEqual(await openMachineDirs(opens, 'laptop', await sealMachineDirs(seals, 'laptop', [])), []);
 });
 
+test('a machine directory list carries the default and the lane, and a reader keeps only safe ones', async () => {
+  const dirs = [
+    { path: '/a', label: 'A', default: true as const, lane: 'reviews' },
+    { path: '/b', lane: 'general' },
+    { path: '/c' },
+  ];
+  const wire = await sealMachineDirs(seals, 'laptop', dirs);
+  assert.equal(
+    await open(keys, 'machine.dirs', 'machine:laptop', wire),
+    '{"dirs":[{"path":"/a","label":"A","default":true,"lane":"reviews"},{"path":"/b","lane":"general"},{"path":"/c"}]}',
+  );
+  assert.deepEqual(await openMachineDirs(opens, 'laptop', wire), dirs);
+  await assert.rejects(sealMachineDirs(seals, 'laptop', [{ path: '/a', lane: 'bad lane' }]), ContractError);
+  const odd = await seal(
+    keys,
+    'machine.dirs',
+    'machine:laptop',
+    '{"dirs":[{"path":"/a","default":false,"lane":"bad lane","repo":"o/n"},{"path":"/b","default":true,"lane":7}]}',
+  );
+  assert.deepEqual(await openMachineDirs(opens, 'laptop', odd), [{ path: '/a' }, { path: '/b', default: true }]);
+});
+
 test('a list sealed for one machine does not open as another’s, and nothing else opens as a list', async () => {
   const wire = await sealMachineDirs(seals, 'laptop', DIRS);
   assert.equal(await openMachineDirs(opens, 'desktop', wire), undefined);
@@ -1080,4 +1125,64 @@ test('set-usage takes exactly a sealed status and a blind index; the version ans
   assert.equal(parseVersionUsageIndex({ usageIndex: index }), index);
   for (const odd of [undefined, null, {}, { usageIndex: null }, { usageIndex: 5 }, { usageIndex: 'plain' }])
     assert.equal(parseVersionUsageIndex(odd), null);
+});
+
+test('an agent title is bound to the task and its agent side, never to the title of the user', async () => {
+  assert.deepEqual(agentTitleBinding(TASK), { field: 'title', context: `task:${TASK}:agent` });
+  const sealed = await sealAgentTitle(seals, TASK, 'Fix the failing build');
+  assert.equal(await openAgentTitle(opens, TASK, sealed), 'Fix the failing build');
+  assert.equal(await openAgentTitle(opens, 'Other9xx', sealed), null);
+  assert.equal(await opens(titleBinding(userTask), sealed), undefined);
+  const users = await seals(titleBinding(userTask), 'Pretend');
+  assert.equal(await openAgentTitle(opens, TASK, users), null);
+  assert.equal(await openAgentTitle(opens, TASK, null), null);
+});
+
+test('an agent title is one trimmed line of at most 100 characters', async () => {
+  for (const bad of ['', ' padded', 'two\nlines', 'tab\there', 'x'.repeat(101), 'line\u2028break'])
+    await assert.rejects(sealAgentTitle(seals, TASK, bad), ContractError, JSON.stringify(bad));
+  await assert.doesNotReject(sealAgentTitle(seals, TASK, 'x'.repeat(100)));
+});
+
+test('a task shows its agent title only while the user left the title unset and the title opens in the right shape', async () => {
+  const title = await seals(titleBinding(userTask), 'Fix the build on main');
+  const input = await seals(inputBinding(userTask), 'Fix the build on main');
+  const agentTitle = await sealAgentTitle(seals, TASK, 'Fix the failing build');
+  const shown = async (wire: { titleSet?: boolean; agentTitle?: string | null }) => {
+    const opened = await openFields(opens, userTask, { title, input, ...wire });
+    return [opened.title, opened.titleSet, opened.titleBy, opened.unreadable];
+  };
+  assert.deepEqual(await shown({ titleSet: false, agentTitle }), ['Fix the failing build', false, 'agent', []]);
+  assert.deepEqual(await shown({ titleSet: false, agentTitle: null }), ['Fix the build on main', false, 'default', []]);
+  assert.deepEqual(await shown({ titleSet: true, agentTitle }), ['Fix the build on main', true, 'user', []]);
+  assert.deepEqual(await shown({ agentTitle }), ['Fix the build on main', true, 'user', []]);
+  // An agent title that does not open, or is not a title, is ignored rather than making the task unreadable.
+  const foreign = await sealAgentTitle(seals, 'Other9xx', 'Fix the failing build');
+  assert.deepEqual(await shown({ titleSet: false, agentTitle: foreign }), [
+    'Fix the build on main',
+    false,
+    'default',
+    [],
+  ]);
+  assert.deepEqual(await shown({ titleSet: false, agentTitle: 'plain text' }), [
+    'Fix the build on main',
+    false,
+    'default',
+    [],
+  ]);
+  const multiline = await seals(agentTitleBinding(TASK), 'two\nlines');
+  assert.deepEqual(await shown({ titleSet: false, agentTitle: multiline }), [
+    'Fix the build on main',
+    false,
+    'default',
+    [],
+  ]);
+  // A schedule has none.
+  const scheduled = await openFields(opens, schedule, {
+    title: await seals(titleBinding(schedule), 'Sweep'),
+    input: await seals(inputBinding(schedule), '/sweep'),
+    titleSet: false,
+    agentTitle: await sealAgentTitle(seals, SCHEDULE, 'Nope'),
+  });
+  assert.deepEqual([scheduled.title, scheduled.titleSet, scheduled.titleBy], ['Sweep', true, 'user']);
 });

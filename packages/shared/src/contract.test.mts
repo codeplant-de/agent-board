@@ -5,6 +5,8 @@ import {
   isEffort,
   isEmojiIcon,
   isModelName,
+  isSafeGroup,
+  MAX_GROUP_LENGTH,
   MAX_INTERVAL_MS,
   MAX_TASK_PRS,
   notePreview,
@@ -20,6 +22,7 @@ import {
   parseVersionCli,
   parseVersionIdentity,
   parseWireAddScheduleResult,
+  parseWireAgentTitle,
   parseWireAsk,
   parseWireFailResult,
   parseWireNote,
@@ -32,8 +35,11 @@ import {
   parseWireScheduleDraft,
   parseWireScheduleEdit,
   parseWireNotes,
+  parseWireRename,
   parseWireRunInbox,
   parseWireSchedules,
+  parseWireClose,
+  parseWireSupersede,
   parseWireTask,
   parseWireTaskDraft,
   parseWireTaskConfig,
@@ -249,6 +255,33 @@ test('the icon of a task, a draft, a config and a schedule draft is sealed, and 
   assert.equal(draft.icon, icon);
 });
 
+test('a task carries titleSet and the sealed agent title when the server has them, and an older server leaves them out', async () => {
+  const agentTitle = await sealed('title', 'Fix it', 'task:Ab3dEf9x:agent');
+  const wire = parseWireTask({ ...task, titleSet: false, agentTitle });
+  assert.deepEqual([wire.titleSet, wire.agentTitle], [false, agentTitle]);
+  assert.deepEqual([parseWireTask(task).titleSet, parseWireTask(task).agentTitle], [undefined, undefined]);
+  assert.equal(parseWireTask({ ...task, agentTitle: null }).agentTitle, null);
+  assert.throws(() => parseWireTask({ ...task, titleSet: 'no' }), /titleSet must be a boolean/);
+});
+
+test('a draft says whether the user named the task', () => {
+  assert.equal(parseWireTaskDraft({ id: ID, title: TITLE, input: INPUT, titleSet: false }).titleSet, false);
+  assert.equal(parseWireTaskDraft({ id: ID, title: TITLE, input: INPUT }).titleSet, undefined);
+  assert.throws(() => parseWireTaskDraft({ id: ID, title: TITLE, input: INPUT, titleSet: 'no' }), /titleSet/);
+});
+
+test("a rename holds a sealed title, whether it is the user's, and the note that keeps the old one; set-title only a sealed title", async () => {
+  const note = { body: BODY, preview: PREVIEW };
+  assert.deepEqual(parseWireRename({ title: TITLE, titleSet: true, note }), { title: TITLE, titleSet: true, note });
+  assert.throws(() => parseWireRename({ title: TITLE, note }), /titleSet must be a boolean/);
+  assert.throws(() => parseWireRename({ title: 'plain', titleSet: true, note }), /encrypted/);
+  assert.throws(() => parseWireRename({ title: TITLE, titleSet: true }), /note/);
+  assert.throws(() => parseWireRename({ title: TITLE, titleSet: true, note, extra: 1 }), /unknown key "extra"/);
+  assert.deepEqual(parseWireAgentTitle({ title: TITLE }), { title: TITLE });
+  assert.throws(() => parseWireAgentTitle({ title: 'plain' }), /encrypted/);
+  assert.throws(() => parseWireAgentTitle({ title: TITLE, titleSet: false }), /unknown key "titleSet"/);
+});
+
 test('a draft takes the dedupe key, parent and creator; unknown keys fail', () => {
   assert.deepEqual(
     parseWireTaskDraft({ id: ID, title: TITLE, input: INPUT, dedupeKey: KEY, parentId: 'abc', createdBy: 'agent' }),
@@ -271,6 +304,48 @@ test('a draft takes the dedupe key, parent and creator; unknown keys fail', () =
     undefined,
     'the store picks the default, so a follow-up can inherit',
   );
+});
+
+test('a group is a blind index in a draft and a patch, and a task shows it with who holds it', () => {
+  const group = 'abh1.IM9yPqyL_9sR3hheBiJTuQC7qe9VO3re9G31PCVLygM';
+  assert.equal(parseWireTaskDraft({ id: ID, title: TITLE, input: INPUT, group }).group, group);
+  assert.deepEqual(parseWireTaskPatch({ group }), { group });
+  for (const bad of ['pr:1', null, 7]) {
+    assert.throws(() => parseWireTaskDraft({ id: ID, title: TITLE, input: INPUT, group: bad }), ContractError);
+    assert.throws(() => parseWireTaskPatch({ group: bad }), ContractError);
+  }
+  const shown = { ...task, group, held: true, heldBy: 'Ab3dEf9x' };
+  assert.deepEqual([parseWireTask(shown).group, parseWireTask(shown).heldBy], [group, 'Ab3dEf9x']);
+  assert.equal(
+    parseWireTask({ ...shown, held: undefined }).heldBy,
+    undefined,
+    'a hold reason without a hold is dropped',
+  );
+  assert.throws(() => parseWireTask({ ...shown, heldBy: '../x' }), ContractError);
+  assert.throws(() => parseWireTask({ ...shown, group: 'plain' }), ContractError);
+  assert.ok(isSafeGroup('pr:https://github.com/o/r/pull/1'));
+  assert.ok(isSafeGroup('g'.repeat(MAX_GROUP_LENGTH)));
+  for (const bad of ['', 'g'.repeat(MAX_GROUP_LENGTH + 1), 'a\nb', 'a\u200bb']) assert.ok(!isSafeGroup(bad));
+});
+
+test('a supersede takes a head index, the status the caller saw and an optional start time', () => {
+  const index = 'abh1.IM9yPqyL_9sR3hheBiJTuQC7qe9VO3re9G31PCVLygM';
+  assert.deepEqual(parseWireSupersede({ head: index, expect: 'running' }), { head: index, expect: 'running' });
+  assert.deepEqual(parseWireSupersede({ head: index, expect: 'todo', notBefore: '2030-01-01T10:00:00Z' }), {
+    head: index,
+    expect: 'todo',
+    notBefore: new Date('2030-01-01T10:00:00Z'),
+  });
+  assert.throws(() => parseWireSupersede({ head: index }), /supersede.expect must be one of/);
+  assert.throws(() => parseWireSupersede({ head: 'abc1234', expect: 'todo' }), ContractError);
+  assert.throws(() => parseWireSupersede({ head: index, expect: 'todo', notBefore: 'soon' }), /not a date/);
+  assert.throws(() => parseWireSupersede({ head: index, expect: 'todo', next: 'fresh' }), /unknown key/);
+});
+
+test('close-task takes the status the caller saw and nothing else', () => {
+  assert.deepEqual(parseWireClose({ expect: 'running' }), { expect: 'running' });
+  assert.throws(() => parseWireClose({}), /close.expect must be one of/);
+  assert.throws(() => parseWireClose({ expect: 'todo', head: 'x' }), /unknown key/);
 });
 
 test('a patch takes the session and the next run', () => {
@@ -1226,6 +1301,12 @@ test('the run inbox answer and the acknowledgement are checked', () => {
   assert.equal(parseWireRunInbox({ stop: true, stopMessage: 'n1', messages: [note] }).stopMessage, 'n1');
   assert.equal('stopMessage' in parseWireRunInbox({ stop: true, messages: [] }), false);
   assert.throws(() => parseWireRunInbox({ stop: true, stopMessage: 'no id!', messages: [] }), ContractError);
+  assert.equal(parseWireRunInbox({ stop: true, superseded: true, messages: [] }).superseded, true);
+  assert.equal('superseded' in parseWireRunInbox({ stop: true, superseded: false, messages: [] }), false);
+  assert.throws(() => parseWireRunInbox({ stop: true, superseded: 'yes', messages: [] }), ContractError);
+  assert.equal(parseWireRunInbox({ stop: true, closing: true, messages: [] }).closing, true);
+  assert.equal('closing' in parseWireRunInbox({ stop: true, closing: false, messages: [] }), false);
+  assert.throws(() => parseWireRunInbox({ stop: true, closing: 'yes', messages: [] }), ContractError);
   assert.equal(parseWireNote({ ...note, queued: true }).queued, true);
   assert.throws(() => parseWireNote({ ...note, queued: 1 }), ContractError);
   assert.throws(() => parseWireRunInbox({ stop: 'yes', messages: [] }), ContractError);

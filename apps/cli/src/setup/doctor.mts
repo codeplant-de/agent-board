@@ -9,7 +9,8 @@ import {
   ConfigError,
   configWarnings,
   getPaths,
-  isIgnoredSkillsWarning,
+  isIgnoredBoardKeyWarning,
+  isMissingLaneWarning,
   isOverrideWarning,
   isSafeMode,
   parseConfig,
@@ -20,11 +21,17 @@ import {
   REMOVED_INTAKE,
 } from '../config/config.mts';
 import { catalogAgents, replacedFiles } from '../config/board-agents.mts';
-import type { Config } from '../config/config.mts';
+import { SETTINGS_CACHE_FILE, catalogSettingsOf, parseBoardSettingsState } from '../config/board-settings.mts';
+import type { BoardSettingsState } from '../config/board-settings.mts';
+import { IMPORT_NOTES_FILE, readImportNotes } from '../config/settings-import.mts';
+import { DEFAULT_INTAKE_TIMEOUT_MS } from '../config/config.mts';
+import type { Config, IntakeScript } from '../config/config.mts';
+import { SCHEMA_FILE, SCHEMA_REF, isCurrentSchemaText } from '../config/schema.mts';
 import { plainLine } from '../output/terminal.mts';
 import {
   API_VERSION,
   decodeDataKey,
+  isRecord,
   machineCatalogIndex,
   machineDirsIndex,
   SERVER_FEATURE_LABELS,
@@ -49,6 +56,7 @@ import {
 } from '../usage/usage.mts';
 import type { UsageStore } from '../usage/usage.mts';
 import {
+  INTAKE_SCRIPTS_SERVICE,
   LISTEN_SERVICE,
   WATCH_SERVICE,
   parseExecStart,
@@ -69,6 +77,10 @@ import {
 } from './launchd.mts';
 import type { AgentName } from './launchd.mts';
 import { errorText, shellQuote } from '../output/text.mts';
+import { createIntakeFiles, HEARTBEAT_FRESH_MS } from '../intake/files.mts';
+import type { IntakeFiles, RunStatus } from '../intake/files.mts';
+import { KILL_GRACE_MS } from '../intake/execute.mts';
+import { formatDuration } from '@agent-board/shared';
 import { PluginError, resolvePluginRoot } from '../worker/plugins.mts';
 import type { PluginFiles } from '../worker/plugins.mts';
 
@@ -108,6 +120,8 @@ export interface DoctorDeps {
   catalogStore: CatalogStore;
   // The subscription usage this machine's runs reported.
   usageStore: Pick<UsageStore, 'read'>;
+  // What the intake unit and the intake scripts wrote.
+  intakeFiles: Pick<IntakeFiles, 'readStatus' | 'heartbeatAt'>;
   now: () => Date;
 }
 
@@ -197,6 +211,7 @@ export function realDoctorDeps(
     verifyServer: (config) => verifyContract(config),
     catalogStore: createCatalogStore(),
     usageStore: createUsageStore(usageFile(getPaths().stateDir)),
+    intakeFiles: createIntakeFiles(getPaths().intakeDir),
     now: () => new Date(),
   };
 }
@@ -341,11 +356,14 @@ const missingFeatureChecks = (features: ReadonlySet<string>): CheckResult[] => {
       ];
 };
 
+const boardSettingsOf = ({ configDir, readText }: Pick<DoctorDeps, 'configDir' | 'readText'>): BoardSettingsState =>
+  parseBoardSettingsState(readText(join(configDir, SETTINGS_CACHE_FILE)));
+
 // The config of this machine, or undefined when it is missing or does not parse (the config.json check says why).
 function readParsedConfig(deps: DoctorDeps): Config | undefined {
   const text = deps.readText(join(deps.configDir, 'config.json'));
   try {
-    return parseConfig(text === undefined ? undefined : JSON.parse(text));
+    return parseConfig(text === undefined ? undefined : JSON.parse(text), boardSettingsOf(deps));
   } catch {
     return undefined;
   }
@@ -356,7 +374,15 @@ async function dirsOnBoardChecks(deps: DoctorDeps, identity: ServerIdentity, key
   if (!identity.features.has('machine.dirs')) return [];
   const config = readParsedConfig(deps);
   if (config?.dirs === undefined) return [];
-  const index = await machineDirsIndex(keys, config.machine, dirsToSend(config.dirs, deps.isDirectory));
+  const index = await machineDirsIndex(
+    keys,
+    config.machine,
+    dirsToSend(
+      config.dirs,
+      deps.isDirectory,
+      config.lanes.map(({ name }) => name),
+    ),
+  );
   return [
     index === identity.dirsIndex
       ? ok('dirs on board', 'the board has the current list')
@@ -381,17 +407,17 @@ async function catalogOnBoardChecks(deps: DoctorDeps, identity: ServerIdentity, 
   });
   let trimmed = false;
   const composed = composeCatalog(entries, deps.catalogStore.initSkills(), () => (trimmed = true));
-  // The dispatcher sends the agents part with it, so the index is of both.
+  // The dispatcher sends the agents, the settings status and the update policy with it, so the index is of all of them.
   const configFile = join(deps.configDir, 'config.json');
+  const withAgents = withBoardAgents(withAgentsDir(config, join(deps.configDir, 'agents')), configFile);
   const catalog =
     composed === undefined
       ? undefined
       : {
           ...composed,
-          agents: catalogAgents(
-            configFile,
-            withBoardAgents(withAgentsDir(config, join(deps.configDir, 'agents')), configFile).agents,
-          ),
+          agents: catalogAgents(configFile, withAgents.agents, withAgents.agentErrors),
+          settings: catalogSettingsOf(boardSettingsOf(deps)),
+          autoUpdate: config.autoUpdate,
         };
   if (catalog === undefined)
     return [ok('catalog on board', 'nothing probed yet: the next dispatch tick asks claude for its skills and models')];
@@ -442,6 +468,7 @@ const checkServer: Check = async (deps) => {
         ...(await dirsOnBoardChecks(deps, identity, checked.keys)),
         ...(await catalogOnBoardChecks(deps, identity, checked.keys)),
         ...boardAgentsVersionChecks(deps, identity),
+        ...boardSettingsVersionChecks(deps, identity),
       ];
     return [
       ...results,
@@ -574,6 +601,36 @@ function boardAgentsVersionChecks(deps: DoctorDeps, identity: ServerIdentity): C
   ];
 }
 
+// Whether this machine applied the version of its settings the board holds; a refused document is the failure to tell.
+function boardSettingsVersionChecks(deps: DoctorDeps, identity: ServerIdentity): CheckResult[] {
+  if (!identity.features.has('machine.settings')) return [];
+  const state = boardSettingsOf(deps);
+  if (identity.settingsVersion === undefined)
+    return [
+      problem(
+        "board's settings",
+        'warn',
+        'the board holds no settings for this machine yet',
+        state.version === null
+          ? 'the next dispatch tick imports the tuning keys of config.json; until then the defaults apply'
+          : '"board config edit --board" saves the copy this machine applied',
+      ),
+    ];
+  if (state.version !== null && state.version >= identity.settingsVersion)
+    return [ok("board's settings", `this machine applied v${state.version}, the version the board holds`)];
+  return [
+    problem(
+      "board's settings",
+      state.problem === undefined ? 'warn' : 'fail',
+      state.problem ??
+        `the board holds settings v${identity.settingsVersion}, this machine applied ${state.version === null ? 'none' : `v${state.version}`}`,
+      state.problem === undefined
+        ? 'the next dispatch tick applies them; if it does not, the dispatcher log says why'
+        : `keeping ${state.version === null ? 'the defaults' : `v${state.version}`}; update the CLI with "board self-update"`,
+    ),
+  ];
+}
+
 // What would make an agent's run fail or its rules dead letters: an agent that cannot be read, a plugin it names that does not
 // resolve, an allow rule for a tool its `tools` leave out.
 function checkAgents(config: Config, deps: DoctorDeps): CheckResult[] {
@@ -614,6 +671,72 @@ function checkAgents(config: Config, deps: DoctorDeps): CheckResult[] {
   return results;
 }
 
+// The schema file that config.json names goes stale when an update changes the settings; editors then complete from old ones.
+function checkSchemaFile(raw: unknown, { configDir, readText }: DoctorDeps): CheckResult[] {
+  if (!isRecord(raw) || raw['$schema'] !== SCHEMA_REF) return [];
+  const text = readText(join(configDir, SCHEMA_FILE));
+  if (text !== undefined && isCurrentSchemaText(text)) return [];
+  return [
+    problem(
+      'config.json',
+      'warn',
+      text === undefined
+        ? `${SCHEMA_FILE} is missing beside config.json, which names it in $schema`
+        : `${SCHEMA_FILE} differs from the schema of this CLI, so an editor may complete or flag the wrong keys`,
+      'run "board config schema --write"',
+    ),
+  ];
+}
+
+// A warning about config.json as a check. A tuning key left in the file fails once the board holds this machine's settings: the
+// file's copy then changes nothing. Before the first import it only warns, since the next dispatch tick moves the key.
+function configWarningCheck(warning: string, board: BoardSettingsState): CheckResult {
+  if (warning === REMOVED_INTAKE)
+    return problem('config.json', 'fail', warning, 'delete the intake key from config.json');
+  if (isIgnoredBoardKeyWarning(warning))
+    return board.version === null
+      ? problem(
+          'config.json',
+          'warn',
+          warning,
+          'the next dispatch tick imports it into the settings on the board and takes it out of config.json',
+        )
+      : problem(
+          'config.json',
+          'fail',
+          warning,
+          'delete the key from config.json, and set it with "board config set <key> <value>" if you want it changed',
+        );
+  if (isMissingLaneWarning(warning))
+    return problem(
+      'config.json',
+      'warn',
+      warning,
+      'add the lane with "board config set lanes.<name> \'{"slots":1}\'", or point the directory at a lane the board has with "board dirs set <path> lane <name>"',
+    );
+  return problem(
+    'config.json',
+    'warn',
+    warning,
+    isOverrideWarning(warning)
+      ? 'the directory setting is the one that counts: remove the old key, or make both name the same directory'
+      : 'fix or remove the key: the CLI does not read it, so its setting keeps the default',
+  );
+}
+
+// The lane directories the import of config.json could not keep: shown until the user deletes the notes file.
+function importNoteChecks({ configDir, readText }: Pick<DoctorDeps, 'configDir' | 'readText'>): CheckResult[] {
+  const dropped = readImportNotes(readText(join(configDir, IMPORT_NOTES_FILE)));
+  return dropped.map(({ lane, cwd, reason }) =>
+    problem(
+      'config.json',
+      'warn',
+      `the cwd of lane ${plainLine(lane.slice(0, 40))}, ${plainLine(cwd.slice(0, 200))}, was dropped when the settings moved to the board: ${plainLine(reason.slice(0, 120))}`,
+      `list the directory with "board dirs add" and run "board dirs set <path> lane ${plainLine(lane.slice(0, 40))}" so the lane's tasks without a directory run there; delete ${join(configDir, IMPORT_NOTES_FILE)} once you have`,
+    ),
+  );
+}
+
 const checkConfig: Check = (deps) => {
   const { configDir, readText } = deps;
   const path = join(configDir, 'config.json');
@@ -629,25 +752,15 @@ const checkConfig: Check = (deps) => {
     ];
   try {
     const raw: unknown = JSON.parse(text);
-    const config = withBoardAgents(withAgentsDir(parseConfig(raw), join(configDir, 'agents')), path);
+    const board = boardSettingsOf(deps);
+    const config = withBoardAgents(withAgentsDir(parseConfig(raw, board), join(configDir, 'agents')), path);
     return [
       ok('config.json', `machine ${config.machine}`),
       ...checkAgents(config, deps),
       ...checkBoardAgents(path),
-      ...configWarnings(raw).map((warning) =>
-        warning === REMOVED_INTAKE
-          ? problem('config.json', 'fail', warning, 'delete the intake key from config.json')
-          : problem(
-              'config.json',
-              'warn',
-              warning,
-              isOverrideWarning(warning)
-                ? 'the directory setting is the one that counts: remove the old key, or make both name the same directory'
-                : isIgnoredSkillsWarning(warning)
-                  ? 'set "default": true on the lane every other task should use, then remove the skills lists; pass --lane <name> where a script relied on the skill prefix'
-                  : 'fix or remove the key: the CLI does not read it, so its setting keeps the default',
-            ),
-      ),
+      ...configWarnings(raw, board.settings).map((warning) => configWarningCheck(warning, board)),
+      ...importNoteChecks(deps),
+      ...checkSchemaFile(raw, deps),
     ];
   } catch (error) {
     const message = error instanceof SyntaxError ? 'is not valid JSON' : errorText(error);
@@ -667,7 +780,7 @@ const checkDirs: Check = (deps) => {
   const text = deps.readText(join(deps.configDir, 'config.json'));
   let config: Config;
   try {
-    config = parseConfig(text === undefined ? undefined : JSON.parse(text));
+    config = parseConfig(text === undefined ? undefined : JSON.parse(text), boardSettingsOf(deps));
   } catch {
     return [];
   }
@@ -754,6 +867,7 @@ function installedUnits(deps: DoctorDeps): string[] {
     ...UNIT_NAMES.flatMap((name) => [`agent-board-${name}.service`, `agent-board-${name}.timer`]),
     LISTEN_SERVICE,
     WATCH_SERVICE,
+    INTAKE_SCRIPTS_SERVICE,
   ].filter((file) => deps.exists(join(deps.unitDir, file)));
 }
 
@@ -778,7 +892,7 @@ function checkProtectedFolders(deps: DoctorDeps): CheckResult[] {
   const text = deps.readText(join(deps.configDir, 'config.json'));
   let config: Config;
   try {
-    config = parseConfig(text === undefined ? undefined : JSON.parse(text));
+    config = parseConfig(text === undefined ? undefined : JSON.parse(text), boardSettingsOf(deps));
   } catch {
     return [];
   }
@@ -970,6 +1084,7 @@ const checkWorker: Check = async (deps) => {
       WATCH_SERVICE,
       'the dispatch tick polls the watches, and their events reach a task only when it is woken',
     )),
+    ...(await checkService(deps, installed, INTAKE_SCRIPTS_SERVICE, 'registered intake scripts do not run')),
   );
   return results;
 };
@@ -1000,6 +1115,117 @@ async function checkService(
   ];
 }
 
+const UNIT_START_HINT = 'run "board setup --enable"';
+
+// How long after its due time a batch script may be silent, or a stream stay down, before its status counts as stale.
+const STALE_AFTER_MS = 10 * 60_000;
+
+function intakeRunProblem(status: RunStatus, now: Date, script: IntakeScript): string | undefined {
+  const { counts } = status;
+  if (status.running) {
+    // The unit died in the middle of a run: it would have ended it by now.
+    const limit =
+      status.mode === 'batch'
+        ? (script.timeoutMs ?? DEFAULT_INTAKE_TIMEOUT_MS) + KILL_GRACE_MS + STALE_AFTER_MS
+        : undefined;
+    return limit !== undefined && now.getTime() - Date.parse(status.startedAt) > limit
+      ? `the last run started ${status.startedAt} and never ended`
+      : undefined;
+  }
+  if (status.error !== undefined) return `the last run could not be started: ${status.error}`;
+  if (status.timedOut) return 'the last run timed out';
+  if (status.backoff === true)
+    return `the stream exited (${status.restarts} restarts) and is in its pause before it starts again`;
+  if (status.exitCode !== 0)
+    return `the last run ${status.signal === undefined ? `exited with code ${status.exitCode}` : `was killed by ${status.signal}`}`;
+  if (counts.failed > 0) return `the last run had ${counts.failed} failed board call${counts.failed === 1 ? '' : 's'}`;
+  if (counts.rejected > 0)
+    return `the last run had ${counts.rejected} rejected line${counts.rejected === 1 ? '' : 's'}`;
+  const at = Date.parse(status.endedAt ?? status.startedAt);
+  if (status.mode === 'stream' && now.getTime() - at > STALE_AFTER_MS)
+    return `the stream ended ${status.endedAt ?? status.startedAt} and was not started again`;
+  return undefined;
+}
+
+// The registered intake scripts: can they run, and did the last run work. Whether the unit runs them is told by its heartbeat.
+const checkIntake: Check = (deps) => {
+  const config = readParsedConfig(deps);
+  const scripts = Object.entries(config?.intakeScripts ?? {});
+  if (config === undefined || scripts.length === 0) return [];
+  const results: CheckResult[] = [];
+  const now = deps.now();
+  for (const [name, script] of scripts) {
+    const label = `intake ${name}`;
+    const [program = ''] = script.command;
+    const path = program.includes('/') ? (program.startsWith('/') ? program : join(script.dir, program)) : undefined;
+    const found =
+      path === undefined
+        ? deps.whichInUnits(program)
+        : deps.exists(path) && ((deps.mode(path) ?? 0) & 0o111) !== 0
+          ? path
+          : undefined;
+    results.push(
+      found === undefined
+        ? problem(
+            label,
+            'fail',
+            path === undefined
+              ? `${plainLine(program)} is not on the units' PATH`
+              : `${plainLine(path)} does not exist or is not executable`,
+            path === undefined
+              ? `use the full path of the program, or put it in ~/.local/bin (the units' PATH is ${unitPath(deps.home)})`
+              : 'fix the path, or "board intake add <name> --replace" with the right command',
+          )
+        : ok(
+            label,
+            `${script.mode === 'stream' ? 'stream' : `every ${formatDuration(script.everyMs ?? 0)}`}, runs ${plainLine(found)}`,
+          ),
+    );
+    if (!deps.isDirectory(script.dir) || !isAllowedDir(config.dirs, script.dir, deps.realpath))
+      results.push(
+        problem(
+          `${label} dir`,
+          'fail',
+          `${plainLine(script.dir)} is not a listed directory on ${config.machine}, so the script does not start`,
+          `board dirs add ${plainLine(script.dir)}`,
+        ),
+      );
+    const status = deps.intakeFiles.readStatus(name);
+    const trouble = status === undefined ? undefined : intakeRunProblem(status, now, script);
+    if (trouble !== undefined)
+      results.push(
+        problem(`${label} last run`, 'warn', trouble, `board logs intake:${name}; board intake run ${name}`),
+      );
+    else if (status === undefined) results.push(ok(`${label} last run`, 'not run yet'));
+    else {
+      const stale =
+        status.mode === 'batch' &&
+        !status.running &&
+        status.nextRunAt !== undefined &&
+        now.getTime() - Date.parse(status.nextRunAt) > STALE_AFTER_MS + KILL_GRACE_MS;
+      results.push(
+        stale
+          ? problem(
+              `${label} last run`,
+              'warn',
+              `it was due ${status.nextRunAt} and has not run since`,
+              UNIT_START_HINT,
+            )
+          : ok(`${label} last run`, `${status.running ? 'running' : `exit ${status.exitCode}`}`),
+      );
+    }
+  }
+  if (deps.platform === 'linux' || deps.platform === 'darwin') {
+    const beat = deps.intakeFiles.heartbeatAt();
+    results.push(
+      beat !== undefined && now.getTime() - beat.getTime() <= HEARTBEAT_FRESH_MS
+        ? ok('intake unit', 'running')
+        : problem('intake unit', 'warn', 'not running: nothing runs the registered scripts', UNIT_START_HINT),
+    );
+  }
+  return results;
+};
+
 const CHECKS: Check[] = [
   checkNode,
   checkConfigDir,
@@ -1010,6 +1236,7 @@ const CHECKS: Check[] = [
   checkDirs,
   checkUsageLimits,
   checkWorker,
+  checkIntake,
 ];
 
 export async function runChecks(deps: DoctorDeps): Promise<CheckResult[]> {

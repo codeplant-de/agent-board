@@ -44,6 +44,7 @@ export async function insertTask(
     .values({
       id: draft.id ?? newTaskId(),
       title: draft.title,
+      titleSet: draft.titleSet ?? true,
       input: draft.input,
       machine: draft.machine ?? null,
       workdir: draft.workdir ?? null,
@@ -51,6 +52,7 @@ export async function insertTask(
       agent: draft.agent ?? null,
       icon: draft.icon ?? null,
       head: draft.head ?? null,
+      groupIndex: draft.group ?? null,
       notBefore: draft.notBefore ?? null,
       scheduleId: extra.scheduleId ?? null,
       forkOf: extra.forkOf ?? null,

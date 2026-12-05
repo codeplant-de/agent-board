@@ -1,5 +1,5 @@
 // `board task <task> [set <key> <value> | unset <key>]`: the settings of a task after it was made. Without an action it prints
-// them; `set` and `unset` change the priority, the model, the effort, the lane, whether the agent may mark it done, the icon and the directory the task runs in (which pins it to this machine).
+// them; `set` and `unset` change the priority, the model, the effort, the lane, whether the agent may mark it done, the icon, the title and the directory the task runs in (which pins it to this machine).
 import { resolve } from 'node:path';
 import {
   defaultTitle,
@@ -23,11 +23,21 @@ import { pinnedMachine } from '../dispatch/decide.mts';
 import { plainLine } from '../output/terminal.mts';
 import { localTime } from './schedule.mts';
 
-export const SETTING_KEYS = ['priority', 'model', 'effort', 'lane', 'auto-done', 'icon', 'dir', 'prompt'] as const;
+export const SETTING_KEYS = [
+  'priority',
+  'model',
+  'effort',
+  'lane',
+  'auto-done',
+  'icon',
+  'dir',
+  'prompt',
+  'title',
+] as const;
 export type SettingKey = (typeof SETTING_KEYS)[number];
 
 export interface TaskSettingsDeps {
-  backend: Pick<Backend, 'getTask' | 'configureTask' | 'editPrompt'>;
+  backend: Pick<Backend, 'getTask' | 'configureTask' | 'editPrompt' | 'renameTask'>;
   // This machine's name and its `dirs` list (undefined: nothing is limited).
   machine: Config['machine'];
   dirs: Config['dirs'];
@@ -63,6 +73,13 @@ function directoryLine(deps: TaskSettingsDeps, task: Task): string {
   return `${plainLine(task.workdir)}${unlisted ? ' (not listed on this machine)' : ''}`;
 }
 
+function titleLine(task: Task): string {
+  if (task.titleBy === 'agent') return 'written by the agent';
+  return task.titleBy === 'default'
+    ? 'the first line of the prompt (the agent names the task after its first turn)'
+    : 'yours';
+}
+
 function sessionLine(task: Task): string {
   return task.sessionId !== null && task.next === 'resume' ? 'resumes its session' : 'starts fresh';
 }
@@ -78,6 +95,7 @@ export function formatSettings(deps: TaskSettingsDeps, task: Task): string[] {
     ['auto-done', task.autoDone ? 'on: the agent may move it to Done' : 'off'],
     ['icon', task.icon ?? 'none'],
     ['agent', isUnreadable(task, 'agent') ? UNREADABLE : task.agent == null ? 'none' : plainLine(task.agent)],
+    ['title', titleLine(task)],
     ['created by', task.createdBy],
     ['machine', machineLine(task)],
     ['directory', directoryLine(deps, task)],
@@ -86,8 +104,11 @@ export function formatSettings(deps: TaskSettingsDeps, task: Task): string[] {
       'schedule',
       task.scheduleId === null
         ? 'none'
-        : `${plainLine(task.scheduleId)}${task.held ? ' (at its limit: waits for a free slot)' : ''}`,
+        : `${plainLine(task.scheduleId)}${task.held && task.heldBy === undefined ? ' (at its limit: waits for a free slot)' : ''}`,
     ],
+    ...(task.group === undefined
+      ? []
+      : [['group', task.heldBy === undefined ? 'yes' : `waits for ${task.heldBy}`] satisfies [string, string]]),
     ...(task.forkOf === undefined ? [] : [['fork of', plainLine(task.forkOf)] satisfies [string, string]]),
     ['session', sessionLine(task)],
     ['pr', task.prs.length === 0 ? 'none' : task.prs.map((pr) => plainLine(pr.url)).join(', ')],
@@ -263,6 +284,26 @@ export async function setDirectory(deps: TaskSettingsDeps, id: string, path: str
   );
 }
 
+/**
+ * A new title for a task in any status, which the old one stays in a note for; `null` gives the naming back to the agent,
+ * which writes a title after its first turn while the prompt's first line stands in.
+ */
+export async function setTitle(deps: TaskSettingsDeps, id: string, title: string | null): Promise<void> {
+  const text = title?.trim() ?? null;
+  if (text === '') throw new UsageError('the title is missing; `unset title` leaves the naming to the agent');
+  if (text !== null && /[\r\n]/.test(text)) throw new UsageError('a title is one line');
+  const task = await deps.backend.getTask(id);
+  if (text === null ? !task.titleSet : task.titleSet && task.title === text)
+    return deps.print(text === null ? `${id} is already named by its agent` : `${id} already has this title`);
+  await deps.backend.renameTask(id, { title: text });
+  confirmed(
+    deps,
+    text === null
+      ? `${id} is named by its agent from now on: its title is the prompt's first line until the agent writes one`
+      : `${id} renamed; the old title is kept in a note on the task`,
+  );
+}
+
 /** Why the prompt of `task` cannot be edited, by the server's rules; undefined when it can. */
 function promptEditRefusal(task: Task): string | undefined {
   if (task.createdBy !== 'user') return 'only a task you created has a prompt you can edit';
@@ -291,8 +332,13 @@ export async function setPrompt(
   if (refusal !== undefined) throw new UsageError(`${id}: ${refusal}`);
   if (task.unreadable.some((field) => field !== 'watches'))
     throw new UsageError(`${id} cannot be decrypted here, so what it says now could not be kept`);
-  const title = options.title === undefined ? task.title : options.title.trim() || defaultTitle(input);
+  const keepsDefault = options.title === undefined && !task.titleSet;
+  const title = keepsDefault
+    ? defaultTitle(input)
+    : options.title === undefined
+      ? task.title
+      : options.title.trim() || defaultTitle(input);
   if (title === task.title && input === task.input) return deps.print(`${id} already has this title and prompt`);
-  await deps.backend.editPrompt(id, { title, input });
+  await deps.backend.editPrompt(id, { title, input, ...(keepsDefault ? { titleSet: false } : {}) });
   confirmed(deps, `${id} prompt updated; the old prompt is kept in a note on the task`);
 }

@@ -171,6 +171,8 @@ function dryTask(draft: TaskDraft): Task {
     requestedLane: lane ?? null,
     autoDone: autoDone ?? false,
     id: 'dry',
+    titleSet: draft.titleSet ?? true,
+    titleBy: draft.titleSet === false ? 'default' : 'user',
     closed: false,
     machine: machine ?? null,
     sessionId: null,
@@ -280,6 +282,16 @@ export function dryRunBackend(inner: Backend, print: (line: string) => void): Ba
       const { expect: _expect, ...fields } = patch;
       return { ...(await inner.getTask(id)), ...fields };
     },
+    async supersedeTask(id, request) {
+      print(`DRY supersede-task ${id} ${oneLine(JSON.stringify(request), 160)}`);
+      const task = await inner.getTask(id);
+      return task.status === 'running' ? task : { ...task, status: 'todo', next: 'fresh' };
+    },
+    async closeTask(id, request) {
+      print(`DRY close-task ${id} ${oneLine(JSON.stringify(request), 160)}`);
+      const task = await inner.getTask(id);
+      return task.status === 'running' || task.status === 'backlog' ? task : { ...task, status: 'done' };
+    },
     async configureTask(id, change) {
       const { seal: _seal, ...fields } = change;
       print(`DRY configure-task ${id} ${oneLine(JSON.stringify(fields), 160)}`);
@@ -298,6 +310,16 @@ export function dryRunBackend(inner: Backend, print: (line: string) => void): Ba
     async editPrompt(id, edit) {
       print(`DRY edit-prompt ${id} ${oneLine(JSON.stringify(edit), 160)}`);
       return { ...(await inner.getTask(id)), ...edit };
+    },
+    async renameTask(id, rename) {
+      print(`DRY rename-task ${id} ${oneLine(JSON.stringify(rename), 160)}`);
+      const task = await inner.getTask(id);
+      return rename.title === null
+        ? { ...task, titleSet: false, titleBy: 'default' }
+        : { ...task, title: rename.title, titleSet: true, titleBy: 'user' };
+    },
+    async setAgentTitle(id, title) {
+      print(`DRY set-title ${id} ${oneLine(title, 160)}`);
     },
     async claimTask(id, machine) {
       print(`DRY claim-task ${id} --machine ${machine}`);
@@ -346,6 +368,11 @@ export function dryRunBackend(inner: Backend, print: (line: string) => void): Ba
     async setSharedAgents(document, expectedVersion) {
       print(
         `DRY set-agents v${document.version} (replacing v${expectedVersion}): ${Object.keys(document.agents).sort().join(', ') || 'no agents'}`,
+      );
+    },
+    async setMachineSettings(machine, document, expectedVersion) {
+      print(
+        `DRY set-settings ${machine} v${document.version} (replacing v${expectedVersion}): ${Object.keys(document.lanes).join(', ')}; pause ${document.pauseAfterMinutes} min, inactivity ${document.inactivityMinutes} min, max ${document.maxRunHours} h${document.usageLimits === undefined ? '' : `, usage ${JSON.stringify(document.usageLimits)}`}; ${Object.keys(document.labels).length} label(s)`,
       );
     },
     async heartbeat(id, beat) {

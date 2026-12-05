@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   blindIndex,
+  defaultTitle,
   deriveKeys,
   generateDataKey,
   machineCatalogJson,
@@ -12,11 +13,16 @@ import {
   parseWireDirs,
   parseWireUsage,
   parseWireSetAgents,
+  parseWireSetMachineSettings,
   parseWireNoteInput,
   parseWirePr,
+  parseWireAgentTitle,
   parseWirePromptEdit,
+  parseWireRename,
   parseWireScheduleDraft,
   parseWireScheduleEdit,
+  parseWireClose,
+  parseWireSupersede,
   parseWireTaskConfig,
   parseWireTaskDraft,
   parseWireTaskPatch,
@@ -27,6 +33,7 @@ import {
   seal,
   serializePolish,
   textBeforeEdit,
+  textBeforeRename,
   UNREADABLE_TITLE,
 } from '@agent-board/shared';
 import type {
@@ -35,6 +42,7 @@ import type {
   WireBackend,
   WireCatalog,
   WireDirs,
+  WireMachineSettings,
   WireSharedAgents,
   WireUsage,
   WireNote,
@@ -81,6 +89,7 @@ interface FakeWire extends WireBackend {
   usage: WireUsage | undefined;
   usageSupported: boolean;
   agents: WireSharedAgents | null;
+  settings: WireMachineSettings | null;
 }
 
 let nextId = 0;
@@ -101,6 +110,7 @@ function fakeWire(): FakeWire {
     usage: undefined,
     usageSupported: true,
     agents: null,
+    settings: null,
     async listTasks() {
       return state.tasks;
     },
@@ -123,6 +133,7 @@ function fakeWire(): FakeWire {
         ...(sent.agent === undefined ? {} : { agent: sent.agent }),
         ...(sent.icon === undefined ? {} : { icon: sent.icon }),
         head: sent.head ?? null,
+        ...(sent.group === undefined ? {} : { group: sent.group }),
         createdBy: sent.createdBy ?? 'user',
       };
       if (sent.dedupeKey !== undefined) state.byKey.set(sent.dedupeKey, created);
@@ -135,7 +146,18 @@ function fakeWire(): FakeWire {
       Object.assign(found, { ...(sent.input === undefined ? {} : { input: sent.input }) });
       if (sent.workdir !== undefined) found.workdir = sent.workdir;
       if (sent.head !== undefined) found.head = sent.head;
+      if (sent.group !== undefined) found.group = sent.group;
       return found;
+    },
+    async supersedeTask(id, body) {
+      const sent = parseWireSupersede(JSON.parse(record(state, body)));
+      const found = state.tasks.find((t) => t.id === id)!;
+      found.head = sent.head;
+      return found;
+    },
+    async closeTask(id, body) {
+      parseWireClose(JSON.parse(record(state, body)));
+      return state.tasks.find((t) => t.id === id)!;
     },
     async configureTask(id, body) {
       const sent = parseWireTaskConfig(JSON.parse(record(state, body)));
@@ -150,6 +172,20 @@ function fakeWire(): FakeWire {
       Object.assign(found, { title: sent.title, input: sent.input });
       push(state, id, sent.previous, 'user', 'event');
       return found;
+    },
+    async renameTask(id, body) {
+      const sent = parseWireRename(JSON.parse(record(state, body)));
+      const found = state.tasks.find((t) => t.id === id)!;
+      Object.assign(found, { title: sent.title, titleSet: sent.titleSet, agentTitle: null });
+      push(state, id, sent.note, 'user', 'event');
+      return found;
+    },
+    async setAgentTitle(id, body) {
+      const sent = parseWireAgentTitle(JSON.parse(record(state, body)));
+      Object.assign(
+        state.tasks.find((t) => t.id === id)!,
+        { agentTitle: sent.title },
+      );
     },
     async claimTask(id) {
       return state.tasks.find((t) => t.id === id);
@@ -215,6 +251,18 @@ function fakeWire(): FakeWire {
     },
     async agentsState() {
       return { supported: true, version: state.agents?.version ?? null };
+    },
+    async getSettings() {
+      return state.settings;
+    },
+    async setSettings(body) {
+      const { document, version, expectedVersion } = parseWireSetMachineSettings(JSON.parse(record(state, body)));
+      if ((state.settings?.version ?? 0) !== expectedVersion)
+        throw new BackendError('set-settings: conflict', 409, true);
+      state.settings = { version, document };
+    },
+    async settingsState() {
+      return { supported: true, version: state.settings?.version ?? null };
     },
     async pause(id, note) {
       push(state, id, parseWireNoteInput(JSON.parse(record(state, note)), 'note'), 'system', 'event');
@@ -935,8 +983,28 @@ test('a PR head is stored as its blind index, which the board can compare and no
   const patched = await board.updateTask(made.id, { head: 'abcdef1' });
   assert.equal(patched.head, await board.indexHead('abcdef1'));
   assert.equal((await board.updateTask(made.id, { head: null })).head, null);
+  const superseded = await board.supersedeTask(made.id, { head: 'fedcba9', expect: 'running' });
+  assert.equal(superseded.head, await board.indexHead('fedcba9'));
   noMarkers(wire);
   assert.ok(!wire.requests.some((request) => request.includes(sha)));
+});
+
+test('a concurrency group is stored as its blind index, which differs from the key and head indexes of the same text', async () => {
+  const wire = fakeWire();
+  const board = sealingBackend(wire, KEYS);
+  const group = 'pr:https://github.com/o/r/pull/1';
+  const { task: made } = await board.addTask({ title: 't', input: 'i', group });
+  const index = await board.indexGroup(group);
+  assert.equal(made.group, index);
+  assert.ok(index.startsWith('abh1.') && !index.includes('github'));
+  assert.equal(wire.added[0]?.group, index);
+  assert.notEqual(index, await blindIndex(KEYS, group));
+  assert.notEqual(index, await board.indexHead(group));
+  assert.notEqual(index, await board.indexGroup(`${group}2`));
+  const moved = await board.updateTask(made.id, { group: 'pr:other' });
+  assert.equal(moved.group, await board.indexGroup('pr:other'));
+  noMarkers(wire);
+  assert.ok(!wire.requests.some((request) => request.includes('github.com/o/r')));
 });
 
 test('what the board would refuse for its size is refused before it is sent, naming the limit', async () => {
@@ -1368,6 +1436,63 @@ test('an edited prompt is sealed as the user’s under the task’s row, and the
   noMarkers(wire);
 });
 
+test('a rename is sealed as the user’s under the task’s row, the old title is kept in a note, and null hands the naming to the agent', async () => {
+  const wire = fakeWire();
+  const board = sealingBackend(wire, KEYS);
+  wire.tasks.push(await wireTask({ id: 'r1', title: TITLE, input: INPUT }));
+  const renamed = await board.renameTask('r1', { title: ' Better title ' });
+  assert.deepEqual(
+    [renamed.title, renamed.titleSet, renamed.titleBy, renamed.input, renamed.unreadable],
+    ['Better title', true, 'user', INPUT, []],
+  );
+  const [kept] = await board.readNotes('r1');
+  assert.deepEqual(
+    [kept?.author, kept?.kind, kept?.unreadable, kept?.text],
+    ['user', 'event', false, textBeforeRename(TITLE)],
+  );
+  const handedBack = await board.renameTask('r1', { title: null });
+  assert.deepEqual(
+    [handedBack.title, handedBack.titleSet, handedBack.titleBy],
+    [defaultTitle(INPUT), false, 'default'],
+  );
+  assert.equal((await board.readNotes('r1')).length, 2);
+  noMarkers(wire);
+});
+
+test('a rename is refused before anything is sent when the old title, or the prompt a default is made from, cannot be read', async () => {
+  const wire = fakeWire();
+  const board = sealingBackend(wire, KEYS);
+  wire.tasks.push(
+    { ...(await wireTask({ id: 'bt1' })), title: 'not sealed' },
+    { ...(await wireTask({ id: 'bi1' })), input: 'not sealed' },
+    await wireTask({ id: 'oc1', scheduleId: 'sch1' }),
+  );
+  await assert.rejects(board.renameTask('bt1', { title: 'x' }), /could not be kept/);
+  await assert.rejects(board.renameTask('bi1', { title: null }), /first line could not be made/);
+  await assert.rejects(board.renameTask('oc1', { title: null }), /keeps the title you give it/);
+  await assert.rejects(board.renameTask('bi1', { title: '  ' }), /must not be empty/);
+  assert.equal((await board.renameTask('bi1', { title: 'fine' })).title, 'fine');
+});
+
+test('an agent title is sealed on the agent’s side, bound to the task, and opens only as the agent’s title', async () => {
+  const wire = fakeWire();
+  const board = sealingBackend(wire, KEYS);
+  wire.tasks.push(await wireTask({ id: 'g1', title: TITLE, input: INPUT, titleSet: false }));
+  assert.equal((await board.getTask('g1')).titleBy, 'default');
+  await board.setAgentTitle('g1', 'Why the export is slow');
+  const sent = wire.tasks[0] as WireTask & { agentTitle?: string };
+  assert.ok(sent.agentTitle?.startsWith('abe1.'));
+  const shown = await board.getTask('g1');
+  assert.deepEqual(
+    [shown.title, shown.titleSet, shown.titleBy, 'agentTitle' in shown],
+    ['Why the export is slow', false, 'agent', false],
+  );
+  await assert.rejects(board.setAgentTitle('g1', 'two\nlines'), /a title must be/);
+  // The stored title is sealed under the user's binding, which the agent's title does not open under.
+  assert.equal(wire.tasks[0]?.title.startsWith('abe1.'), true);
+  noMarkers(wire);
+});
+
 test('an edited prompt of a task with an agent and of a fork is sealed for them, so it stays readable', async () => {
   const wire = fakeWire();
   const board = sealingBackend(wire, KEYS);
@@ -1478,4 +1603,44 @@ test('an edit of a schedule with settings refuses a relative directory before an
     /workdir must be an absolute path/,
   );
   assert.deepEqual(wire.requests, []);
+});
+
+test('the machine settings are sealed for one machine and version, keep the labels out of the clear, and open only as those', async () => {
+  const wire = fakeWire();
+  const board = sealingBackend(wire, KEYS);
+  assert.equal(await board.machineSettingsVersion(), null);
+  assert.equal(await board.getMachineSettings('laptop'), null);
+  const document = {
+    version: 1,
+    lanes: { general: { slots: 3, default: true as const } },
+    pauseAfterMinutes: 5,
+    inactivityMinutes: 15,
+    maxRunHours: 6,
+    labels: { '/srv/MARKER-repo': 'MARKER-label' },
+  };
+  await board.setMachineSettings('laptop', document, 0);
+  noMarkers(wire);
+  assert.equal(await board.machineSettingsVersion(), 1);
+  assert.deepEqual(await board.getMachineSettings('laptop'), { version: 1, document });
+  assert.equal(
+    await open(KEYS, 'machine.settings', 'machine:laptop:settings:v1', wire.settings!.document),
+    JSON.stringify(document),
+  );
+  const otherMachine = await board.getMachineSettings('desktop');
+  assert.ok(otherMachine !== null && 'unreadable' in otherMachine, "another machine's name does not open it");
+  wire.settings = { version: 2, document: wire.settings!.document };
+  const relabelled = await board.getMachineSettings('laptop');
+  assert.ok(relabelled !== null && 'unreadable' in relabelled && relabelled.version === 2);
+  await assert.rejects(
+    board.setMachineSettings('laptop', { ...document, version: 4 }, 2),
+    (error: unknown) => error instanceof BackendError && error.status === 400,
+  );
+  await assert.rejects(
+    board.setMachineSettings('laptop', { ...document, version: 1 }, 0),
+    (error: unknown) => error instanceof BackendError && error.status === 409,
+  );
+  await assert.rejects(
+    board.setMachineSettings('laptop', { ...document, version: 3, maxRunHours: 0 }, 2),
+    (error: unknown) => error instanceof BackendError && error.status === 400,
+  );
 });

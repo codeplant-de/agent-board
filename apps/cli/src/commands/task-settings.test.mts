@@ -77,6 +77,7 @@ test('board task prints the settings: null model and directory read as the defau
     '  auto-done   off',
     '  icon        none',
     '  agent       none',
+    '  title       yours',
     '  created by  user',
     '  machine     any',
     '  directory   the default directory of the machine that takes it',
@@ -477,7 +478,7 @@ test('unknown actions and keys are usage errors', async (context) => {
   await assert.rejects(run.go(['task', 'abc12345', 'frob']), /takes nothing, or set or unset/);
   await assert.rejects(
     run.go(['task', 'abc12345', 'set', 'colour', 'red']),
-    /takes priority, model, effort, lane, auto-done, icon, dir or prompt/,
+    /takes priority, model, effort, lane, auto-done, icon, dir, title or prompt/,
   );
   await assert.rejects(run.go(['task', 'abc12345', 'set', 'dir', 'a', 'b']), /takes one path/);
   await assert.rejects(run.go(['task', 'abc12345', 'unset', 'model', 'x']), UsageError);

@@ -1,5 +1,5 @@
 {
-  "id": "fd685737-c2db-4263-a943-3bec4b24e9b0",
+  "id": "c131694c-2e62-43f4-b997-a4773cb517d2",
   "prevId": "5dd27601-6b1b-41e6-8a73-3b48a4a74243",
   "version": "7",
   "dialect": "postgresql",
@@ -799,12 +799,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "icon": {
-          "name": "icon",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "every_ms": {
           "name": "every_ms",
           "type": "bigint",
@@ -983,10 +977,6 @@
         "schedule_agent_sealed": {
           "name": "schedule_agent_sealed",
           "value": "\"schedule\".\"agent\" ~ '^abe1[.][A-Za-z0-9_-]{38,}$'"
-        },
-        "schedule_icon_sealed": {
-          "name": "schedule_icon_sealed",
-          "value": "\"schedule\".\"icon\" ~ '^abe1[.][A-Za-z0-9_-]{38,}$'"
         },
         "schedule_one_rule": {
           "name": "schedule_one_rule",
@@ -1426,12 +1416,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "icon": {
-          "name": "icon",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "watches": {
           "name": "watches",
           "type": "text",
@@ -1538,6 +1522,19 @@
         "stop_message_id": {
           "name": "stop_message_id",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "requeue_on_stop": {
+          "name": "requeue_on_stop",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "requeue_not_before": {
+          "name": "requeue_not_before",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },
@@ -1729,10 +1726,6 @@
         "task_agent_sealed": {
           "name": "task_agent_sealed",
           "value": "\"task\".\"agent\" ~ '^abe1[.][A-Za-z0-9_-]{38,}$'"
-        },
-        "task_icon_sealed": {
-          "name": "task_icon_sealed",
-          "value": "\"task\".\"icon\" ~ '^abe1[.][A-Za-z0-9_-]{38,}$'"
         },
         "task_watches_sealed": {
           "name": "task_watches_sealed",

@@ -13,7 +13,7 @@ import {
   MAX_CATALOG_SKILLS,
   SEALED_LIMITS,
 } from '@agent-board/shared';
-import type { Backend, CatalogAgents, CatalogSkill, MachineCatalog } from '@agent-board/shared';
+import type { Backend, CatalogAgents, CatalogSettings, CatalogSkill, MachineCatalog } from '@agent-board/shared';
 import { coveringDir, dirsToSend, isDirectory, routedDirs, tryRealpath } from '../config/dirs.mts';
 import type { Config } from '../config/config.mts';
 import { errorText } from '../output/text.mts';
@@ -169,6 +169,9 @@ export interface CatalogSyncDeps {
   exists?: (path: string) => boolean;
   // What the machine has of the agents, sent with the catalogue so the browser can tell which machines run what.
   agents?: CatalogAgents;
+  // What the machine did with the board's settings of it, and its local `autoUpdate`: shown read-only in the browser.
+  settings?: CatalogSettings;
+  autoUpdate?: string;
 }
 
 /** What `syncCatalog` did: sent the catalogue, found the board's copy current or the server unable to hold one, or had nothing to send yet. */
@@ -235,7 +238,12 @@ export async function syncCatalog(deps: CatalogSyncDeps): Promise<CatalogSync> {
     config.lanes.map(({ name }) => name),
   );
   if (composed === undefined) return { result: 'nothing-probed' };
-  const catalog = deps.agents === undefined ? composed : { ...composed, agents: deps.agents };
+  const catalog: MachineCatalog = {
+    ...composed,
+    ...(deps.agents === undefined ? {} : { agents: deps.agents }),
+    ...(deps.settings === undefined ? {} : { settings: deps.settings }),
+    ...(deps.autoUpdate === undefined ? {} : { autoUpdate: deps.autoUpdate }),
+  };
   const state = await backend.checkCatalog(config.machine, catalog);
   if (state !== 'stale') return { result: state === 'current' ? 'unchanged' : 'unsupported' };
   await backend.setCatalog(config.machine, catalog);

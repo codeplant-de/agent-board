@@ -10,22 +10,27 @@ import {
   machineUsageIndex,
   newTaskId,
   open,
+  defaultTitle,
   openFields,
   openIcon,
   openNote,
   openPrs,
+  openMachineSettings,
   openSharedAgents,
   openWatches,
+  groupIndex,
   headIndex,
   parsePolish,
   QuestionError,
   seal,
+  sealAgentTitle,
   sealChecked,
   sealFields,
   sealIcon,
   sealInput,
   sealMachineCatalog,
   sealMachineDirs,
+  sealMachineSettings,
   sealMachineUsage,
   sealNote,
   sealPr,
@@ -36,6 +41,7 @@ import {
   sealWorkdir,
   taskLabels,
   textBeforeEdit,
+  textBeforeRename,
   transcriptBinding,
 } from '@agent-board/shared';
 import type {
@@ -52,6 +58,7 @@ import type {
   Task,
   TaskDraft,
   TaskPatch,
+  TitleRename,
   TranscriptBatch,
   TranscriptEvent,
   WireBackend,
@@ -127,16 +134,26 @@ function promptPrState(wire: WireTask): PrState | null {
 
 async function openTask(keys: Keys, wire: WireTask): Promise<Task> {
   const opener = openerFor(keys);
-  const [{ title, input, workdir, agent, unreadable }, icon, prs, opened] = await Promise.all([
+  const [{ title, titleSet, titleBy, input, workdir, agent, unreadable }, icon, prs, opened] = await Promise.all([
     openFields(opener, taskRef(wire), wire),
     openIcon(opener, taskRef(wire), wire.icon),
     openPrs(opener, wire.id, reportedPrs(wire)),
     openWatches(opener, wire.id, wire.watches),
   ]);
-  const { pr: _pr, prState: _prState, prs: _prs, watches: _watches, watchStops, ...rest } = wire;
+  const {
+    pr: _pr,
+    prState: _prState,
+    prs: _prs,
+    watches: _watches,
+    watchStops,
+    agentTitle: _agentTitle,
+    ...rest
+  } = wire;
   return {
     ...rest,
     title,
+    titleSet,
+    titleBy,
     input,
     workdir,
     agent,
@@ -154,7 +171,10 @@ async function openTask(keys: Keys, wire: WireTask): Promise<Task> {
 async function openSchedule(keys: Keys, wire: WireSchedule): Promise<Schedule> {
   const row: RowRef = { kind: 'schedule', id: wire.id };
   const opener = openerFor(keys);
-  const [fields, icon] = await Promise.all([openFields(opener, row, wire), openIcon(opener, row, wire.icon)]);
+  const [{ titleSet: _titleSet, titleBy: _titleBy, ...fields }, icon] = await Promise.all([
+    openFields(opener, row, wire),
+    openIcon(opener, row, wire.icon),
+  ]);
   return { ...wire, ...fields, icon };
 }
 
@@ -183,7 +203,7 @@ function edited(command: string, edit: PromptEdit): PromptEdit {
   const input = edit.input.trim();
   if (title === '') throw invalid(command, 'the title must not be empty');
   if (input === '') throw invalid(command, 'the prompt must not be empty');
-  return { title, input };
+  return { title, input, ...(edit.titleSet === undefined ? {} : { titleSet: edit.titleSet }) };
 }
 
 /** `Backend` over a `WireBackend`: seals on the way out, opens on the way in. `keys` may be resolved on first use. */
@@ -213,7 +233,7 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
     const title = draft.title.trim();
     if (title === '') throw invalid('add-task', 'draft.title must not be empty');
     requireAbsolute('add-task', draft.workdir);
-    const { dedupeKey, workdir, head, agent, icon, id: chosen, ...rest } = draft;
+    const { dedupeKey, workdir, head, group, agent, icon, id: chosen, ...rest } = draft;
     const id = chosen ?? newTaskId();
     const row: RowRef = {
       kind: 'task',
@@ -233,12 +253,13 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
       ...(sealedIcon === undefined ? {} : { icon: sealedIcon }),
       ...(dedupeKey === undefined ? {} : { dedupeKey: await dedupeKeyIndex(keysNow, dedupeKey) }),
       ...(head === undefined ? {} : { head: await headIndex(keysNow, head) }),
+      ...(group === undefined ? {} : { group: await groupIndex(keysNow, group) }),
     };
   };
 
   const sealPatch = async (id: string, patch: TaskPatch): Promise<WireTaskPatch> => {
     requireAbsolute('update-task', patch.workdir);
-    const { input, workdir, head, seal: writer, ...rest } = patch;
+    const { input, workdir, head, group, seal: writer, ...rest } = patch;
     const needsRow = input !== undefined || (workdir !== undefined && workdir !== null);
     if (needsRow && writer === undefined)
       throw invalid('update-task', 'sealing an input or a directory needs the task creator and schedule (patch.seal)');
@@ -261,6 +282,7 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
       ...sealed,
       ...(workdir === null ? { workdir: null } : {}),
       ...(head === undefined ? {} : { head: head === null ? null : await headIndex(await getKeys(), head) }),
+      ...(group === undefined ? {} : { group: await groupIndex(await getKeys(), group) }),
     };
   };
 
@@ -314,6 +336,13 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
     async updateTask(id, patch) {
       return opened(await inner.updateTask(id, await sealPatch(id, patch)), openTask);
     },
+    async supersedeTask(id, request) {
+      const head = await headIndex(await getKeys(), request.head);
+      return opened(await inner.supersedeTask(id, { ...request, head }), openTask);
+    },
+    async closeTask(id, request) {
+      return opened(await inner.closeTask(id, request), openTask);
+    },
     async configureTask(id, change) {
       const { place, icon, seal: writer, ...rest } = change;
       requireAbsolute('configure-task', place?.workdir);
@@ -340,7 +369,7 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
     },
     // The user's edit of a prompt: sealed as the user, as the browser does, under the row the server holds now.
     async editPrompt(id, edit) {
-      const { title, input } = edited('edit-prompt', edit);
+      const { title, titleSet, input } = edited('edit-prompt', edit);
       const current = await opened(await inner.getTask(id), openTask);
       if (current.createdBy !== 'user')
         throw invalid('edit-prompt', 'only a task you created has a prompt you can edit');
@@ -358,10 +387,46 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
       };
       const wire = await checked('edit-prompt', async () => ({
         title: await sealTitle(sealer, row, title),
+        ...(titleSet === undefined ? {} : { titleSet }),
         input: await sealInput(sealer, row, input),
         previous: await sealNote(sealer, { taskId: id, author: 'user', kind: 'event' }, textBeforeEdit(current)),
       }));
       return opened(await inner.editPrompt(id, wire), openTask);
+    },
+    // The user's rename: sealed as the user, under the row the server holds now; null hands the naming to the agent, which
+    // leaves the first line of the prompt as the stored title.
+    async renameTask(id, { title }: TitleRename) {
+      const current = await opened(await inner.getTask(id), openTask);
+      if (current.unreadable.includes('title'))
+        throw invalid('rename-task', 'the title cannot be read, so what it says now could not be kept');
+      if (title === null && current.scheduleId !== null)
+        throw invalid('rename-task', 'a card of a schedule keeps the title you give it; the agent does not name it');
+      if (title === null && current.unreadable.includes('input'))
+        throw invalid('rename-task', 'the prompt cannot be read, so its first line could not be made the title');
+      const text = title === null ? defaultTitle(current.input) : title.trim();
+      if (text === '') throw invalid('rename-task', 'the title must not be empty');
+      const row: RowRef = {
+        kind: 'task',
+        id,
+        createdBy: current.createdBy,
+        scheduleId: current.scheduleId,
+        agent: current.agent ?? null,
+        forkOf: current.forkOf ?? null,
+      };
+      const wire = await checked('rename-task', async () => ({
+        title: await sealTitle(sealer, row, text),
+        titleSet: title !== null,
+        note: await sealNote(
+          sealer,
+          { taskId: id, author: 'user', kind: 'event' },
+          textBeforeRename(current.title, current.titleBy),
+        ),
+      }));
+      return opened(await inner.renameTask(id, wire), openTask);
+    },
+    // The agent's title for its own task: sealed on the agent's side, never as the user's title.
+    async setAgentTitle(id, title) {
+      await inner.setAgentTitle(id, { title: await checked('set-title', () => sealAgentTitle(sealer, id, title)) });
     },
     async claimTask(id, machine) {
       const claimed = await inner.claimTask(id, machine);
@@ -432,6 +497,28 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
       const sealed = await checked('set-agents', () => sealSharedAgents(sealer, document));
       await inner.setAgents({ document: sealed, version: document.version, expectedVersion });
     },
+    async machineSettingsVersion() {
+      const { supported, version } = await inner.settingsState();
+      return supported ? version : 'unsupported';
+    },
+    async getMachineSettings(machine) {
+      const wire = await inner.getSettings();
+      if (wire === null) return null;
+      const result = await openMachineSettings(openerFor(await getKeys()), machine, wire.version, wire.document);
+      return 'document' in result
+        ? {
+            version: wire.version,
+            document: result.document,
+            ...(result.ignored.length === 0 ? {} : { ignored: result.ignored }),
+          }
+        : { version: wire.version, unreadable: true, problem: result.problem };
+    },
+    async setMachineSettings(machine, document, expectedVersion) {
+      if (expectedVersion !== 0 && document.version !== expectedVersion + 1)
+        throw invalid('set-settings', 'the version must be one more than the version it replaces');
+      const sealed = await checked('set-settings', () => sealMachineSettings(sealer, machine, document));
+      await inner.setSettings({ document: sealed, version: document.version, expectedVersion });
+    },
     async pause(id, note) {
       return opened(await inner.pause(id, await noteInput('pause', id, 'system', note.trim())), openTask);
     },
@@ -448,11 +535,13 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
       return { applied, task: await opened(task, openTask) };
     },
     async runInbox(id) {
-      const { stop, stopMessage, messages } = await inner.runInbox(id);
+      const { stop, stopMessage, superseded, closing, messages } = await inner.runInbox(id);
       const resolvedKeys = await getKeys();
       return {
         stop,
         ...(stopMessage === undefined ? {} : { stopMessage }),
+        ...(superseded === true ? { superseded } : {}),
+        ...(closing === true ? { closing } : {}),
         messages: await Promise.all(messages.map((note) => openThreadNote(resolvedKeys, id, note))),
       };
     },
@@ -527,6 +616,7 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
     },
     removeSchedule: (id) => inner.removeSchedule(id),
     indexHead: async (sha) => headIndex(await getKeys(), sha),
+    indexGroup: async (group) => groupIndex(await getKeys(), group),
   };
 }
 

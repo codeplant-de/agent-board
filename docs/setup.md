@@ -57,15 +57,16 @@ A secret never goes on the command line. A file given with `--token-file` or `--
 
 #### board setup
 
-`board setup` writes four systemd user units into `~/.config/systemd/user` as copies and reloads systemd:
+`board setup` writes five unit files into `~/.config/systemd/user` as copies and reloads systemd:
 
 | Unit                                        | What it does                                                                                    |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `agent-board-dispatch.service` and `.timer` | A dispatch tick every 2 minutes, run under `flock`.                                             |
 | `agent-board-listen.service`                | The listener. It holds a stream to the board and starts a dispatch tick when something changes. |
 | `agent-board-watch.service`                 | Polls the [watches](usage.md#waiting) of this machine's tasks. Always restarted.                |
+| `agent-board-intake-scripts.service`        | Runs the [intake scripts](usage.md#intake-scripts) of `config.json`. Always restarted.          |
 
-`--enable` also enables and starts the timer, the listener and the watch unit. `--print` only shows the units. Setup also removes the intake timer and service that an earlier version installed, and says so.
+`--enable` also enables and starts the timer, the listener, the watch unit and the intake unit. `--print` only shows the units. Setup also removes the intake timer and service that an earlier version installed, and says so.
 
 The units run the installed binary as `<board> internal dispatch`. Run `board setup` again after moving the binary.
 
@@ -79,12 +80,13 @@ The 2-minute timer is the fallback. It covers the stale sweep, an event missed w
 
 A tick the listener starts runs under the same lock as the timer's and is stopped after 110 s, as the timer's is.
 
-Logs: `board logs` shows the end of the three units together, `board logs listen -f` follows one, and `board logs <task id>` shows a task's log file. `--since "1 hour ago"` limits the units to a time. `board restart` restarts the timer, the listener and the watch unit (or the ones named); running workers are not stopped. The same by hand:
+Logs: `board logs` shows the end of the four units together, `board logs listen -f` follows one, `board logs intake:<script>` shows an intake script's log, and `board logs <task id>` shows a task's log file. `--since "1 hour ago"` limits the units to a time. `board restart` restarts the timer, the listener, the watch unit and the intake unit (or the ones named); running workers are not stopped. The same by hand:
 
 ```sh
 journalctl --user -u agent-board-dispatch
 journalctl --user -u agent-board-listen
 journalctl --user -u agent-board-watch
+journalctl --user -u agent-board-intake-scripts
 ```
 
 #### board doctor
@@ -114,15 +116,16 @@ A Mac runs the worker the way a Linux machine does, with launchd in place of sys
 
 The released binary is built for Apple silicon (arm64). An Intel Mac runs the CLI from a checkout.
 
-`board setup` writes three launch agents into `~/Library/LaunchAgents` as copies (mode 644). With `--enable` it loads them with `launchctl bootout` and `launchctl bootstrap gui/<uid>`.
+`board setup` writes four launch agents into `~/Library/LaunchAgents` as copies (mode 644). With `--enable` it loads them with `launchctl bootout` and `launchctl bootstrap gui/<uid>`.
 
-| Agent                               | What it does                                                                                                                                                                                      |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `de.codeplant.agent-board.dispatch` | A dispatch tick every 120 s and at load, run as `lockf -s -t 0 <run dir>/agent-board-dispatch.lock <board> internal dispatch`. Exit 75 means another tick holds the lock, which is not a failure. |
-| `de.codeplant.agent-board.listen`   | The listener, kept alive and restarted every 10 s at the soonest. `ExitTimeOut` 130 s lets a stop wait for a running tick.                                                                        |
-| `de.codeplant.agent-board.watch`    | The watch unit (`board internal watch`), kept alive and restarted every 5 s at the soonest.                                                                                                       |
+| Agent                                     | What it does                                                                                                                                                                                      |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `de.codeplant.agent-board.dispatch`       | A dispatch tick every 120 s and at load, run as `lockf -s -t 0 <run dir>/agent-board-dispatch.lock <board> internal dispatch`. Exit 75 means another tick holds the lock, which is not a failure. |
+| `de.codeplant.agent-board.listen`         | The listener, kept alive and restarted every 10 s at the soonest. `ExitTimeOut` 130 s lets a stop wait for a running tick.                                                                        |
+| `de.codeplant.agent-board.watch`          | The watch unit (`board internal watch`), kept alive and restarted every 5 s at the soonest.                                                                                                       |
+| `de.codeplant.agent-board.intake-scripts` | The intake unit (`board internal intake-scripts`), kept alive and restarted every 5 s at the soonest. `ExitTimeOut` 30 s lets a stop end the scripts.                                             |
 
-All three set `AbandonProcessGroup`, so launchd never kills a worker the job started.
+All four set `AbandonProcessGroup`, so launchd never kills a worker the job started.
 
 A plist expands nothing, and launchd's own default `PATH` has only `/usr/bin:/bin:/usr/sbin:/sbin`. So setup writes out a `PATH` of `~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`, where Homebrew and the installer put `claude`, `gh` and `node`.
 
@@ -203,11 +206,76 @@ The listener is one process that keeps the code it started with, across reconnec
 
 - `board self-update` restarts it after it replaced the binary, and prints a line saying so.
 - `board setup` restarts it when it wrote a changed unit file. It uses `systemctl --user try-restart`, which leaves a stopped listener alone.
-- After a plain `git pull` in a checkout, run `board restart` (or `board restart listen watch`; on Linux that is `systemctl --user restart agent-board-listen agent-board-watch`).
+- After a plain `git pull` in a checkout, run `board restart` (or `board restart listen watch intake-scripts`; on Linux that is `systemctl --user restart agent-board-listen agent-board-watch agent-board-intake-scripts`).
 
 Stopping the listener waits for a dispatch tick that is running. The unit's `TimeoutStopSec` is 130 s: a tick's 110 s limit, its 10 s grace and a margin.
 
 The listener checks the API range each time it connects. When the server no longer serves this CLI, the listener logs that and exits, and systemd restarts it every 10 seconds until the CLI matches. When the server is older than the CLI, the listener logs that once and keeps reconnecting with its usual backoff.
+
+### Machine settings on the board (CLI 0.38.0)
+
+**This raises `MIN_CLIENT`**, from 9 to 10 (`API_VERSION` is 10 too, and a CLI at 0.38.0 needs a server at 10: `MIN_SERVER` is 10). The server and every machine's CLI update together, in the order under [A raised MIN_CLIENT](#a-raised-min_client). `LEGACY_CONTRACT` stays 9. A new server feature, `machine.settings`: the tuning of each machine (`lanes`, `pauseAfterMinutes`, `inactivityMinutes`, `maxRunHours`, `usageLimits` and the labels of its directories) lives on the board, in a sealed document per machine, and `config.json` keeps the rest (see [Machine settings on the board](#machine-settings-on-the-board)). A migration adds the table `machine_settings`, and a CLI before this release would read its tuning keys from the file and silently ignore the board, which is why older CLIs are refused.
+
+- **The gap.** Machines are refused between the server deploy and the CLI release. CI publishes the release before it builds the images, so keep the window short: update the server, check `board self-update --check` on a machine, then update. A machine on `autoUpdate: incompatible` (the default) or `always` fetches the new CLI itself on its next tick once it is refused; a machine on `never` needs `board self-update`. Restart the listener afterwards (see [Restarting the listener](#restarting-the-listener)).
+- **The first tick imports the machine's tuning keys.** It saves them as settings v1 on the board and takes them out of `config.json`, which it keeps as `config.json.pre-settings`. A lane's `cwd` becomes the `lane` setting of a listed directory (an entry is added for a path below a listed directory), or is dropped with a warning from `board doctor` when no listed directory covers it. Check `board config` and `board dirs` on each machine afterwards. If settings for the machine were saved first, the board's document wins and the file's keys are left alone.
+- **After the update the board is the one place for them.** A tuning key left in `config.json`, or a `label` in a `dirs` entry, is ignored with a warning on every tick, and `board doctor` fails on it. Change them with `board config set` and `board dirs set <path> label`, which save to the board, or in the browser under Settings › Machines (see [Machine settings in the browser](usage.md#machine-settings-in-the-browser)).
+- **A lane's `cwd` is gone.** Use the `lane` setting of a directory: `board dirs set lane reviews ~/workspace/acme/app`.
+- **The machine reports more to the board.** Its catalogue gains the settings version it applied (and why a newer one was refused), `autoUpdate` and why an agent cannot be used, and its directory list gains each entry's `default` and `lane`. Neither carries `repo`, `ciIgnore` or an agent's definition. An older browser ignores the new fields.
+- Export and import of your data carry the new table.
+
+### A JSON Schema for config.json
+
+The CLI alone changes. `board config schema --write` saves `config.schema.json` beside `config.json` and adds a `"$schema"` key to it, and `board init` does the same for a new config (see [Config](#config)). A CLI from before this release does not know the key: `board doctor` warns about an unknown key `$schema`, and the dispatcher logs that warning every tick. Update every CLI that reads the file before you run `board config schema --write` or a new `board init`. No version number is raised.
+
+### Intake examples for your own PRs, and a stricter github-reviews
+
+Two new examples, `github-merge-ready.sh` and `github-feedback.sh`, turn your own PRs into intake lines (see [Merge-ready and feedback on your own PRs](usage.md#merge-ready-and-feedback-on-your-own-prs)). They need the `group` field of a script line (server feature `task.group`, see below) and are meant for `--close todo`, the default. `github-reviews.sh` now checks the review request live (it must still name you or a team of yours, and be at least 10 minutes old), and is meant for `--close open`, which needs the server feature `task.close` and a CLI that has `board intake add --close` (see [Closing modes of intake](#closing-modes-of-intake-cli-0370) below). Update the server first. No version number is raised by the examples themselves.
+
+**Moving from the timer scripts that scheduled themselves.** If you ran `github-merge-ready.sh` or `github-feedback.sh` from a timer of your own, do this on each machine:
+
+1. Disable the old timer: `systemctl --user disable --now <name>.timer`, then delete its unit files and run `systemctl --user daemon-reload`.
+2. Replace each script with the new one: `board example github-merge-ready.sh > ~/.local/bin/github-merge-ready.sh`, and the same for `github-feedback.sh`.
+3. Register them as in [Merge-ready and feedback on your own PRs](usage.md#merge-ready-and-feedback-on-your-own-prs), with the arguments the timers gave. The old scripts' own settings carry over as environment: set `FEEDBACK_COMMAND` and `MERGE_READY_COMMAND` to the skill invocations they had hard-wired (the feedback prompt then keeps the worktree and `board ask` sentences after the command) (give the timer's environment to `systemctl --user edit agent-board-intake-scripts`, or wrap the script in a small shell file that exports them).
+4. Delete the old state files in `~/.local/state/agent-board`: `github-merge-ready.tsv` and `github-feedback.tsv`.
+
+The keys keep their prefixes, `merge-ready:` and `pr-feedback:`, so the tasks that exist keep deduping. The intake unit starts with no remembered tasks, though: it learns a task's id only when it schedules the key again. A Todo task of a PR that stops needing work before the first intake run is not closed by it. Close such a task by hand (`board move <task> done`).
+
+To move an existing `github-reviews` registration to the stricter closing, run `board intake add github-reviews --replace --every 10m --close open -- <the same command>`. With the same command and directory the remembered keys stay.
+
+### Closing modes of intake (CLI 0.37.0)
+
+A new server feature, `task.close`, a new `close` value for intake scripts and the flag `board intake add --close <todo|open>`. In `config.json`, `intakeScripts.<name>.close` takes `true` (the same as `"todo"`, today's behaviour), `false`, `"todo"` or `"open"`. A migration adds a column to `task`. Nothing changes for the scripts and tasks you have, and `MIN_CLIENT` stays where it is.
+
+Update the server first. A server without `task.close` makes mode `open` close only what mode `todo` closes, and the unit says so once per run. An older CLI refuses a config with `"close": "open"`, so set it only after every CLI that reads the file is updated. `board intake list` and `board intake list --json` show the mode (`"close": "todo"` where it said `true`).
+
+### Concurrency groups (CLI 0.36.0)
+
+A new server feature, `task.group`, and a new migration (`task.group_index`). Tasks that name the same group never run at the same time; see [Groups](usage.md#groups). Update the server first. A server without `task.group` makes `board schedule --group` and `board add --group` refuse with "the board server does not support concurrency groups yet; update the board server", and a script line with a `group` field fails for that line alone (counted and logged as `failed`).
+
+An older CLI keeps working. It does not know `group`, but it reads `held` and skips a held task, so its dispatcher respects the groups of tasks made by newer CLIs. It cannot show why: it says "waits for a free slot of its schedule" even for a hold by a group.
+
+### Titles you can rename, and agent-written titles (CLI 0.35.0)
+
+A new server feature, `task.title`. You can rename a task in any state from its page, or with `board task <task> set title` and `unset title`. A task you leave unnamed gets a title from the worker after its run's first turn (see [Titles](usage.md#titles)). A migration adds `title_set` and the sealed `agent_title` to `task`. Every task you have counts as named, so nothing gets renamed, and no version number is raised.
+
+Update the server first. A server without `task.title` makes `set title` and `unset title` refuse with "the board server does not support renaming a task and agent-written titles yet; update the board server". A machine on an older CLI never writes a title, so its unnamed tasks keep the prompt's first line until a newer machine runs them. The new `titlePrompt` key is refused by an older CLI, so set it only after every CLI on the machine is updated.
+
+### Intake scripts (CLI 0.34.0)
+
+The CLI alone changes. A new `intakeScripts` key in `config.json`, the `board intake` command, and a new unit, `agent-board-intake-scripts` (a launchd agent on macOS), that runs the registered scripts (see [Intake scripts](usage.md#intake-scripts) and [The intake unit](workers.md#the-intake-unit)). The `github-reviews.sh` example now prints lines for it and keeps no state. Its lines carry `"supersede": true`, the line form of the `--supersede` flag the CLI 0.33.0 script passed. The server and the contract stay as they are, and no version number is raised.
+
+Run `board setup --enable` once on each machine that should run intake scripts. It writes the new unit and starts it. `board restart` and `board self-update` restart it from then on.
+
+**Moving from the `github-reviews` timer.** Do this on each machine that ran the earlier script:
+
+1. Stop the timer and delete its files: `systemctl --user disable --now github-reviews.timer`, then delete `github-reviews.timer` and `github-reviews.service` from `~/.config/systemd/user` and run `systemctl --user daemon-reload`.
+2. Replace the script with the new one: `board example github-reviews.sh > ~/.local/bin/github-reviews.sh`.
+3. Register it: `board intake add github-reviews --every 10m -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app`, with the same arguments the timer gave it.
+4. Delete the old state file, `~/.local/state/agent-board/github-reviews.tsv`.
+
+The keys are unchanged, so the tasks that exist keep deduping, and a PR whose head did not move is not reviewed again. The new state starts empty: a Todo task that is in the old file, for a PR that stops asking for your review before the first intake run, is not known to it. Close such a task by hand (`board move <task> done`). The tasks of the PRs that the first run lists are remembered from then on.
+
+If an `intake` key is still in `config.json`, delete it: `board doctor` fails on it.
 
 ### `board watch --ci --ignore` and `ciIgnore` (CLI 0.31.0)
 
@@ -238,6 +306,12 @@ Update the server first; against an older one `push` and `rm --board` refuse wit
 - A machine on an older CLI ignores the board's agents and runs only its own. A task that names a board agent waits in Todo for a machine that has it.
 - The first apply on a machine moves its own definition of each board name (an `agents/` file or a `config.json` entry) to `agents.replaced/`. Push one agent at a time and check `board agents` on the other machines.
 - Read the accepted limit under [Agents on the board](workers.md#agents-on-the-board) before you push: a run that reads the data key can push a definition every machine applies.
+
+### A new version supersedes a keyed task (CLI 0.33.0)
+
+A new server feature, `task.supersede`, and the flag `board schedule --supersede` (with `--key` and `--version`). A differing version then also replaces the work of a task in Todo, Waiting or Running, where it used to be `exists (busy)`. A migration adds two columns to `task`. Nothing changes for the tasks you have, and `MIN_CLIENT` stays where it is (see [Scripts](usage.md#scripts)).
+
+Update the server first. A server without `task.supersede` makes the flag refuse with "the board server does not support superseding yet; update the board server", and nothing else changes. The example `github-reviews.sh` passes the flag, so update the server before you update that script.
 
 ### Changing every setting of a schedule (CLI 0.30.0)
 
@@ -510,25 +584,58 @@ The listener of a machine whose CLI is too old exits on the mismatch and starts 
 
 ## Config
 
-Machine settings are in `~/.config/agent-board/config.json`. `AGENT_BOARD_CONFIG_DIR` changes the directory.
+A machine's settings live in two places.
 
-`board config` shows the file. `board config set maxRunHours 4` changes one key and `board config edit` the whole file, both with a check before anything is written (see [Using the board](usage.md)). A text editor works as well.
+- **`~/.config/agent-board/config.json`** holds what decides where work runs and what it may use: the machine's name, the `dirs` list, `agents`, `repos`, `defaultCwd`, `autoUpdate`, `titlePrompt` and `intakeScripts`. `AGENT_BOARD_CONFIG_DIR` changes the directory. Nothing in it is sent to the board except the directory list, as advice for the New task form.
+- **The board** holds the tuning of each machine: its lanes and their slots, the three time limits, the usage limits and the label of each listed directory (see [Machine settings on the board](#machine-settings-on-the-board)). The CLI keeps the version it applied in `settings.board.json` beside `config.json`.
 
-| Key                 | Meaning                                                                                                                                                                                          | Default                            |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------- |
-| `machine`           | This machine's name on the board. It must match the name of its token. See [Machine names](#machine-names).                                                                                      | The host name up to the first dot. |
-| `lanes`             | Lane name to `{ "slots": n, "cwd": "<path>", "default": true }`. `cwd` is optional, and at most one lane is marked `default` (without a mark, the first lane is). See [Lanes](workers.md#lanes). | `general`, 3 slots, the default.   |
-| `defaultCwd`        | Where a task without a directory of its own runs.                                                                                                                                                | `~`                                |
-| `repos`             | `owner/name` to local checkout. A task whose prompt names a PR of that repository runs there.                                                                                                    | None.                              |
-| `pauseAfterMinutes` | A borrowed run is paused for its lane's own work only after this long.                                                                                                                           | 5                                  |
-| `inactivityMinutes` | A run with no tool call for this long is stopped.                                                                                                                                                | 15                                 |
-| `maxRunHours`       | A run is stopped after this long, however busy.                                                                                                                                                  | 6                                  |
-| `autoUpdate`        | What the dispatcher does when this CLI is behind the board. See [`autoUpdate`](#autoupdate).                                                                                                     | `incompatible`                     |
-| `usageLimits`       | Holds Todo tasks back while Claude usage is high. See [usageLimits](#usagelimits).                                                                                                               | Absent.                            |
-| `agents`            | Named agents a task can run as. See [agents](#agents).                                                                                                                                           | Absent.                            |
-| `dirs`              | The directories workers may run in. See [dirs](#dirs).                                                                                                                                           | Absent.                            |
+`board config` shows every setting with where it comes from (`local`, `board v3` or `default`). `board config set maxRunHours 4` changes one setting, in the file or on the board according to where it lives, and `board config edit` the whole file (`board config edit --board` the settings on the board), both with a check before anything is written (see [Using the board](usage.md)). A text editor works for the file as well.
 
-An `intake` key is ignored with a warning, and `board doctor` fails on it. See [The built-in intake is removed](#the-built-in-intake-is-removed-cli-0130).
+`board config describe <key>` prints what one key means and where it lives: `board config describe lanes.reviews.slots`. A name you choose can stand as `<name>`, quoted so the shell leaves the brackets alone: `board config describe 'lanes.<name>.slots'`. For completion and checking in an editor, `board config schema --write` saves a JSON Schema as `config.schema.json` beside `config.json` and adds `"$schema": "./config.schema.json"` to it; editors that read JSON Schema (VS Code, JetBrains) then complete the keys and show these descriptions. `board init` does this for a new config, and `board doctor` warns when the file is older than the schema of the installed CLI. The schema covers only what lives in the file, so it does not offer the tuning keys. It is never stricter than the CLI. It flags an unknown key inside an `agents`, `dirs` or `intakeScripts` entry, which the CLI refuses, but not one at the top level, which the CLI only warns about. The tables below are generated from the same descriptions as the schema.
+
+The keys of `config.json`:
+
+<!-- config-keys:start -->
+
+| Key             | Meaning                                                                                                                                                                               | Default                                                                |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `machine`       | This machine's name on the board. It must match the name of its token. See [Machine names](#machine-names).                                                                           | The host name up to the first dot.                                     |
+| `defaultCwd`    | Where a task without a directory of its own runs. An absolute path (or `~/...`).                                                                                                      | `~`                                                                    |
+| `autoUpdate`    | What the dispatcher does when this CLI is behind the board. See [`autoUpdate`](#autoupdate).                                                                                          | `incompatible`                                                         |
+| `agents`        | Named agents a task can run as. See [agents](#agents).                                                                                                                                | Absent.                                                                |
+| `repos`         | `owner/name` to local checkout. A task whose prompt names a PR of that repository runs there.                                                                                         | None.                                                                  |
+| `dirs`          | The directories workers may run in, keyed by path (`~/` works), each with its settings or `{}`. With the key, workers run only in a listed directory or below one. See [dirs](#dirs). | Absent.                                                                |
+| `titlePrompt`   | The instructions for the title the agent writes after the first turn of a task you left unnamed. Text of 1 to 2000 characters. See [Titles](workers.md#titles-the-agent-writes).      | Name the subject and the goal, at most 8 words, no quotes (see below). |
+| `intakeScripts` | Scripts that print lines to schedule, run by the intake unit. See [intakeScripts](#intakescripts).                                                                                    | Absent.                                                                |
+
+<!-- config-keys:end -->
+
+The built-in `titlePrompt` is: "Write a title for this task as it would appear on a kanban card: at most 8 words, plain words, no quotes, no trailing period. Name the subject and the goal of the work, not the command, skill name or URL used to start it. Reply with the title only." The worker adds the task's prompt and the first turn's answer after it. `board config set titlePrompt "…"` replaces it, and `board config unset titlePrompt` brings it back; a change applies to the next run that starts.
+
+An `intake` key is ignored with a warning, and `board doctor` fails on it. So is a tuning key. See [The built-in intake is removed](#the-built-in-intake-is-removed-cli-0130).
+
+### Machine settings on the board
+
+These are the settings the board holds for each machine, sealed with your data key like everything else (see [Machine settings](encryption.md#the-machine-settings)). They are not keys of `config.json`: a tuning key left in the file is ignored with a warning on every dispatch tick, and `board doctor` fails on it.
+
+<!-- board-keys:start -->
+
+| Setting             | Meaning                                                                                                                                                                                                              | Default                          |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| `lanes`             | Lane name to `{ "slots": n, "default": true }`. At most one lane is marked `default` (without a mark, the first lane is). A lane's directory is the `lane` setting of a `dirs` entry. See [Lanes](workers.md#lanes). | `general`, 3 slots, the default. |
+| `pauseAfterMinutes` | A borrowed run is paused for its lane's own work only after this long.                                                                                                                                               | 5                                |
+| `inactivityMinutes` | A run with no tool call for this long is stopped.                                                                                                                                                                    | 15                               |
+| `maxRunHours`       | A run is stopped after this long, however busy.                                                                                                                                                                      | 6                                |
+| `usageLimits`       | Holds Todo tasks back while Claude usage is high. See [usageLimits](#usagelimits).                                                                                                                                   | Absent.                          |
+| `labels`            | A short name the New task form shows with the path. 1 to 64 characters, no control characters, no space around it. It lives in the settings the board holds for the machine, not in config.json. See [dirs](#dirs).  | Absent.                          |
+
+<!-- board-keys:end -->
+
+Change them with `board config set` and `board config unset` (`lanes.reviews.slots`, `maxRunHours`, `usageLimits.fiveHour`), `board config edit --board` for the whole document, or `board dirs set <path> label <text>` for a label. Each save is the next version of that machine's settings, compare-and-set: if another save came first (a second command, or the browser's editor under Settings › Machines), nothing is written and you run the command again. These commands are not available inside a run. The dispatcher fetches a newer version when the board's `version` answer names one and applies it from the next tick: a lower limit reaches runs that are already going, and lanes and slots count from the next claim. A lane the settings no longer have does not stop the tasks running in it. A document that does not open or has a value out of its limits changes nothing (a key this CLI does not know is ignored with a warning, so a newer CLI can add settings; `board config set` refuses to save over such a document, and so over a refused one, and says to update the CLI): the machine keeps the last version, logs a warning, and and `board doctor` says why. A machine the board cannot be reached from runs on the last version it applied, and on the defaults when it applied none.
+
+**The first tick of CLI 0.38.0 imports `config.json`.** When the board holds no settings for the machine, the CLI builds a document from the tuning keys in the file and the labels of its directories, saves it as version 1 and takes those keys out of `config.json`, keeping the old file as `config.json.pre-settings`. A lane's `cwd` has no place on the board; it becomes the `lane` setting of a directory. If the directory is listed in `dirs`, that entry takes the lane. If a listed directory covers it, the import adds an entry for that exact path with the lane and the parent's `ciIgnore`, which allows nothing the parent did not. If no listed directory covers it, or the file has no `dirs` key (the import never adds one, since that would start to enforce the list), the `cwd` is dropped, the dispatch log says so and `board doctor` warns about it until you delete `settings.import-notes.json`. If another save came first (the browser, say), the CLI takes the board's document and does not import the file's values, but the keys still leave the file the same way. The same move runs on any tick that finds a tuning key or a label in `config.json` while the board has a document (a lost response, a crash before the file was rewritten), re-reading the file just before it rewrites it and never overwriting an existing `config.json.pre-settings`. A machine that applied a version and finds the board without a document does not save anything by itself: it keeps its copy, `board doctor` says so, and `board config set` or `board config edit --board` saves the copy again above the version it applied. A tuning key that is out of its limits stops the import, and the machine runs on the defaults until you fix it.
+
+A directory's `lane` must name a lane the settings have. One they lack is a warning, not an error: the lane's tasks are not routed to that directory, and `board doctor` and the dispatch log say so.
 
 ### Machine names
 
@@ -537,6 +644,8 @@ A name is 1 to 64 characters of letters, digits, `.`, `-` and `_`, starting with
 An older token may carry a name outside that shape. It keeps working for what the machine API allows. Settings › Machines shows its name as `(invalid)` and still offers **Revoke**. To use the machine again, issue it a token under a valid name and set `machine` to it.
 
 ### usageLimits
+
+A setting on the board (see [Machine settings on the board](#machine-settings-on-the-board)): `board config set usageLimits '{"fiveHour":80,"sevenDay":90}'`, or one window with `board config set usageLimits.fiveHour 80`.
 
 ```json
 "usageLimits": { "fiveHour": 80, "sevenDay": 90, "priority": "urgent" }
@@ -558,45 +667,60 @@ An agent can also be a file in the `agents` directory beside `config.json`, whic
 An object keyed by path, where `~/` works. Each value holds the directory's settings, or `{}` for none:
 
 ```json
-"dirs": { "~/workspace/acme/app": { "label": "App", "repo": "acme/app" } }
+"dirs": { "~/workspace/acme/app": { "repo": "acme/app", "lane": "reviews" } }
 ```
 
-Manage it with `board dirs add`, `rm`, `set`, `unset` and `list`, which rewrite only this key.
+Manage it with `board dirs add`, `rm`, `set`, `unset` and `list`, which rewrite only this key. The one setting they do not write to the file is `label`: it lives in the settings the board holds for the machine, keyed by the directory's path, and `board dirs set <path> label <text>` saves it there. A `label` left in `config.json` is ignored with a warning.
 
 `board dirs add` sets `repo` itself when the directory is the top level of a git checkout (not a subdirectory, not a linked worktree) whose remote is a GitHub repository. The remote is the one of the current branch's upstream, else `origin`; only `git@github.com:`, `https://github.com/` and `ssh://git@github.com/` URLs count. It sets nothing, and says why, when another entry has that repo or `repos` maps it to a different path. `--no-repo` skips it. Adding a listed directory again sets or corrects its `repo` the same way and keeps its other settings; when git gives no repo, an existing `repo` stays and `add` says it could not confirm it. The remote is read on the machine and `repo` is never sent to the board.
 
-| Setting    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `label`    | A short name the New task form shows with the path. 1 to 64 characters, no control characters, no space around it. The only setting the board is sent.                                                                                                                                                                                                                                                                                                                        |
-| `repo`     | `owner/name`. The directory is that repository's checkout, like a `repos` entry.                                                                                                                                                                                                                                                                                                                                                                                              |
-| `default`  | Only `true`. Tasks without a directory run here, like `defaultCwd`. At most one entry.                                                                                                                                                                                                                                                                                                                                                                                        |
-| `lane`     | A lane of this config. That lane's tasks without a directory run here, like the lane's `cwd`. At most one entry per lane.                                                                                                                                                                                                                                                                                                                                                     |
-| `ciIgnore` | A list of 1 to 20 check names that `board watch --ci` leaves out, started in this directory or one below it (see [CI](usage.md#sources)). Each name is up to 100 characters without control characters, and `*` stands for any characters. Stays on this machine: the board is not sent it. `board dirs set ciIgnore 'policy-bot*,hold *'` takes a comma-separated list and replaces the whole list, so a name cannot hold a comma there; edit config.json for one that does. |
+<!-- dirs-settings:start -->
 
-A setting wins over the key it stands for (`repos`, `defaultCwd`, a lane's `cwd`). Those keys keep working, and `board doctor` and the dispatch log warn when a setting overrides a different path.
+| Setting    | Meaning                                                                                                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `repo`     | `owner/name`. The directory is that repository's checkout, like a `repos` entry. Never sent to the board.                                                                            |
+| `default`  | Only `true`. Tasks without a directory run here, like `defaultCwd`. At most one entry.                                                                                               |
+| `lane`     | A lane of the machine's settings on the board. That lane's tasks without a directory run here. At most one entry per lane. A lane the board does not have is ignored with a warning. |
+| `ciIgnore` | Check names that `board watch --ci` leaves out when started in this directory or below. Stays on this machine: the board is never sent it. See [ciIgnore](#ciignore).                |
 
-`ciIgnore` is for checks that wait for a person and never finish alone, such as an approval gate like policy-bot or a CI hold job. A `--ci` watch looks up the entry with the longest path that covers its working directory, so a worktree below a listed checkout takes the checkout's list, and merges it with its own `--ignore` flags. It reads the list once, when the watch starts: a later change of the config does not touch a watch that is open.
+<!-- dirs-settings:end -->
 
-The CLI refuses a config with an unknown setting, a bad value, two entries with the same `repo`, `default` or `lane`, or a `lane` that is not one of `lanes`. The list holds at most 200 entries.
+A setting wins over the key it stands for (`repos`, `defaultCwd`). Those keys keep working, and `board doctor` and the dispatch log warn when a setting overrides a different path. A lane's directory is only ever the `lane` setting of a directory.
+
+The CLI refuses a config with an unknown setting, a bad value or two entries with the same `repo`, `default` or `lane`. A `lane` the board's settings do not have is a warning. The list holds at most 200 entries.
 
 **The list is enforced from this file.** Without the key, workers run anywhere. With it, even as `{}`, a run starts only in a listed directory or below one. [Where a task runs](workers.md#where-a-task-runs) has the rules.
 
-`board doctor` warns about a listed directory that is gone. It fails for a `defaultCwd`, lane `cwd` or `repos` checkout that the list does not cover.
+`board doctor` warns about a listed directory that is gone. It fails for a `defaultCwd`, lane directory or `repos` checkout that the list does not cover.
 
-The CLI also sends the listed directories that exist to the board as a sealed copy, for the New task form's Working directory field. No worker reads that copy back.
+The CLI also sends the listed directories that exist to the board as a sealed copy, for the New task form's Working directory field: each with its label, whether it is the default and its lane. `repo` and `ciIgnore` are never sent. No worker reads that copy back.
+
+#### ciIgnore
+
+A list of 1 to 20 check names that `board watch --ci` leaves out, started in this directory or one below it (see [CI](usage.md#sources)). Each name is up to 100 characters without control characters, and `*` stands for any characters. It stays on this machine: the board is never sent it. `board dirs set ciIgnore 'policy-bot*,hold *'` takes a comma-separated list and replaces the whole list, so a name cannot hold a comma there; edit config.json for one that does.
+
+It is for checks that wait for a person and never finish alone, such as an approval gate like policy-bot or a CI hold job. A `--ci` watch looks up the entry with the longest path that covers its working directory, so a worktree below a listed checkout takes the checkout's list, and merges it with its own `--ignore` flags. It reads the list once, when the watch starts: a later change of the config does not touch a watch that is open.
+
+### intakeScripts
+
+An object keyed by script name. Each value holds `command` (the argv, a list), `mode` (`batch` or `stream`), `every` and `timeout` (a batch script only) and `dir`, and optionally `close`. [Intake scripts](usage.md#intake-scripts) has the meaning of each, and `board intake add`, `rm` and `list` manage the key. The CLI refuses a config with an unknown setting, a bad name or value, a batch script without `every`, or a stream script with `every` or `timeout`. A directory that `dirs` does not list does not stop the config: `board doctor` fails for it and the script does not start. An older CLI ignores the key and warns about it.
 
 ### Files
 
 The config directory is `~/.config/agent-board` (`AGENT_BOARD_CONFIG_DIR`):
 
-| Path               | Purpose                                                                                                                              |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `config.json`      | The machine settings above.                                                                                                          |
-| `web.json`         | The board's `url`. Plain `http` is refused except for localhost.                                                                     |
-| `env`              | The token and the data key.                                                                                                          |
-| `agents/`          | Agent definitions as files, one per agent.                                                                                           |
-| `agents.board/`    | The board's agent definitions as this machine applied them, and `state.json` with the version and hashes. Written by the apply only. |
-| `agents.replaced/` | Local definitions an apply moved aside for the board's. Nothing reads them.                                                          |
+| Path                         | Purpose                                                                                                                              |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `config.json`                | The machine's local settings above.                                                                                                  |
+| `config.schema.json`         | The JSON Schema of `config.json`, written by `board config schema --write`. Only an editor reads it.                                 |
+| `settings.board.json`        | The board's settings of this machine as the CLI applied them, with their version. Written by the apply and by `board config set`.    |
+| `config.json.pre-settings`   | `config.json` as it was before the import moved its tuning keys to the board. Nothing reads it.                                      |
+| `settings.import-notes.json` | The lane directories the import had to drop, for `board doctor`. Delete it once you have dealt with them.                            |
+| `web.json`                   | The board's `url`. Plain `http` is refused except for localhost.                                                                     |
+| `env`                        | The token and the data key.                                                                                                          |
+| `agents/`                    | Agent definitions as files, one per agent.                                                                                           |
+| `agents.board/`              | The board's agent definitions as this machine applied them, and `state.json` with the version and hashes. Written by the apply only. |
+| `agents.replaced/`           | Local definitions an apply moved aside for the board's. Nothing reads them.                                                          |
 
 The CLI builds every task link it prints as `<url>/t/<id>` from `web.json`. The board's own answers carry no link. The CLI reads `web.json` and `env` on its first call to the board, so a command that fails on a usage error needs neither.
 
@@ -607,6 +731,8 @@ The state directory is `~/.local/state/agent-board` (`AGENT_BOARD_STATE_DIR`, or
 | `logs/<task>.log`            | The task's log, emptied when a worker starts. The worker's own fatal errors are appended to it.             |
 | `sessions/<task>`            | The Claude session this machine started for the task.                                                       |
 | `watches/<task>/`            | The task's watches and their events (see [Watches](workers.md#watches)).                                    |
+| `intake/`                    | The keys, status, locks and heartbeat of the intake scripts (see [Files](workers.md#files)).                |
+| `logs/intake/<script>.log`   | The log of an intake script's runs.                                                                         |
 | `waits/<task>.json`          | A check stored by `board wait --check` (see [Waiting](usage.md#waiting)).                                   |
 | `worktree-locks/<task>.json` | The worktrees the task locked (see [Where a task runs](workers.md#where-a-task-runs)).                      |
 | `catalog/`                   | What `claude` reported as skills and models, one file per directory.                                        |

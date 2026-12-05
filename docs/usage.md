@@ -21,6 +21,8 @@ A run ends in `needs-me` with a report or a question. A run that fails, times ou
 
 Backlog is the first column. On a phone the board leaves it out, and the header has a Backlog entry that opens it as its own page. Waiting is a box above Todo in the same column, and it shows only while a task waits.
 
+Todo lists the cards that are due and the delayed or scheduled cards that start today. A card that starts on a later day is hidden. The **All** box on the right of the column's header shows them too, with the number it hides next to it, and the browser keeps the choice.
+
 ### Priorities
 
 There are four priorities: `urgent`, `high`, `normal` (the default) and `low`.
@@ -57,33 +59,34 @@ board schedules
 board schedule [--priority p] [--model m] [--effort e] [--icon i] [--lane l] [--auto-done] [--agent a] [--title t] [--hold | --backlog]
                [--in <dur> | --at <time>] [--every <dur> | --cron "<expr>" ... | --after <schedule> [--delay <dur>]]
                [--times <n> | --until <time>] [--max-concurrent <n>] [--polish] [--new]
-               [--key <key> [--version <v>]] <prompt...>
+               [--key <key> [--version <v>]] [--group <name>] <prompt...>
 ```
 
 `board schedule` makes a task of the prompt, bound to this machine and the directory you run it in, and prints its URL.
 
 The board's flags come first. Everything from the first other word on is the prompt, flags included. In the example above, `--auto` goes to the skill.
 
-| Flag                           | Effect                                                                                                                      |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `--priority`                   | `urgent`, `high`, `normal` or `low`.                                                                                        |
-| `--model`                      | The Claude model of the task's runs. See [Model](#model).                                                                   |
-| `--effort`                     | The effort level of the task's runs. See [Effort](#effort).                                                                 |
-| `--icon`                       | One emoji at the left of the card's title. See [Icon](#icon).                                                               |
-| `--lane`                       | The lane of the machine that runs the task. See [Lane](#lane).                                                              |
-| `--auto-done`                  | Lets the agent move the task to Done itself. See [Letting the agent mark a task done](#letting-the-agent-mark-a-task-done). |
-| `--agent`                      | Runs the task as a named agent. See [Choosing an agent](#choosing-an-agent).                                                |
-| `--title`                      | The title. It defaults to the prompt's first line.                                                                          |
-| `--hold`                       | Lands the task in Needs me instead of Todo.                                                                                 |
-| `--backlog`                    | Lands the task in Backlog. Cannot be combined with `--hold`.                                                                |
-| `--in`, `--at`                 | Holds the task in Todo until then. See [Delays](#delays).                                                                   |
-| `--every`, `--cron`            | Makes a repeating schedule. See [Repeating schedules](#repeating-schedules).                                                |
-| `--after`, `--delay`           | Makes a schedule that runs after another. See [After another schedule](#after-another-schedule).                            |
-| `--times`, `--until`           | Ends a repeating schedule.                                                                                                  |
-| `--max-concurrent`             | Limits how many tasks of a repeat are under way at once. See [Limiting a schedule](#limiting-a-schedule).                   |
-| `--polish`                     | Parks the task in Backlog and queues a polish task for it. See [Polishing a prompt](#polishing-a-prompt).                   |
-| `--new`                        | Skips the [duplicate check](#duplicate-check).                                                                              |
-| `--key`, `--version`, `--json` | For scripts. See [Scripts](#scripts).                                                                                       |
+| Flag                           | Effect                                                                                                                                    |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `--priority`                   | `urgent`, `high`, `normal` or `low`.                                                                                                      |
+| `--model`                      | The Claude model of the task's runs. See [Model](#model).                                                                                 |
+| `--effort`                     | The effort level of the task's runs. See [Effort](#effort).                                                                               |
+| `--icon`                       | One emoji at the left of the card's title. See [Icon](#icon).                                                                             |
+| `--lane`                       | The lane of the machine that runs the task. See [Lane](#lane).                                                                            |
+| `--auto-done`                  | Lets the agent move the task to Done itself. See [Letting the agent mark a task done](#letting-the-agent-mark-a-task-done).               |
+| `--agent`                      | Runs the task as a named agent. See [Choosing an agent](#choosing-an-agent).                                                              |
+| `--title`                      | The title. Without it, the agent names a single task after its first turn, see [Titles](#titles). A repeat takes the prompt's first line. |
+| `--hold`                       | Lands the task in Needs me instead of Todo.                                                                                               |
+| `--backlog`                    | Lands the task in Backlog. Cannot be combined with `--hold`.                                                                              |
+| `--in`, `--at`                 | Holds the task in Todo until then. See [Delays](#delays).                                                                                 |
+| `--every`, `--cron`            | Makes a repeating schedule. See [Repeating schedules](#repeating-schedules).                                                              |
+| `--after`, `--delay`           | Makes a schedule that runs after another. See [After another schedule](#after-another-schedule).                                          |
+| `--times`, `--until`           | Ends a repeating schedule.                                                                                                                |
+| `--max-concurrent`             | Limits how many tasks of a repeat are under way at once. See [Limiting a schedule](#limiting-a-schedule).                                 |
+| `--polish`                     | Parks the task in Backlog and queues a polish task for it. See [Polishing a prompt](#polishing-a-prompt).                                 |
+| `--new`                        | Skips the [duplicate check](#duplicate-check).                                                                                            |
+| `--group`                      | Tasks of one group never run at the same time. See [Groups](#groups).                                                                     |
+| `--key`, `--version`, `--json` | For scripts. See [Scripts](#scripts).                                                                                                     |
 
 When this machine has a `dirs` list, `board schedule` refuses in a directory the list does not allow, before it asks the board anything. That holds for a repeating schedule too. Run `board dirs add` there first.
 
@@ -143,7 +146,7 @@ The setting concerns the run's own move only. `board move <task> done`, run by a
 
 ### Delays
 
-`--in <dur>` or `--at <time>` keeps the task in Todo until then. It sits last in the column with a "Starts in 4h" badge, and no worker takes it before. The confirmation line names the start time.
+`--in <dur>` or `--at <time>` keeps the task in Todo until then. It sits last in the column with a "Starts in 4h" badge, and no worker takes it before. On the board it is hidden until the day it starts, unless Todo's **All** box is checked. The confirmation line names the start time.
 
 The two exclude each other. Neither can be combined with `--hold` or `--backlog`, because a delay only exists in Todo.
 
@@ -179,7 +182,7 @@ When you requeue the existing task:
 - its icon (`none` without one)
 - the lane it asks for (`default` for none), and the lane it runs in while it runs
 - whether its agent may mark it done (`auto-done`)
-- agent and who made it
+- agent, who wrote its title and who made it
 - the machine it is pinned to and its directory, or "the default directory of the machine that takes it"
 - when it starts and its schedule
 - whether its next run resumes its session or starts fresh
@@ -202,6 +205,8 @@ A directory on this machine that the `dirs` list does not cover is marked "not l
 | `board task <task> unset icon`                               | Removes the icon.                                                                                        |
 | `board task <task> set dir [path]`                           | Pins the task to this machine and a directory. The default is the current one.                           |
 | `board task <task> unset dir`                                | Removes the directory and the pin. Any machine takes the task in its default directory.                  |
+| `board task <task> set title <text...>`                      | Renames the task, in any status. See [Titles](#titles).                                                  |
+| `board task <task> unset title`                              | Gives the naming back to the agent. See [Titles](#titles).                                               |
 
 Priority, model, effort, auto-done and icon changes work in every status; a lane change works in every status but Running. A model, effort, lane, auto-done, icon or directory change writes no note.
 
@@ -214,7 +219,30 @@ Priority, model, effort, auto-done and icon changes work in every status; a lane
 
 On a card of a repeating schedule, a change applies to that card only. The next occurrence takes priority, model, effort, lane, auto-done setting, icon, machine and directory from the schedule again. The command says so, and so does the task page.
 
-`set` and `unset` are refused inside a board run, because an agent does not move a task, pick its model or grant itself the permission to finish it. Viewing works there.
+`set` and `unset` are refused inside a board run, because an agent does not move a task, pick its model or grant itself the permission to finish it, and does not name it for you. Viewing works there.
+
+#### Titles
+
+A task's title comes from one of three places, and `board task <task>` and `--json` (`titleSet`, `titleBy`) say which:
+
+- **You wrote it** (`user`). A title you type in the New task form, with `board schedule --title` or in a rename. Nothing else ever changes it.
+- **The agent wrote it** (`agent`). When you leave the title empty, the task starts with the first line of its prompt as its title and the agent names it after the first turn of its first run, as it would appear on a card: a few plain words that name the subject and the goal. The task page then says "Named by the agent". A fork starts with the title `Fork of <title>`, which counts as yours, unless the parent's title was written by the agent: then the field starts empty and the fork is named by its agent too.
+- **The first line of the prompt** (`default`). What an unnamed task shows until its agent has written a title, and what stays when the title could not be written.
+
+The agent's title is written once. It comes from a separate, short `claude -p` call that the worker starts in the background when the first turn of the run ends: model `haiku`, no tools, no MCP servers and no settings, in an empty directory, and with the prompt of the task and the first turn's answer (each cut to 4000 characters) on stdin. It never delays the run. A failure, a call that takes longer than 60 seconds or a reply that is not one line of at most 100 characters only leaves a line in the run's log. The machine's `titlePrompt` setting changes the instructions (see [Configuration](setup.md#config)). The call needs the server feature `task.title`, and a task the agent has no title for is never renamed behind your back: a title you wrote is not touched.
+
+**Renaming.** The pencil beside the title on the task page renames the task in any status, running or done included, and for a task of any creator, an agent's proposal or a card of a repeating schedule too (a card only that card, not its schedule). Your browser seals the new title as yours, and the old title stays in a note on the task, which runs never receive. An **empty title** gives the naming back to the agent: the first line of the prompt becomes the title, and the agent writes a new one after the first turn of the task's next run. A card of a schedule cannot be given back, since its schedule owns the title.
+
+The same from a terminal:
+
+| Command                                     | Effect                                                                                |
+| ------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `board task <task> set title <text...>`     | New title. The text is every word after `title`, on one line.                         |
+| `board task <task> set title -`             | Reads the title from stdin.                                                           |
+| `board task <task> set title --file <path>` | Reads it from a regular file in `/tmp`.                                               |
+| `board task <task> unset title`             | The agent names the task again; the first line of the prompt stands in until it does. |
+
+Both need the server feature `task.title` and are refused inside a board run: a title the agent writes for you goes through its own call and is only ever shown as the agent's. `--dry-run` prints what would be sent.
 
 #### Editing the prompt
 
@@ -231,12 +259,14 @@ A card of a repeating schedule has no **Edit prompt**: its prompt belongs to the
 
 The same edit is a command:
 
-| Command                                              | Effect                                                                                       |
-| ---------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `board task <task> set prompt <text...>`             | New prompt, the title stays. The text is every word after `prompt`.                          |
-| `board task <task> set prompt -`                     | Reads the prompt from stdin.                                                                 |
-| `board task <task> set prompt --file <path>`         | Reads it from a regular file in `/tmp`, for a long prompt.                                   |
-| `board task <task> set prompt --title <title> <...>` | Sets the title too. An empty `--title ""` makes the title from the first line of the prompt. |
+| Command                                              | Effect                                                                                                                      |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `board task <task> set prompt <text...>`             | New prompt, the title stays (an unnamed task's title stays the prompt's first line). The text is every word after `prompt`. |
+| `board task <task> set prompt -`                     | Reads the prompt from stdin.                                                                                                |
+| `board task <task> set prompt --file <path>`         | Reads it from a regular file in `/tmp`, for a long prompt.                                                                  |
+| `board task <task> set prompt --title <title> <...>` | Sets the title too. An empty `--title ""` makes the title from the first line of the prompt.                                |
+
+In the editor an empty title, or the first line of an unnamed task left as it was, keeps the task unnamed: the title is made from the new prompt, and the agent names the task. Any other title is yours.
 
 The CLI seals the new text as yours, as the browser does, and keeps the old title and prompt in a note on the task. It checks the rules above first and says which one stops it: a task of an agent, a card of a schedule (it points to `board schedules edit`), a task a worker started (it points to `board comment`), a closed task or one outside Todo and Backlog. The same title and prompt change nothing. The server checks the same rules again, so a task claimed in between is refused. `--dry-run` prints what would be sent.
 
@@ -276,6 +306,23 @@ A repeat skips the duplicate check, since a recurring prompt resembles its own e
 `--max-concurrent <n>` (1 to 100) keeps at most `n` tasks of a repeat under way at once. A task is under way while it is Running or Waiting. Without it a schedule has no limit, and a slow run does not stop the next one from starting on its time.
 
 The board checks the limit when a worker claims a card, for a first start and for a resume. While `n` other tasks of the schedule are under way, the claim is refused. The card stays in Todo, due, and starts when a task finishes or leaves Running and Waiting. It carries a **Waits for a slot** badge, and `board tasks` and `board show` say so. The next card of the schedule is made when the waiting one is claimed, as always, so a schedule that cannot keep up still has only one pending card. It needs `--every`, `--cron` or `--after`, and cannot be changed later.
+
+#### Groups
+
+`--group <name>` puts the task into a concurrency group. Tasks that name the same group never run at the same time, whichever machine they are on. This is for work that shares one checkout, such as "make this PR merge-ready" and "address review feedback" on the same PR: the group is `pr:https://github.com/o/r/pull/1`, and the board runs one of them at a time.
+
+```bash
+board schedule --key "ready:$PR" --group "pr:$PR" /make-merge-ready $PR
+board schedule --key "review-feedback:$PR" --group "pr:$PR" /address-review-feedback $PR
+```
+
+- A group is busy while one of its tasks is Running, Waiting, in Needs me with an unanswered `board ask` question, or in Todo waiting to resume its session (you answered or replied, or it was paused or woken): the agent's worktree is mid-edit in all four. A task in Needs me with finished work, in Done, in Backlog or in Todo for a fresh start does not hold the group. A task waiting to resume can still start itself, and two of them do not hold each other.
+- Another task of the group stays in Todo, **held**: the board refuses its claim. The card shows **Waits for its group**, the task page names the task it waits for, and `board tasks` and `board show` say so. When the group frees, the dispatcher picks the next task as always: priority first, then the order in Todo.
+- A task you answer or reply to goes back to Todo with its session to resume, and keeps holding the group until it runs again, so no other member starts under its uncommitted work.
+- The name is at most 200 characters with no control characters. The board holds only a hash of it, like a key, so it cannot show the name. Groups belong to your board and never meet those of another user.
+- With `--key`, a task that is found under the key moves to the group of the call, unless it holds its group at that moment (it is Running, Waiting, asking, or waiting in Todo to resume): then it keeps its group and a later call moves it. It keeps its group when `--group` is not given. Without `--key`, `--group` applies to a new task only, and the duplicate check's "requeue" says so.
+- `--group` cannot be combined with `--every`, `--cron` or `--after`. A board server that does not list `task.group` makes the CLI refuse it.
+- `board add --group <name>` gives an agent's proposal a group, which holds once you start it.
 
 #### After another schedule
 
@@ -361,6 +408,8 @@ The list is advice. A name that is not in it still runs, and a machine that has 
 
 **Agent.** See [Choosing an agent](#choosing-an-agent).
 
+**Title.** Leave it empty and the agent names the task after its first turn, see [Titles](#titles). A repeating schedule takes the prompt's first line instead.
+
 **When.** The menu offers Now, Later, Repeating, Backlog and Needs me. Repeating takes an interval (`2h`) or cron expressions (up to 10, run whenever any matches) in the **Repeat** field: when its first row is a cron expression, **Add cron expression** adds a row for another, and the cross at the end of a row removes it, an optional first run, an optional number of runs and an optional **At most at once**, and opens the first pending card. Or pick **Run after** another schedule that has not ended, by title, with an optional delay such as `10m`: the first run, the interval and the cron field give way to it, no card is made yet and the form goes to the Schedules page. The form reads a cron expression in your browser's time zone and shows the server's error if the server cannot read it. With Repeating, the Working directory pins the schedule, so every occurrence runs on that machine and in that directory.
 
 ### Settings on the task page
@@ -379,27 +428,27 @@ The page marks a directory that its machine's list does not cover as "not listed
 
 ### `board dirs`
 
-`board dirs` keeps this machine's list of directories workers may run in. It is the `dirs` key of `config.json` (see [Config](setup.md#config)).
+`board dirs` keeps this machine's list of directories workers may run in. It is the `dirs` key of `config.json` (see [Config](setup.md#config)), except for the labels, which live in the settings the board holds for the machine.
 
 | Command                               | Effect                                                                                                                                                       |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `board dirs`                          | Lists the directories with their settings, marks a missing one, and says whether the list is enforced.                                                       |
 | `board dirs add [path]`               | Lists the real path of the current directory or of `path`, and sets its `repo` from a GitHub checkout's remote, also when re-added (`--no-repo` skips that). |
-| `board dirs add --from-config`        | Lists the directories that `defaultCwd`, the lanes and `repos` already route to.                                                                             |
+| `board dirs add --from-config`        | Lists the directories that `defaultCwd`, the lanes' directories and `repos` already route to.                                                                |
 | `board dirs rm [path]`                | Unlists one, and says which of repo, default and lane go with the entry.                                                                                     |
 | `board dirs set <key> <value> [path]` | Changes one setting of a listed directory.                                                                                                                   |
 | `board dirs unset <key> [path]`       | Removes one setting.                                                                                                                                         |
 
 Without `path` the current directory is meant. The settings:
 
-| Key       | Value        | Meaning                                          |
-| --------- | ------------ | ------------------------------------------------ |
-| `label`   | a short name | The New task form shows it with the path.        |
-| `repo`    | `owner/name` | The directory is that repository's checkout.     |
-| `default` | `true`       | Tasks without a directory run there.             |
-| `lane`    | a lane name  | That lane's tasks without a directory run there. |
+| Key       | Value        | Meaning                                                                                                       |
+| --------- | ------------ | ------------------------------------------------------------------------------------------------------------- |
+| `label`   | a short name | The New task form shows it with the path. It is saved to the board, keyed by the path.                        |
+| `repo`    | `owner/name` | The directory is that repository's checkout.                                                                  |
+| `default` | `true`       | Tasks without a directory run there.                                                                          |
+| `lane`    | a lane name  | That lane's tasks without a directory run there. The lane must be one of the machine's settings on the board. |
 
-One directory holds `default`, and one per lane and per repo. `set` refuses a second and names the first, so `unset` it there first.
+One directory holds `default`, and one per lane and per repo. `set` refuses a second and names the first, so `unset` it there first. `set label` and `unset label` save the next version of the machine's settings on the board (compare-and-set, as `board config set` does) and leave `config.json` alone; a board that holds no settings for the machine gets `config.json` imported first. Unlisting a directory leaves its label on the board, and a label comes back with the directory.
 
 `rm` refuses while an open task or schedule of this machine runs only in that directory, or when the board cannot be asked. `--force` overrides that.
 
@@ -407,86 +456,224 @@ One directory holds `default`, and one per lane and per repo. `set` refuses a se
 
 **The list is enforced as soon as the key exists**, even as `{}`. The first `add` creates the key. From then on a worker on this machine runs a task only in a listed directory or below one, and a task elsewhere ends in Needs me with the reason. `board doctor` fails for a default, lane or repo directory the list does not cover. [Where a task runs](workers.md#where-a-task-runs) has the details.
 
-**The board keeps a sealed copy** of the list for the New task form: the directories that exist, each with its label if it has one. `repo`, `default` and `lane` stay on the machine. `add`, `rm`, `set` and `unset` send the copy, and every dispatch tick sends it again when it changed. If the board cannot be reached, the command warns and still succeeds. Workers never read that copy.
+**The board keeps a sealed copy** of the list for the New task form: the directories that exist, each with its label if it has one, whether it is the default and its lane. `repo` and `ciIgnore` stay on the machine and are never sent. `add`, `rm`, `set` and `unset` send the copy, and every dispatch tick sends it again when it changed. If the board cannot be reached, the command warns and still succeeds. Workers never read that copy.
 
 ### `board config`
 
-`board config` views and edits this machine's whole `config.json` without a text editor. [Config](setup.md#config) lists the keys.
+`board config` views and edits this machine's settings without a text editor. They are in two places: the keys of `config.json`, and the tuning settings the board holds for the machine (`lanes`, `pauseAfterMinutes`, `inactivityMinutes`, `maxRunHours`, `usageLimits`). `set`, `unset` and `get` pick the place by the key. [Config](setup.md#config) lists the keys.
 
-| Command                             | Effect                                                           |
-| ----------------------------------- | ---------------------------------------------------------------- |
-| `board config`, `board config show` | Prints the path and the settings as the CLI reads them.          |
-| `board config show --json`          | Prints the file.                                                 |
-| `board config path`                 | Prints the path.                                                 |
-| `board config get <key>`            | Prints the value at a dotted key, such as `lanes.reviews.slots`. |
-| `board config set <key> <value>`    | Sets one key.                                                    |
-| `board config unset <key>`          | Brings a default back.                                           |
-| `board config edit`                 | Opens a copy in your editor.                                     |
+| Command                             | Effect                                                                           |
+| ----------------------------------- | -------------------------------------------------------------------------------- |
+| `board config`, `board config show` | Prints the path and every setting as the CLI reads it, with where it comes from. |
+| `board config show --json`          | Prints the settings as one JSON document.                                        |
+| `board config path`                 | Prints the path.                                                                 |
+| `board config get <key>`            | Prints the value at a dotted key, such as `lanes.reviews.slots`.                 |
+| `board config set <key> <value>`    | Sets one key, in the file or on the board.                                       |
+| `board config unset <key>`          | Brings a default back.                                                           |
+| `board config edit`                 | Opens a copy of `config.json` in your editor.                                    |
+| `board config edit --board`         | Opens the board's settings of this machine in your editor.                       |
+| `board config describe [key]`       | Explains a key and says where it lives, or lists every key.                      |
+| `board config schema`               | Prints the JSON Schema of `config.json`.                                         |
+| `board config schema --write`       | Saves the schema beside `config.json` for your editor.                           |
 
-**Viewing.** `show` marks a default with `(default)`. It also prints the lanes, repos and agents (a broken agent with its error), the size of the `dirs` list and the warnings of the file. `get` prints a string bare and anything else as JSON. For a setting the file leaves out it prints the default. A key can contain a slash, as in `repos.acme/app.js`.
+**Viewing.** `show` marks where each value comes from: `(local)` for the file, `(board v3)` for the settings the board holds at the version this machine applied, and `(default)`. It also prints the lanes with their directories, repos and agents (a broken agent with its error), the size of the `dirs` list and the warnings of the file: a tuning key or a label left in `config.json` (ignored), a directory whose lane the board lacks. `get` prints a string bare and anything else as JSON. A tuning key is read from the settings this machine applied last. For a setting the file leaves out it prints the default. A key can contain a slash, as in `repos.acme/app.js`.
 
-**Changing.** `set` takes the value as JSON when it is JSON and as a string otherwise. `set` and `unset` check the whole resulting file before writing. They write nothing and refuse when:
+**Looking up a key.** `describe <key>` prints what the key means, where it lives, its type, its default, its limits and the docs section that explains it. Name a lane, agent or directory by its own name, or as `<name>` or `<path>` in quotes so the shell leaves the brackets alone: `describe lanes.reviews.slots`, `describe usageLimits.priority`, `describe 'dirs.<path>.ciIgnore'` and `describe agents.reviewer.tools` all work. Without a key it lists every key with where it lives and its description, and `--json` prints the same as data, with a `scope` of `board` or `local`. A key it does not know is an error that names the nearest one. The descriptions are the ones [Config](setup.md#config) shows.
+
+**Editor completion.** `schema` prints a JSON Schema (draft 2020-12) of `config.json`, generated from the same descriptions; the tuning keys are not in it. `schema --write` saves it as `config.schema.json` beside `config.json` and adds `"$schema": "./config.schema.json"` to `config.json` when it has none, after the same check as `set`. An editor that reads JSON Schema then completes the keys and shows their descriptions. `board init` does both for a new config. After a CLI update `board doctor` warns when the file is older than the CLI's schema, and `schema --write` refreshes it. The schema flags an unknown key only where the CLI refuses one (inside an agent, a `dirs` entry or an intake script). `schema --write` is refused inside a board run.
+
+**Changing.** `set` takes the value as JSON when it is JSON and as a string otherwise. A key of `config.json` is checked as a whole resulting file before writing. `set` and `unset` write nothing and refuse when:
 
 - the config would not load,
 - an agent would not load,
 - the key is one the CLI does not read (the error names the nearest one),
 - the key is below `dirs` (use `board dirs`),
-- the change newly leaves a directory the config routes work to (`defaultCwd`, a lane's `cwd`, a `repos` checkout) missing or outside the `dirs` list. Work sent there would stop in Needs me.
+- the change newly leaves a directory the config routes work to (`defaultCwd`, a `repos` checkout) missing or outside the `dirs` list. Work sent there would stop in Needs me.
 
-`--dry-run` only shows the change. Setting one lane in a file without a `lanes` key writes the default lane out too.
+A tuning key is saved to the board as the next version of the machine's settings, after the checks of the whole document (a lane name, a slot count of 1 or more, one default lane, percents from 1 to 100, no `low` priority for `usageLimits`, and a lane has no `cwd`). The save is compare-and-set on the version it read: if another save came first, nothing is written and the command says to run it again. A board that holds no settings for the machine gets `config.json` imported first. Once the board took the version, this machine applies it too, so `show` reads it at once. `--dry-run` only shows the change.
 
-**Editing.** `edit` opens a copy in `$VISUAL`, else `$EDITOR`. There is no default editor. The CLI runs the editor through the shell, as git does, so the variable may carry arguments and quotes (`code -w`, `emacsclient -a ""`). `edit` replaces the file only with JSON the CLI can load. When it cannot, the file stays and the message names the copy that holds your edits. For a directory problem that `set` would refuse, `edit` warns instead.
+**Editing.** `edit` opens a copy in `$VISUAL`, else `$EDITOR`. There is no default editor. The CLI runs the editor through the shell, as git does, so the variable may carry arguments and quotes (`code -w`, `emacsclient -a ""`). `edit` replaces the file only with JSON the CLI can load. When it cannot, the file stays and the message names the copy that holds your edits. For a directory problem that `set` would refuse, `edit` warns instead. `edit --board` does the same with the settings on the board, as JSON without the labels and the version, and saves the result as the next version after the same checks. A save that came first while the editor was open refuses the edit and keeps your copy.
 
-`set`, `unset` and `edit` are refused inside a board run.
+`set`, `unset` and `edit` are refused inside a board run: the settings hold the rules runs work under.
 
-**After a change** the CLI:
+**After a change** to `config.json` the CLI:
 
 - sends a changed `dirs` list to the board,
 - warns when a changed `dirs` list drops a directory. Work still pinned to it stops in Needs me, and `board dirs rm` checks for that.
 - warns when `machine` changed. The board names a machine by its token, so the new name needs a token issued for it, and tasks whose session lives under the old name do not resume here.
 - says that the change applies from the next dispatch tick.
 
-A run already going keeps the settings it started with, except `maxRunHours`, `inactivityMinutes` and `pauseAfterMinutes`. The dispatcher reads those three on each tick and applies them to runs already going. A run past a lowered `maxRunHours`, or quiet for longer than a lowered `inactivityMinutes`, is stopped then, after a few minutes of grace.
+After a change to the settings on the board it says so, warns about a directory whose lane the settings no longer have, and says what reaches runs already going.
+
+A run already going keeps the settings it started with, except `maxRunHours`, `inactivityMinutes` and `pauseAfterMinutes`. The dispatcher applies those three to runs already going on each tick. A run past a lowered `maxRunHours`, or quiet for longer than a lowered `inactivityMinutes`, is stopped then, after a few minutes of grace. Lanes and slots count from the next claim, and a removed lane does not stop the runs going in it. The browser changes the same settings: see [Machine settings in the browser](#machine-settings-in-the-browser).
 
 ## Scripts
 
-A script that creates tasks runs `board schedule` again and again. It needs a call that is safe to repeat: no Haiku check, no terminal, and a result it can read.
+A script that turns something outside the board into tasks has two ways to do it:
+
+- An **intake script** prints one JSON line per item. The intake unit runs it on a timer (or keeps it running), makes one task per key, remembers the tasks, and closes them again when their item goes away. The script needs no board calls and keeps no state.
+- A script that calls [`board schedule --key`](#board-schedule---key) itself, for each item, from a timer of its own. It has to find and close its tasks by itself.
+
+An intake script is the way to go unless the script needs the board's answer for its own decisions.
+
+### Intake scripts
+
+A script is a program that prints lines on stdout. You register it in `config.json` with `board intake add`:
+
+```sh
+board intake add github-reviews --every 10m -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app
+```
+
+That writes this under `intakeScripts`:
+
+```json
+{
+  "intakeScripts": {
+    "github-reviews": {
+      "command": ["/home/me/.local/bin/github-reviews.sh", "acme/app=~/workspace/acme/app"],
+      "mode": "batch",
+      "every": "10m",
+      "dir": "/home/me/workspace/acme/app"
+    }
+  }
+}
+```
+
+| Setting   | Meaning                                                                                                                                                   |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `command` | The program and its arguments, as a list. It runs without a shell, so quoting and `~` are the caller's business.                                          |
+| `mode`    | `batch`: runs every `every` and ends. `stream`: kept running, and started again when it exits.                                                            |
+| `every`   | Batch only, required: how often it runs, counted from the start of the previous run (`10m`, `1h30m`; 1 minute at the least).                              |
+| `timeout` | Batch only: a run that takes longer is killed. Default `5m`.                                                                                              |
+| `dir`     | An absolute path: where the script runs, and the directory its tasks are bound to unless a line names another. It must be a directory `board dirs` lists. |
+| `close`   | Default `"todo"`. What happens to the task of an item that goes away: `"todo"` (or `true`), `"open"` or `false` (see [Closing](#closing)).                |
+
+The name is lowercase letters, digits and hyphens, at most 40 characters. A bad entry makes the whole `config.json` fail to load, with a message that names the setting.
+
+The intake unit runs the registered scripts (see [The intake unit](workers.md#the-intake-unit)). `board setup --enable` installs and starts it. `board intake run <name>` runs one script once in the foreground, to try it.
+
+#### Lines
+
+Every line of stdout is one JSON object. Blank lines are skipped. A line is at most 64 KiB. A line that is not exactly one of the three kinds below is rejected as a whole, and the log says why. The script's stderr goes to its log.
+
+**A schedule line** asks for a task. The fields are the flags of `board schedule --key`, by name:
+
+| Field       | Type    | Meaning                                                                                                                 |
+| ----------- | ------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `key`       | string  | Required. One task per key (`--key`). At most 500 characters, no control characters.                                    |
+| `prompt`    | string  | Required, not blank. What the task runs, written as you would type it into Claude Code.                                 |
+| `version`   | string  | What the task is made for, such as a PR's head sha (`--version`). At most 200 characters.                               |
+| `title`     | string  | The title (`--title`). At most 500 characters, no control characters.                                                   |
+| `agent`     | string  | The agent of this machine the task runs as (`--agent`). It must exist in `config.json`.                                 |
+| `model`     | string  | `--model`.                                                                                                              |
+| `effort`    | string  | `--effort`.                                                                                                             |
+| `lane`      | string  | `--lane`.                                                                                                               |
+| `priority`  | string  | `--priority`.                                                                                                           |
+| `in`, `at`  | string  | `--in` and `--at`: the task waits in Todo until then. Not both.                                                         |
+| `dir`       | string  | The directory the task is bound to. `~/` is expanded. It must be a listed directory. Default: the registration's `dir`. |
+| `autoDone`  | boolean | `--auto-done`.                                                                                                          |
+| `supersede` | boolean | `--supersede`. Needs `version`.                                                                                         |
+| `group`     | string  | `--group`: the [concurrency group](#groups). At most 200 characters, no control characters.                             |
+
+The values are checked like the flags are. The fields that `--key` cannot combine (`every`, `cron`, `hold`, `backlog`, `polish`, `after`) are not accepted at all. Any other field is unknown and rejects the line.
+
+The line goes through the same code as `board schedule --key ... --json`, sealed as you, so the results are those of [Results](#results) below: `created`, `requeued`, `rescheduled`, `superseded` or `exists` with its reason.
+
+**A keep line**, `{"keep": "<key>"}`, says the key still exists at the source but is not scheduled this time, for a PR whose head is not settled yet. It only protects the key from the closing of a finished batch run.
+
+**A close line**, `{"close": "<key>"}`, says the source dropped the key. The task is closed now, in batch and in stream mode.
+
+A keep or close line stands alone. `{"close": "k", "prompt": "..."}` is rejected.
+
+The log of a script (`board logs intake:<name>`) has one line per result: `created <id> <key>`, `requeued`, `rescheduled`, `superseded`, `exists <id> <key> (<reason>)`, `kept <key>`, `closed <id> <key>`, and `rejected line <n>: <reason>` or `failed <key>: <reason>` for a line that did not work. A rejected line is a mistake in the script. A failed line is the board refusing or not answering. The script's stderr is in it with the prefix `stderr:`, and so is how the run ended.
+
+#### Closing
+
+The unit remembers the task of every key a script scheduled, in `<state dir>/intake/<name>.keys.json`. The board's keys cannot be read back, so that file is how it finds tasks to close. The file also holds the script's `command` and `dir`. When you replace a script with another command or directory (`board intake add --replace`), the old keys are not used: the new script starts with none, and its tasks are the only ones it closes.
+
+How far closing goes is a setting of the registration, `close`, because "the item went away" means different things. For a source such as review requests it means the work is not wanted any more: the PR was merged, or the request went to a teammate. For a source such as merge-ready PRs or review feedback it means the task's own work removed the item, and the task has to finish what it is doing. So there are two modes, set with `board intake add --close <mode>` (`--no-close` turns closing off):
+
+- **`todo`** (the default; `true` in `config.json` means the same). Closing a key moves its task to Done, with `board move <id> done --expect todo`, and only when the task waits in Todo for a fresh start. Otherwise the key is forgotten, and the log says why (below).
+- **`open`**. Closing a key closes its task whatever it is doing, except in Backlog and Done:
+  - A task in Todo (fresh or resuming), Waiting or Needs me goes to Done at once. A wait is cancelled, and the thread gets the note "Closed: no longer listed by intake <name>.". The log says `closed <id> <key>`.
+  - A running task is stopped like the Stop button does, and goes to Done however its run ends (the worker's stop, the agent's own ask, wait, pause, failure or move, Take back), never to Needs me or Todo. The log says `closing <id> <key> (stopping the run)`. In a batch script the key stays remembered until the task is Done; a stream script has no later run to see that, so its key is forgotten at once and the board finishes the close alone. Then the log says `closed <id> <key> (the run ended)` and the key is forgotten. A newer version of the same key (`"supersede": true`) replaces the closing: the run starts again with the new version.
+  - A task in Backlog is your hold, and a Done task is finished: the key is forgotten, as in mode `todo`.
+  - A server without the `task.close` feature cannot do this. The unit then closes the way mode `todo` does and says so once per run.
+
+In mode `todo` the key is forgotten, and the log says why, for:
+
+- A task that is running, waiting, in Needs me, Done or Backlog is left alone (mode `open` closes the first three).
+- A task in Todo as a resume (answered, paused or woken) is left alone.
+- A task that left Todo between the unit reading it and moving it is left alone (the move refuses).
+- A board that cannot be reached keeps the key and marks the run failed. The next run tries again.
+
+A **batch** run closes by snapshot: when it exited with code 0, did not time out, and had no rejected line, every remembered key that it neither scheduled nor kept is closed. The unit lists the tasks once. If that fails, nothing is closed. A run whose output was cut off (a child process kept the pipe open) counts as incomplete too. A run that exited with another code, timed out, had a rejected line or could not list the tasks closes nothing, and the log says so. A key whose schedule call failed counts as seen.
+
+A **stream** run never closes by snapshot. Its script has to print a close line.
+
+A close line closes at once in either mode. A key that no task of the script has is logged and ignored. `"close": false` in the registration (`--no-close`) turns all of this off: nothing is remembered and close lines are ignored.
+
+A script that prints nothing and exits 0 closes everything it knew. That is right for a source that has no items. A script that fails to read its source must exit non-zero.
+
+#### `board intake`
+
+| Command                                                                                                                                   | What it does                                                                                                                                                                                                                     |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `board intake` or `board intake list [--json]`                                                                                            | Name, `every` or `stream`, directory, last run (time, exit, what it did), next run, and the command.                                                                                                                             |
+| `board intake add <name> (--every <dur> \| --stream) [--timeout <dur>] [--dir <path>] [--close todo\|open \| --no-close] -- <command...>` | Registers a script. `--dir` defaults to the current directory. A name that exists is refused unless `--replace`.                                                                                                                 |
+| `board intake rm <name>`                                                                                                                  | Unregisters it and deletes the keys it remembered: its tasks are no longer closed.                                                                                                                                               |
+| `board intake run <name>`                                                                                                                 | Runs it once in the foreground and prints each result. It takes the script's lock, so it refuses while the unit runs that script. `--dry-run` checks every line and prints what it would schedule or close, and changes nothing. |
+
+`add`, `rm` and `run` are not available inside a board run. `board doctor` checks each registered script (the program, the directory, how the last run ended) and whether the intake unit runs.
+
+### `board schedule --key`
+
+A script that makes tasks itself calls `board schedule` again and again. It needs a call that is safe to repeat: no Haiku check, no terminal, and a result it can read.
 
 ```text
-board schedule --key <key> [--version <v>] [--in d | --at t] [--agent a] [--title t] [--json] [--] <prompt...>
+board schedule --key <key> [--version <v> [--supersede]] [--in d | --at t] [--agent a] [--title t] [--json] [--] <prompt...>
 ```
 
 This makes the task of the key once. The board keeps one task per key, whoever made it and on whichever machine. The CLI hashes the key with your data key before it leaves the machine, so the board never sees it.
 
 - `--version` is what the task is made for, such as a PR's head sha for a review. The board holds only a hash of it too. It needs `--key`.
 - The key and the version are used as given. They hold at most 500 and 200 characters and no control characters.
+- `--supersede` also replaces the work of a task that is queued, waiting or running when its version differs (see `superseded` below). It needs `--key` and `--version`, and a board server that lists `task.supersede`.
 - `--key` skips the duplicate check.
 - `--key` cannot be combined with `--every`, `--cron`, `--polish`, `--hold` or `--backlog`. It makes or finds a task in Todo, and it requeues into Todo.
 - `--in` or `--at` makes the task wait in Todo until then, and a call with the same key moves the wait to the new time (see `rescheduled` below).
 
-### Results
+#### Results
 
 The line the command prints says what happened. `--json` prints the same as `"result"`, the `"status"` of the task afterwards, `"id"` and `"url"`, and for `exists` a `"reason"`.
 
 Every outcome exits 0, so a script tells them apart by the result. A usage error exits 2 and any other failure 1.
 
-| Line                                    | Meaning                                                                                                         |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `created <id> <url>`                    | The board had no task of this key. This one is made, with the version if `--version` was given.                 |
-| `requeued <id> <url>`                   | The task was in Needs me or Done and its version differs. It is back in Todo.                                   |
-| `rescheduled <id> <url>, starts <time>` | The call gave `--in` or `--at` and the task waits in Todo for a fresh start. Its start time is now the new one. |
-| `exists <id> <url> (closed)`            | The task was closed. A closed task is never made again, whatever the version.                                   |
-| `exists <id> <url> (same-version)`      | It already holds this version.                                                                                  |
-| `exists <id> <url> (no-version)`        | The call gave no `--version`, so there is nothing to compare.                                                   |
-| `exists <id> <url> (busy)`              | The version differs, but the task is in Todo, Running, Waiting or Backlog.                                      |
-| `exists <id> <url> (other-agent)`       | The version differs, but the task runs as another agent than `--agent` names, or as none.                       |
-| `exists <id> <url> (changed)`           | The task moved between the call reading it and writing it. Nothing was written.                                 |
+| Line                                    | Meaning                                                                                                                  |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `created <id> <url>`                    | The board had no task of this key. This one is made, with the version if `--version` was given.                          |
+| `requeued <id> <url>`                   | The task was in Needs me or Done and its version differs. It is back in Todo.                                            |
+| `superseded <id> <url>`                 | Needs `--supersede`. The task was in Todo, Waiting or Running and its version differs. It starts again with the new one. |
+| `rescheduled <id> <url>, starts <time>` | The call gave `--in` or `--at` and the task waits in Todo for a fresh start. Its start time is now the new one.          |
+| `exists <id> <url> (closed)`            | The task was closed. A closed task is never made again, whatever the version.                                            |
+| `exists <id> <url> (same-version)`      | It already holds this version.                                                                                           |
+| `exists <id> <url> (no-version)`        | The call gave no `--version`, so there is nothing to compare.                                                            |
+| `exists <id> <url> (busy)`              | The version differs, but the task is in Backlog, or in Todo, Running or Waiting and the call gave no `--supersede`.      |
+| `exists <id> <url> (other-agent)`       | The version differs, but the task runs as another agent than `--agent` names, or as none.                                |
+| `exists <id> <url> (changed)`           | The task moved between the call reading it and writing it. Nothing was written.                                          |
 
 Some of these need more words:
 
 - **`requeued`.** A task that holds no version counts as differing. One update puts the task back in Todo with the new version and a fresh session, and adds the note "New version <v>. Queued again."
 - **`rescheduled`.** Needs `--in` or `--at`, and a task in Todo that has not started (not an answered or paused run waiting to resume) and runs as the same agent. Whether `--version` is missing, the same or new does not matter. One update sets the start time, and the new version too when it differs, with the note "New version <v>. Starts <time>." The same `--at` again changes nothing; `--in` starts the wait over from now. A `created` or `requeued` call with `--in`/`--at` also prints `, starts <time>`.
-- **`busy`.** The task is left as it is. A later call requeues it once it sits in Needs me or Done.
+- **`superseded`.** Needs `--supersede`, a `--version` that differs (a task without one counts as differing) and the same agent. What happens depends on where the task is, and every case adds the note "Superseded by version <v>.":
+  - In Todo, not started: it stays there with the new version. With `--in` or `--at` it is `rescheduled` instead.
+  - In Todo, waiting to resume an answered, paused or woken run: it goes back to a fresh start with the new version, so the old session is not resumed.
+  - In Waiting: it moves to Todo for a fresh start with the new version. Its wait and watches end. It is not woken.
+  - Running: the task stays Running while its run is asked to stop, as Stop does, and holds the new version at once, so the same call again is `exists (same-version)`. However the run then ends (the worker's stop, the agent's own ask, wait, pause, fail or move, your Take back), the task goes to Todo for a fresh start with the new version, never to Needs me. The line adds `, stopping the run`, the note adds "The run is being stopped and starts again with the new version.", and `--json` keeps `"status": "running"`. A third version meanwhile only changes the version. A start time from `--in` or `--at` applies once the run has ended.
+  - Needs me and Done: `requeued`, as without the flag.
+  - Backlog: `exists (busy)`. Backlog is your hold.
+- **`busy`.** The task is left as it is. A later call requeues it once it sits in Needs me or Done, or supersedes it with `--supersede`.
 - **`other-agent`.** An agent is written once and cannot change, so a requeue would run the new version under the old rules. The task is left as it is.
 - **`changed`.** A worker claimed the task or you moved it. The next call looks again.
 
@@ -494,87 +681,66 @@ The agent keeps the run narrow, whoever made the task. `--agent reviewer` seals 
 
 The prompt, `--model`, `--effort`, `--lane`, `--priority` and `--title` apply to a task that is made, not to one that is found. A lane is never an `exists` reason: unlike `--agent`, it changes nothing about how the task runs under the old rules. A requeue runs the prompt stored when the task was created.
 
+The results are the same for the lines of an intake script, which go through this code.
+
 ### Review requests from GitHub
 
-`board example github-reviews.sh` prints a POSIX shell script that turns GitHub review requests into tasks. It needs `gh`, logged in, and `board`.
+`board example github-reviews.sh` prints a POSIX shell script for `board intake` that turns GitHub review requests into tasks. It needs `gh`, logged in.
 
 `board example` lists all examples. They are built into the CLI, so they match its version. The files are in `apps/cli/examples`.
 
 ```sh
 board example github-reviews.sh > ~/.local/bin/github-reviews.sh && chmod +x ~/.local/bin/github-reviews.sh
-github-reviews.sh acme/app=~/workspace/acme/app acme/other=~/workspace/acme/other
+board intake add github-reviews --every 10m --close open -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app acme/other=~/workspace/acme/other
+board setup --enable    # once, for the intake unit
 ```
 
-The arguments are the repositories with their checkouts on this machine, as `owner/name=dir`. The script expands `~`. The directory is required and must be one that `board dirs` lists. `board schedule` binds a task to the directory it runs in, so the script runs it in the checkout of each PR's own repository, and the worker runs the review there.
+`--close open` is for this script because a PR that goes away means the review is not wanted any more: it was merged, the request moved to a teammate, or you submitted your review. The task's own work never makes the request disappear, so closing a review that is running, waiting or in Needs me is right (see [Closing](#closing)). A pending draft review that the agent staged does not remove the request.
 
-**What it schedules.** One `gh api graphql` query, over all pages, finds the open, non-draft PRs in those repositories that request your review. The script skips a PR whose head commit is less than 10 minutes old, so a PR that is still being pushed to is looked at next time. For each other PR it runs:
+The arguments are the repositories with their checkouts on this machine, as `owner/name=dir`. The script expands `~`. The directory is required and must be one that `board dirs` lists. The task of a PR is bound to the checkout of its own repository, and the worker runs the review there.
 
-```sh
-board schedule --agent "${BOARD_AGENT:-reviewer}" --key "$KEY_PREFIX$url" --version "$head" --title "#$n $title ($author)" --json -- /review-pr "$url" --auto
-```
+**What it prints.** One `gh api graphql` query, over all pages, finds the open, non-draft PRs in those repositories that request your review (`review-requested:@me`). The search also matches requests to your teams, and GitHub's index can lag, so the script checks the request live in the same query:
 
-A new PR gets one task. A new head sends its task from Needs me or Done back to Todo for a fresh review. The script takes control characters out of the title.
+- The PR's current review requests must name you, or a team you are a member of. A PR without such a request prints nothing, so its task is closed. The script reads your teams once per organization that owns a repository (`organization(login).teams(userLogins: [you])`). When that cannot be read (no `read:org` scope, a user account, more than 100 teams), any team request on a PR of that organization counts as yours.
+- The newest review-request change on the PR (a request made or withdrawn) must be at least 10 minutes old, so a team request that a rotation replaces within minutes never makes a task. Until then the PR prints a keep line.
+- The head commit must be at least 10 minutes old.
 
-- `BOARD_AGENT` is the agent of this machine the review runs as. A machine that defines the agent runs the task (see [Agents](workers.md#agents)).
+A PR that passes prints a schedule line, with the PR URL (and `KEY_PREFIX`) as the key, the head sha as the version, `/review-pr <url> --auto` as the prompt, the title `#<n> <title> (<author>)`, the agent, the lane and the checkout as `dir`. A PR that is listed but skipped, because its head or its request is too new or gh gave no readable head or time, prints a keep line. The script builds the JSON with gh's `--jq`, so the shell never writes it. Control characters leave the title as spaces.
+
+A new PR gets one task. A new head sends its task from Needs me or Done back to Todo for a fresh review. The lines carry `"supersede": true`, so a new head also cancels a stale review that is still scheduled, waiting or running, and the review starts again on the new head (a running one is stopped first). That needs a server with `task.supersede`. A PR that no longer asks for your review (merged, closed, turned into a draft, or the request withdrawn or moved to a teammate) is left out of the output, and the intake unit moves its task to Done if that still waits in Todo. Register it with `--close open` (as above) to close the review whatever it is doing: a running review is stopped and a review waiting or in Needs me is closed too. A PR that comes back with the same head after its task was moved to Done is not reviewed again until its head moves (`exists (same-version)`).
+
+- `BOARD_AGENT` is the agent of this machine the review runs as (default `reviewer`). A machine that defines the agent runs the task (see [Agents](workers.md#agents)).
+- `BOARD_LANE` is the lane the reviews ask for (default `reviews`). A machine without that lane runs them in its default lane.
 - `KEY_PREFIX` goes in front of the PR URL to make the key. It is empty by default, so the key is the bare URL.
 
-**What it clears.** The board's keys cannot be read back. So the script keeps the id of each task it scheduled in `${XDG_STATE_HOME:-~/.local/state}/agent-board/github-reviews.tsv`, as the URL, a tab and the task id.
+The environment of the intake unit is the one setup gave it, so `gh` needs a token it can read there. `gh auth login` stores one in `~/.config/gh`. You can also give the unit `GH_TOKEN` in an override (`systemctl --user edit agent-board-intake-scripts`).
 
-When a PR no longer asks for your review (merged, closed, turned into a draft, or the request withdrawn), the script moves its task to Done with `board move <id> done --expect todo`. That applies only to a task that is still in Todo and would start a fresh run. The script then drops the entry.
+**Exit codes.** The script exits 1 when the search failed, and the unit closes nothing after a run that failed. It exits 2 for a usage error. Run it by hand to see the lines.
 
-It leaves these alone:
+### Merge-ready and feedback on your own PRs
 
-- A task that is running or waiting for you.
-- A task in Todo as a resume, because it was answered, paused or woken.
-- A task that left Todo since the listing. `--expect` makes the move exit 3 and write nothing, and the script skips it.
-
-The script closes nothing when the search failed or its answer could not be read, when `board tasks` fails, or when a signal ended the script. A PR the search listed but whose data could not be read counts as still asking.
-
-A PR that comes back with the same head after its task was moved to Done is not reviewed again until its head moves (`exists (same-version)`).
-
-**Exit codes.** The script exits 1 when the search or a call failed, so a timer shows it, and 2 for a usage error.
-
-**Running it on a timer.** Allow one run at a time and set a time limit, so a stuck `gh` cannot pile up runs. As a systemd user timer, with the checkouts as the arguments:
-
-```ini
-# ~/.config/systemd/user/github-reviews.service
-[Unit]
-Description=Board tasks for GitHub review requests
-
-[Service]
-Type=oneshot
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/bin/flock -n -E 75 %t/github-reviews.lock %h/.local/bin/github-reviews.sh acme/app=%h/workspace/acme/app
-SuccessExitStatus=75
-TimeoutStartSec=5min
-
-# ~/.config/systemd/user/github-reviews.timer
-[Unit]
-Description=Board tasks for GitHub review requests
-
-[Timer]
-OnBootSec=2min
-OnUnitActiveSec=10min
-AccuracySec=1min
-
-[Install]
-WantedBy=timers.target
-```
+Two more examples turn your own open PRs into tasks. They need `gh`, logged in, and take the same `owner/name=dir` arguments as the reviews script. Both keep no state and make no board calls.
 
 ```sh
-systemctl --user daemon-reload && systemctl --user enable --now github-reviews.timer
+board example github-merge-ready.sh > ~/.local/bin/github-merge-ready.sh && chmod +x ~/.local/bin/github-merge-ready.sh
+board example github-feedback.sh > ~/.local/bin/github-feedback.sh && chmod +x ~/.local/bin/github-feedback.sh
+board intake add github-merge-ready --every 10m -- ~/.local/bin/github-merge-ready.sh acme/app=~/workspace/acme/app
+board intake add github-feedback --every 10m -- ~/.local/bin/github-feedback.sh acme/app=~/workspace/acme/app
 ```
 
-Exit 75 means another run holds the lock, which is not a failure.
+Register both with the default closing mode, `todo`. The task's own work makes the item go away (the fix makes the PR merge-ready, your push or reply answers the feedback), and the unit must not stop that task halfway. It only moves a task that still waits in Todo to Done (see [Closing](#closing)).
 
-A unit does not see your shell's login, so `gh` needs a token it can read there. `gh auth login` stores one in `~/.config/gh`. You can also set `GH_TOKEN` with `Environment=` or an `EnvironmentFile=`.
+**`github-merge-ready.sh`** looks at your open, non-draft PRs that wait for no review (approved, or on a base that requires none, or with no review requested) and have no changes requested. A PR with conflicts gets a task with the reason `conflict`. A PR with a failed check gets `ci`: the required checks count, or all of them when the base requires none, as for a stacked PR. A PR whose checks still run, or whose merge state GitHub has not computed, prints a keep line. A merge-ready PR prints nothing. A cancelled, timed out or action-required check counts as failed, a stale one as still running. Only the first 100 checks of a PR can be read: with more, the PR is kept and the script says so on stderr.
 
-As a cron line:
+The line has the key `merge-ready:<url>`, the version `<head sha>:<reason>`, `"supersede": true`, `"autoDone": true`, the group `pr:<url>` and the title `Merge-ready #<n> <title> (<reason>)`. Set `MERGE_READY_COMMAND` (for example `/my-plugin:make-merge-ready`) and the prompt is `<command> <url> --trigger <head sha>:<reason>`. Without it the prompt asks in plain words to make the PR merge-ready: rebase onto the base for conflicts, fix or rerun the failing check, never merge, work in a worktree, and end in Done without asking when a newer head already fixed it.
 
-```text
-PATH=/home/me/.local/bin:/usr/local/bin:/usr/bin:/bin
-*/10 * * * * flock -n /tmp/github-reviews.lock timeout 5m github-reviews.sh acme/app=$HOME/workspace/acme/app >> ~/.local/state/agent-board/github-reviews.log 2>&1
-```
+**`github-feedback.sh`** finds the newest feedback on your open PRs: a review that is not a bare approval, a conversation comment by anyone but you (bots included, minus `IGNORE_AUTHORS`), or a note in your own unsubmitted draft review. When a commit, review, reply or comment of yours is newer, you are on it and the PR prints nothing. Otherwise the task waits in Todo until the feedback is `FEEDBACK_DELAY_MINUTES` old (default 30), so a session you have open can take it first. Feedback older than `FEEDBACK_MAX_AGE_DAYS` (default 7) makes no task. Newer feedback is a new version, and moves the start to its own time plus the delay.
+
+The line has the key `pr-feedback:<url>`, the version `<feedback id>-<its time>`, `at`, the group `pr:<url>` and `"priority": "high"`. Set `FEEDBACK_COMMAND` (for example a skill invocation) and the prompt is `<command> <url>`, followed by two sentences that stay: work in a worktree, and ask with `board ask` before you apply, commit, push or reply to anything. Without it the prompt asks the agent to go through the unresolved feedback in a worktree and to ask with `board ask` before it applies, pushes or replies to anything.
+
+**Group and priority.** Both scripts give a PR's tasks the same group, `pr:<url>`, so a feedback task and a merge-ready task of one PR never run at the same time (see [Groups](#groups)): they would work on the same branch. Feedback has `high` priority and merge-ready the default `normal`, so when both wait for the group, feedback goes first: it usually changes the head, and the merge-ready check then runs on the result. A merge-ready task that is already running keeps the group until it ends.
+
+Both scripts use `KEY_PREFIX` like the reviews script. The environment of the intake unit is the one setup gave it, so `gh` needs a token it can read there. Both exit 1 when the search failed (the unit closes nothing after a failed run) and 2 for a usage error. A lookup of the checks of one PR that fails only logs to stderr and keeps that PR.
 
 ## Choosing an agent
 
@@ -674,7 +840,7 @@ When the task's directory was a worktree that has since been deleted, a resume c
 
 Side work often comes up while you work on one task, and it would profit from what that task's conversation knows. Doing it in the same task makes the thread hard to follow. **Fork** on a task page makes a new task that continues a copy of the task's Claude session, with your instructions as its first message.
 
-The button shows on a task that has a Claude session on a machine, is not closed and is not an agent's proposal or a task of the removed intake that names no agent. The dialog asks for the **Instructions** (required) and a **Title**, which starts as `Fork of <title>`. **Fork & start** creates the task in Todo, at the top of its priority, and opens it.
+The button shows on a task that has a Claude session on a machine, is not closed and is not an agent's proposal or a task of the removed intake that names no agent. The dialog asks for the **Instructions** (required) and a **Title**, which starts as `Fork of <title>` (empty when the parent's title was written by the agent). Empty the **Title** and the agent names the fork. **Fork & start** creates the task in Todo, at the top of its priority, and opens it.
 
 - **The parent stays as it was.** Its session, thread, status and directory are not touched. The task page of the fork says `Forked from <parent>` and the parent lists the fork under Follow-ups.
 - **It runs where the parent ran.** The fork is pinned to the parent's machine and starts in the parent's directory. The copy has a session of its own, so replies and answers resume it like any task.
@@ -730,7 +896,7 @@ The dispatcher of every machine where `gh` is installed looks the state up on Gi
 An agent can propose follow-up work:
 
 ```text
-board add --title <t> --file <path> --parent <task> [--priority <p>] [--lane <name>] [--icon <emoji>] [--here]
+board add --title <t> --file <path> --parent <task> [--priority <p>] [--lane <name>] [--group <name>] [--icon <emoji>] [--here]
 ```
 
 The file is the new task's prompt. Without `--priority` a proposal takes its parent's priority. It runs on the proposing agent's machine, in the working directory of its parent: the directory the parent's run started in when the parent is the proposing run's own task, else the parent's directory on the board. So a proposal made from a worktree runs in the checkout the parent belongs to. `--here` proposes in the agent's current directory instead, and so does a proposal without `--parent`, or one whose parent has no directory on this machine, one that no longer exists or one outside the machine's `dirs` list. Without `--lane` it asks for no lane, so it runs in the default lane once you start it: it does not take the lane of the task that proposed it.
@@ -789,7 +955,23 @@ A task made with a key (`board schedule --key`) is left open. A closed task is "
 
 ## Settings
 
-**Settings** has six pages, listed beside the content (above it on a phone). **Machines** lists the worker machines with their CLI versions and usage, and issues and revokes their tokens. **Agents** shows the agent definitions on the board and which machines run them ([Agents on the board](workers.md#agents-on-the-board)). **Links** has the link rules ([Link rules](#link-rules)). **Notifications** has the desktop notifications switch. **Encryption** changes the passphrase. **Account** has the passkeys, sign out, and your data (export, import, delete). The web and server revisions show at the bottom of each page. `/settings` opens Machines.
+**Settings** has six pages, listed beside the content (above it on a phone). **Machines** lists the worker machines with their CLI versions and usage, issues and revokes their tokens, and opens the settings of each machine ([Machine settings in the browser](#machine-settings-in-the-browser)). **Agents** shows the agent definitions on the board and which machines run them ([Agents on the board](workers.md#agents-on-the-board)). **Links** has the link rules ([Link rules](#link-rules)). **Notifications** has the desktop notifications switch. **Encryption** changes the passphrase. **Account** has the passkeys, sign out, and your data (export, import, delete). The web and server revisions show at the bottom of each page. `/settings` opens Machines.
+
+### Machine settings in the browser
+
+**Settings › Machines**, then **Settings** on a machine's row, opens `/settings/machines/<machine>`: the tuning settings the board holds for that machine ([Machine settings on the board](setup.md#machine-settings-on-the-board)) as a form. Each field shows its description, default and limits from the same list the CLI uses.
+
+- **Lanes.** A table of lane name, slots and the default lane (exactly one; a lane name has the shape of a machine name, slots are 1 or more, at most 20 lanes). Deleting a lane that a directory of the machine names asks first: that directory's `lane` setting is ignored with a warning until you change it with `board dirs set lane`.
+- **Limits.** `pauseAfterMinutes`, `inactivityMinutes` and `maxRunHours`, and the usage limits (a percent from 1 to 100 for the 5-hour and the 7-day window, and the lowest priority that still starts). Switching the usage limits off removes them.
+- **Directory labels.** One field per directory the machine lists, an empty field being no label. A label for a path the machine no longer lists shows as not listed and can be removed.
+
+The browser runs the checks of the CLI before it seals, and **Save** stays off while a field is wrong or nothing changed. It seals the next version with your data key and saves it only if the board still holds the version the page started from. If another device or the CLI saved first, the page reloads the board's settings, keeps what you changed, shows what changed there and saves nothing until you press **Save** again. A machine with no settings on the board shows the defaults; the machine imports the tuning keys of its `config.json` when it first starts on CLI 0.38.0 or newer, and a save here before that creates version 1 (above the version the machine applies, when it reports one, so the machine takes it). Saving settings that drop a lane a directory of the machine names asks first, and the settings of a revoked machine are shown read-only.
+
+A status line says what the machine reported: **Applied v3**, **Saved v4, waiting for the machine**, or **The machine could not apply v4** with its reason. It comes from the machine's catalogue, so it is as old as the catalogue and shows how long ago the machine reported. A machine on a CLI before 0.38.0 gets a notice to update; its settings can still be edited and apply after it updates.
+
+Two cases are not edited silently. A document that does not open with your key or fails the checks shows as unreadable with the reason, and only **Replace with these settings** (after a confirmation: it replaces the board's copy) writes over it. A document with keys this browser does not know, saved by a newer CLI, is shown read-only, since saving would drop them: update the board, or use the CLI.
+
+Under **On this machine** the page shows what stays in the machine's own files, as it last reported it: `autoUpdate`, the directories with their default and lane, and the agents with the ones it cannot use. They cannot be changed here; each comes with the command that does (`board config set autoUpdate`, `board dirs set`, `board agents`).
 
 ## Signing in and out
 
@@ -871,7 +1053,7 @@ Open the installed app and turn the switch on there. A phone pauses an app soon 
 - every task, schedule, note, pull request link and machine, the agents on the board, your link rules, and the transcripts, exactly as the server stores them (encrypted)
 - the wrapped key slots, which only your passphrase or recovery key opens
 - the hashes of the machine tokens
-- the notification setting of this browser
+- the notification setting and the Todo **All** box of this browser
 
 The checkbox **Include transcripts** is on by default. Transcripts are most of a board's size, and a file without them imports to a board with no transcripts. A bar shows the rows read out of the total, and **Cancel** stops the export without writing a file.
 
@@ -1196,7 +1378,7 @@ A run that is restricted to an [agent](workers.md#agents) may use `--ci`, `--pr-
 
 ## Usage limits
 
-A machine with `usageLimits` in its `config.json` leaves Todo tasks below a priority unclaimed while its Claude usage is at or over a threshold (see [Usage limits](workers.md#usage-limits)). The board shows it in two places.
+A machine with `usageLimits` in its settings on the board leaves Todo tasks below a priority unclaimed while its Claude usage is at or over a threshold (see [Usage limits](workers.md#usage-limits)). The board shows it in two places.
 
 ### The badge on a card
 

@@ -127,7 +127,7 @@ function positionalWords(kind: Kind, model: CompletionModel): string | undefined
     case 'dirs-key':
       return words(DIR_SETTINGS);
     case 'config-action':
-      return 'show get set unset edit path';
+      return 'show get set unset edit path schema describe';
     case 'config-key':
       return words(TOP_KEYS);
     case 'task-action':
@@ -172,7 +172,7 @@ function bash(model: CompletionModel): string {
             : kind === 'dirs-key'
               ? ' && [[ " set unset " == *" $first "* ]]'
               : kind === 'config-key'
-                ? ' && [[ " get set unset " == *" $first "* ]]'
+                ? ' && [[ " get set unset describe " == *" $first "* ]]'
                 : '';
         const candidates =
           kind === 'task'
@@ -277,7 +277,7 @@ function zsh(model: CompletionModel): string {
             : kind === 'dirs-key'
               ? ' && [[ $first == (set|unset) ]]'
               : kind === 'config-key'
-                ? ' && [[ $first == (get|set|unset) ]]'
+                ? ' && [[ $first == (get|set|unset|describe) ]]'
                 : '';
         const offer =
           kind === 'task'
@@ -392,7 +392,7 @@ function fish(model: CompletionModel): string {
     'function __board_config_key',
     '  __board_value_pending; and return 1',
     '  set -l positionals (__board_positionals)',
-    '  test (count $positionals) -eq 2; and test "$positionals[1]" = config; and contains -- "$positionals[2]" get set unset',
+    '  test (count $positionals) -eq 2; and test "$positionals[1]" = config; and contains -- "$positionals[2]" get set unset describe',
     'end',
     'function __board_schedule_id',
     '  __board_value_pending; and return 1',
@@ -428,7 +428,7 @@ function fish(model: CompletionModel): string {
   lines.push(`complete -c board -n '__board_schedule_id' -a '(__board_ids schedules)'`);
   lines.push(`complete -c board -n '__board_at 1 dirs' -a 'list add rm set unset'`);
   lines.push(`complete -c board -n '__board_dirs_key' -a ${fishQuote(words(DIR_SETTINGS))}`);
-  lines.push(`complete -c board -n '__board_at 1 config' -a 'show get set unset edit path'`);
+  lines.push(`complete -c board -n '__board_at 1 config' -a 'show get set unset edit path schema describe'`);
   lines.push(`complete -c board -n '__board_config_key' -a ${fishQuote(words(TOP_KEYS))}`);
   lines.push(`complete -c board -n '__board_at 2 task' -a 'set unset'`);
   lines.push(`complete -c board -n '__board_at 3 task' -a 'priority model effort lane auto-done icon dir prompt'`);

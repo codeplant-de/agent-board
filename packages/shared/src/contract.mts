@@ -5,6 +5,7 @@ import type { Field } from './crypto.mts';
 import { isRecord } from './guards.mts';
 import type { SharedAgentsDocument } from './sharedAgents.mts';
 import type { MachineUsage } from './machineUsage.mts';
+import type { MachineSettingsDocument } from './machine-settings-document.mts';
 import { isKeyId } from './keys.mts';
 import type { Answer, Question } from './questions.mts';
 import type { TranscriptBatch, WireTranscriptBatch } from './transcript.mts';
@@ -18,11 +19,11 @@ export const LEGACY_CONTRACT = 9;
 // The break level of the wire, not a count of changes: it rises only with a change an older client cannot survive. An
 // additive change adds a feature name (features.mts) and touches none of the three numbers. They start at 9, the
 // contract number of the servers and CLIs out there, so a server that answers no `api` (its contract is taken as both ends) fits.
-export const API_VERSION = 9;
+export const API_VERSION = 10;
 // The oldest client break level the server serves. One line, read by scripts/check-cli-release.sh.
-export const MIN_CLIENT = 9;
+export const MIN_CLIENT = 10;
 // The oldest server break level this CLI works with.
-export const MIN_SERVER = 9;
+export const MIN_SERVER = 10;
 
 export const STATUSES = ['backlog', 'todo', 'running', 'waiting', 'needs-me', 'done'] as const;
 export type Status = (typeof STATUSES)[number];
@@ -93,6 +94,10 @@ export const MAX_WAIT_MS = 7 * 24 * 60 * 60_000;
 // The largest count the database holds in an `integer` column (a schedule's runs left, a transcript event's seq).
 export const MAX_INT32 = 2_147_483_647;
 
+/** A version of a machine's settings document: a counter from 1 that only goes up. */
+export const isMachineSettingsVersion = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_INT32;
+
 /** A version of the shared agent definitions: a counter from 1 that only goes up. */
 export const isSharedAgentsVersion = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_INT32;
@@ -103,6 +108,12 @@ export const MAX_INTERVAL_MS = 10 * 365 * 24 * 60 * 60_000;
 // How many cron expressions one schedule may have, and the most cards of one schedule that may be under way at once.
 export const MAX_SCHEDULE_CRONS = 10;
 export const MAX_SCHEDULE_CONCURRENT = 100;
+
+// A concurrency group's name as a script or a person writes it: up to this many characters, none of them a control character.
+// The board never holds the name, only its blind index.
+export const MAX_GROUP_LENGTH = 200;
+export const isSafeGroup = (value: string): boolean =>
+  value.length > 0 && value.length <= MAX_GROUP_LENGTH && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value);
 
 // Who made a task's last status change: the user in the browser, its agent from inside its run, or a machine (the CLI
 // outside a run: a claim, a failed run, a script or a terminal).
@@ -118,13 +129,23 @@ export type UnreadableField = 'title' | 'input' | 'workdir' | 'agent' | 'watches
 // What a client shows where it could not open a title or a text. Never used as data: an unreadable input is empty, and
 // the task's `unreadable` list says so.
 export const UNREADABLE_TITLE = '(cannot decrypt this title)';
+
+// Where the title a task shows came from: the user typed or renamed it, the agent wrote it after its first turn, or it is
+// the first line of the prompt because nobody named the task.
+export type TitleSource = 'user' | 'agent' | 'default';
 export const UNREADABLE_TEXT = '(cannot decrypt this text)';
 
 export interface Task {
   id: string;
   // The readable fields below hold a placeholder (title), an empty string (input) or null (workdir) when the client could
   // not open them; `unreadable` names those fields. A task whose input or workdir is unreadable must never be run.
+  // The effective title: the agent's while the user left the title unset and the agent wrote one, else the stored title.
   title: string;
+  // Whether the title came from the user. False: the stored title is the prompt's first line and an agent may write a better one.
+  // Absent from a server without `task.title`, which reads as true.
+  titleSet: boolean;
+  // Where `title` came from.
+  titleBy: TitleSource;
   input: string;
   // Derived from the prompt and the creator by `taskLabels`; the board does not store them.
   labels: string[];
@@ -161,6 +182,9 @@ export interface Task {
   // The blind index (`abh1.…`) of the PR head sha the task was made for; set by a script that schedules with `--version` (and by the removed built-in intake). The board never holds
   // the sha itself; `Backend.indexHead` gives the value to compare it with.
   head: string | null;
+  // The blind index (`abh1.…`) of the task's concurrency group; absent for a task without one and from a server without
+  // `task.group`. Tasks of one group never run at the same time (`held`). `Backend.indexGroup` gives the value to compare a name with.
+  group?: string;
   // The last question the agent asked has no answer yet.
   openQuestion: boolean;
   // Who made it. "intake" is only on tasks of the removed built-in intake: with an agent they run as it, without one they never run. "agent" is a proposal the user has
@@ -187,6 +211,10 @@ export interface Task {
   // Todo only: its schedule runs at its `maxConcurrent` limit, so no worker may claim the task until a card of the schedule
   // finishes or leaves Running and Waiting. Absent otherwise and from a server without `task.held`.
   held?: true;
+  // With `held`: the task waits for this task of its concurrency group, which is Running, Waiting, asks a question or waits in Todo to resume; the id is a
+  // clear value from the server, so a client shape-checks it. Absent when the hold is its schedule's limit alone, and from a
+  // server without `task.group`.
+  heldBy?: string;
   // The task this one was forked from; absent for any other task. The first run of a fork continues a copy of that task's Claude
   // session. A clear value from the server, so a worker shape-checks it again; it is also part of the context of `input`, so a
   // task whose fork link the server added, dropped or changed is unreadable. Absent from a server without `task.fork`.
@@ -269,6 +297,12 @@ export interface RunInbox {
   // With `stop`: the message that belongs to the request (Stop & send), among `messages`. Without it the stop is plain: the
   // run ends, and the pending messages stay pending.
   stopMessage?: string;
+  // The stop comes from a newer version of the keyed task (`board schedule --supersede`), not from the user. Absent from a
+  // server without the `run-inbox.superseded` feature.
+  superseded?: boolean;
+  // The stop comes from `close-task` (the task was closed while it ran), not from the user. Absent from a server without the
+  // `task.close` feature, and while a newer version superseded the run.
+  closing?: boolean;
   messages: Note[];
 }
 
@@ -283,6 +317,9 @@ export interface TaskDraft {
   // The task's id, chosen by the client because its sealed fields are bound to it; the sealing backend makes one when it is absent.
   id?: string;
   title: string;
+  // False when the title is only the prompt's first line, so that the agent names the task after its first turn. Default: true.
+  // The server refuses it without the `task.title` feature, which a client checks first.
+  titleSet?: boolean;
   input: string;
   // Default: todo. A task an agent proposes is always created in backlog, whatever it names.
   status?: DraftStatus;
@@ -309,6 +346,8 @@ export interface TaskDraft {
   icon?: string;
   // The PR head sha; the sealing backend turns it into its blind index.
   head?: string;
+  // The concurrency group (`isSafeGroup`); the sealing backend turns it into its blind index.
+  group?: string;
   // Only with status todo.
   notBefore?: Date;
 }
@@ -334,11 +373,31 @@ export interface TaskPatch {
   next?: NextRun;
   // A PR head sha; the sealing backend turns it into its blind index.
   head?: string | null;
+  // The concurrency group the task moves to; the sealing backend turns it into its blind index.
+  group?: string;
   seal?: PatchSealing;
   // Only on a todo task; null starts the wait over: the task is claimable now.
   notBefore?: Date | null;
   // Applies the patch only while the task has this status; otherwise the server answers 409 and writes nothing.
   expect?: Status;
+}
+
+// A newer version of a keyed task's work. A task in Todo or Waiting starts over in Todo with a fresh session; a running task is
+// stopped and then does the same, however its run ends. The server answers 409 and writes nothing when the task is not in
+// `expect`, is closed, or already has this head.
+export interface SupersedeRequest {
+  // A PR head sha; the sealing backend turns it into its blind index.
+  head: string;
+  expect: Status;
+  // The start time of the task once it is back in Todo.
+  notBefore?: Date;
+}
+
+// Closes a task whatever it is doing, except in Backlog: Todo, Waiting and Needs me go to Done at once, a running task is stopped
+// and then goes to Done however its run ends. The server answers 409 and writes nothing when the task is not in `expect` or is in
+// Backlog, and answers a Done or closed task unchanged.
+export interface CloseRequest {
+  expect: Status;
 }
 
 // A schedule that runs after another one: its occurrence is made when a card of `scheduleId` finishes, and starts `delayMs` later.
@@ -471,12 +530,23 @@ export interface Backend {
   addTask(draft: TaskDraft): Promise<AddTaskResult>;
   // With `patch.expect`, a task of another status is left alone and the call throws an error with status 409.
   updateTask(id: string, patch: TaskPatch): Promise<Task>;
+  // Replaces a keyed task's version with a newer one and starts its work over; see `SupersedeRequest`. Against a server without
+  // `task.supersede` it throws an error that names the feature.
+  supersedeTask(id: string, request: SupersedeRequest): Promise<Task>;
+  // Closes a task whatever it is doing; see `CloseRequest`. Against a server without `task.close` it throws an error that names the feature.
+  closeTask(id: string, request: CloseRequest): Promise<Task>;
   // The user's edit of a task's settings. A new directory is pinned to this machine and drops the session; the server
   // refuses with 409 while the task runs or waits.
   configureTask(id: string, change: TaskConfigChange): Promise<Task>;
   // The user's new title and prompt for a task of theirs that has not started (the board refuses with 409 otherwise); the
   // old text stays in a note of the user's on the task. Only the user's own CLI calls this, never a run.
   editPrompt(id: string, edit: PromptEdit): Promise<Task>;
+  // The user's new title for a task in any status: the old one stays in a note of the user's. A string is the user's own title;
+  // null gives the title back to the agent (the prompt's first line stands until it writes one). Only the user's own CLI calls
+  // this, never a run.
+  renameTask(id: string, rename: TitleRename): Promise<Task>;
+  // The agent's title for its own task, once, after its first turn; refused (409) when the user set a title or one is there already.
+  setAgentTitle(id: string, title: string): Promise<void>;
   // The user's new title and prompt for a schedule, and with `settings` every other setting too: every later run takes them,
   // and the pending card too while it has not started.
   editSchedule(id: string, edit: ScheduleEdit): Promise<EditScheduleResult>;
@@ -522,6 +592,8 @@ export interface Backend {
   removeSchedule(id: string): Promise<void>;
   // The value `Task.head` has for a PR head sha: the board holds only a blind index of it.
   indexHead(sha: string): Promise<string>;
+  // The value `Task.group` has for a group name: the board holds only a blind index of it.
+  indexGroup(group: string): Promise<string>;
   // The agent of a task reports a PR it opened or works on for it, which the task holds besides the ones it has. `url` must be a
   // GitHub PR URL. Against a server without `task.prs` it replaces the earlier one.
   addPr(id: string, url: string): Promise<void>;
@@ -556,16 +628,36 @@ export interface Backend {
   // Stores `document` (whose version must be `expectedVersion + 1`) while the board's version is still `expectedVersion`, 0 for
   // none; the server answers 409 when another push came first.
   setSharedAgents(document: SharedAgentsDocument, expectedVersion: number): Promise<void>;
+  // The version of this machine's tuning settings the board holds (`machine.settings`), as the `version` answer said: null when
+  // it holds none, 'unsupported' for a server without the feature. Costs no call of its own.
+  machineSettingsVersion(): Promise<number | null | 'unsupported'>;
+  // This machine's settings document, opened under `machine` and the version the board names for it; null when it holds none.
+  getMachineSettings(machine: string): Promise<MachineSettingsOnBoard>;
+  // Stores `document` (whose version must be `expectedVersion + 1`, or any version from 1 when `expectedVersion` is 0) for
+  // `machine` while the board's version is still `expectedVersion`, 0 for none; the server answers 409 when another save came first.
+  setMachineSettings(machine: string, document: MachineSettingsDocument, expectedVersion: number): Promise<void>;
 }
+
+/** The board's settings of a machine: the opened document, or its version and why it does not open. */
+export type MachineSettingsOnBoard =
+  | null
+  | { version: number; document: MachineSettingsDocument; ignored?: string[] }
+  | { version: number; unreadable: true; problem: string };
 
 /** The board's agent definitions: the opened document, or its version alone when it does not open under that version. */
 export type SharedAgentsOnBoard =
   null | { version: number; document: SharedAgentsDocument } | { version: number; unreadable: true };
 
-/** A directory the machine lists in its config, with the label it gave it (`isSafeDirLabel`). */
+/**
+ * A directory the machine lists in its config, with the label the board's settings give it (`isSafeDirLabel`), whether it is the
+ * default directory and the lane whose tasks without a directory run there. Advice for the browser; `repo` and `ciIgnore` are
+ * never sent.
+ */
 export interface MachineDir {
   path: string;
   label?: string;
+  default?: true;
+  lane?: string;
 }
 
 export type DirsOnBoard = 'unsupported' | 'current' | 'stale';
@@ -578,7 +670,7 @@ export type UsageOnBoard = DirsOnBoard;
 // returns may also be legacy plain text from before encryption; only what a client sends is checked to be sealed.
 
 type SealedTaskFields = 'title' | 'input' | 'workdir' | 'agent' | 'icon' | 'labels' | 'unreadable';
-type OpenedTaskFields = 'prs' | 'promptPrState' | 'watches' | 'watchEvents' | 'watchStops';
+type OpenedTaskFields = 'prs' | 'promptPrState' | 'watches' | 'watchEvents' | 'watchStops' | 'titleSet' | 'titleBy';
 
 /** What the states of `set-pr-states` and `setPrStates` name: the prompt's PR, and reported PRs by the id of their row. */
 export interface PrStates {
@@ -598,6 +690,8 @@ export interface WireTaskPr {
 // null, and `prState` the state of the newest one, or of the prompt's PR while there is none. A server without `task.pr` leaves
 // out `pr`, and without `task.pr-state` `prState`. `agent` is the sealed "agent"; the server leaves it out of a task without one.
 // A server with `task.watches` answers `watches` (the sealed "watches", null for none) and `watchStops`; one without leaves both out.
+// A server with `task.title` answers `titleSet` (false: the stored `title` is the prompt's first line) and `agentTitle` (the sealed
+// agent title, null for none); one without leaves both out, which reads as a title the user set.
 export type WireTask = Omit<Task, SealedTaskFields | OpenedTaskFields> & {
   title: string;
   input: string;
@@ -610,6 +704,8 @@ export type WireTask = Omit<Task, SealedTaskFields | OpenedTaskFields> & {
   promptPrState?: PrState | null;
   watches?: string | null;
   watchStops?: string[];
+  titleSet?: boolean;
+  agentTitle?: string | null;
 };
 
 export type WireSchedule = Omit<Schedule, 'title' | 'input' | 'workdir' | 'agent' | 'icon' | 'unreadable'> & {
@@ -646,13 +742,19 @@ export interface WireNote {
 export interface WireRunInbox {
   stop: boolean;
   stopMessage?: string;
+  superseded?: boolean;
+  closing?: boolean;
   messages: WireNote[];
 }
 
-// A task draft with its id; title, input and workdir are sealed, dedupeKey and head are blind indexes.
+// A task draft with its id; title, input and workdir are sealed, dedupeKey, head and group are blind indexes.
 export type WireTaskDraft = Omit<TaskDraft, 'id'> & { id: string };
-// A task patch; input and workdir are sealed, head is a blind index.
+// A task patch; input and workdir are sealed, head and group are blind indexes.
 export type WireTaskPatch = Omit<TaskPatch, 'seal'>;
+// The body of supersede-task; head is a blind index.
+export type WireSupersede = SupersedeRequest;
+// The body of close-task.
+export type WireClose = CloseRequest;
 // A task's settings as the user edits them after creation. Each key is optional, at least one is present.
 export interface TaskConfigChange {
   priority?: Priority;
@@ -673,9 +775,17 @@ export interface TaskConfigChange {
   seal?: PatchSealing;
 }
 
+// A new title, as the user wrote it; null leaves the naming to the agent.
+export interface TitleRename {
+  title: string | null;
+}
+
 // A new title and prompt, as the user wrote them.
 export interface PromptEdit {
   title: string;
+  // False keeps the title unset: it is the prompt's first line, and the agent may name the task after its first turn. Absent
+  // means true, which a server without `task.title` also reads; a client sends false only to a server that has the feature.
+  titleSet?: boolean;
   input: string;
 }
 
@@ -733,9 +843,23 @@ export interface EditScheduleResult {
   pending: PendingCardOutcome;
 }
 
+// The body of rename-task: the title sealed under the task's row as the user's, whether it is the user's own (`titleSet`; false is
+// the prompt's first line, which hands the naming back to the agent), and `note` the user's note with the old title.
+export interface WireRename {
+  title: string;
+  titleSet: boolean;
+  note: WireNoteInput;
+}
+
+// The body of set-title: the title sealed under the task's agent binding.
+export interface WireAgentTitle {
+  title: string;
+}
+
 // The body of edit-prompt: the title and prompt sealed under the task's row, and `previous` the user's note with the old text.
 export interface WirePromptEdit {
   title: string;
+  titleSet?: boolean;
   input: string;
   previous: WireNoteInput;
 }
@@ -859,6 +983,26 @@ export interface WireAgentsState {
   version: number | null;
 }
 
+// Answer of get-settings: the sealed settings of the calling machine ("machine.settings") and the version they are sealed as.
+export interface WireMachineSettings {
+  version: number;
+  document: string;
+}
+
+// Body of set-settings: the next version of the calling machine's settings, stored only while the board's is still `expectedVersion` (0: none).
+export interface WireSetMachineSettings {
+  document: string;
+  version: number;
+  expectedVersion: number;
+}
+
+// What the `version` answer says of the calling machine's settings.
+export interface WireSettingsState {
+  supported: boolean;
+  // The version the board holds for this machine; null when it holds none.
+  version: number | null;
+}
+
 export interface WireAsk {
   // Sealed empty text: a question note carries its content in `questions`.
   body: string;
@@ -900,8 +1044,12 @@ export interface WireBackend {
   attachSession(id: string): Promise<WireTask>;
   addTask(draft: WireTaskDraft): Promise<WireAddTaskResult>;
   updateTask(id: string, patch: WireTaskPatch): Promise<WireTask>;
+  supersedeTask(id: string, body: WireSupersede): Promise<WireTask>;
+  closeTask(id: string, body: WireClose): Promise<WireTask>;
   configureTask(id: string, body: WireTaskConfig): Promise<WireTask>;
   editPrompt(id: string, body: WirePromptEdit): Promise<WireTask>;
+  renameTask(id: string, body: WireRename): Promise<WireTask>;
+  setAgentTitle(id: string, body: WireAgentTitle): Promise<void>;
   editSchedule(id: string, body: WireScheduleEdit): Promise<WireEditScheduleResult>;
   claimTask(id: string, machine: string): Promise<WireTask | undefined>;
   addNote(
@@ -938,6 +1086,9 @@ export interface WireBackend {
   getAgents(): Promise<WireSharedAgents | null>;
   setAgents(body: WireSetAgents): Promise<void>;
   agentsState(): Promise<WireAgentsState>;
+  getSettings(): Promise<WireMachineSettings | null>;
+  setSettings(body: WireSetMachineSettings): Promise<void>;
+  settingsState(): Promise<WireSettingsState>;
 }
 
 // The characters of a suggested reply the board takes.
@@ -956,6 +1107,7 @@ export const SEALED_LIMITS: Record<Field, number> = {
   'machine.dirs': 256 * 1024,
   'machine.catalog': 256 * 1024,
   'machine.usage': 64 * 1024,
+  'machine.settings': 512 * 1024,
   'agents.shared': 256 * 1024,
   links: 512 * 1024,
   'note.body': 4 * 100_000,
@@ -983,7 +1135,7 @@ export class ContractError extends Error {}
 // The CLI's own systemd units are agent-board-<name>, the same shape as a worker unit agent-board-<task id>,
 // so these names can never be task ids. Add a name here before the CLI installs a unit with it; `intake` stays because machines
 // that have not run `board setup` since the built-in intake was removed still have that unit.
-export const TOOL_UNIT_NAMES = ['dispatch', 'intake', 'listen', 'watch'] as const;
+export const TOOL_UNIT_NAMES = ['dispatch', 'intake', 'intake-scripts', 'listen', 'watch'] as const;
 const RESERVED_TASK_IDS: readonly string[] = TOOL_UNIT_NAMES;
 
 // The id ends up in a systemd unit name, a log file name and argv, so the CLI checks every id it reads from the board or its arguments.
@@ -1367,8 +1519,11 @@ export function parseWireTask(value: unknown): WireTask {
       : { promptPrState: PR_STATES.find((state) => state === obj['promptPrState']) ?? null }),
     ...(obj['watches'] === undefined ? {} : { watches: nullableString(obj, 'watches', 'task') }),
     ...(obj['watchStops'] === undefined ? {} : { watchStops: wireWatchStops(obj['watchStops']) }),
+    ...(obj['titleSet'] === undefined ? {} : { titleSet: boolean(obj, 'titleSet', 'task') }),
+    ...(obj['agentTitle'] === undefined ? {} : { agentTitle: nullableString(obj, 'agentTitle', 'task') }),
     next: member(obj, 'next', 'task', NEXT_RUNS),
     head: obj['head'] === null ? null : head(obj['head'], 'task'),
+    ...(obj['group'] == null ? {} : { group: parseBlindIndex(obj['group'], 'task.group') }),
     openQuestion: boolean(obj, 'openQuestion', 'task'),
     createdBy: member(obj, 'createdBy', 'task', TASK_CREATORS),
     lane,
@@ -1380,6 +1535,9 @@ export function parseWireTask(value: unknown): WireTask {
     notBefore: nullableDate(obj, 'notBefore', 'task'),
     scheduleId: obj['scheduleId'] === null ? null : safeId(string(obj, 'scheduleId', 'task'), 'task scheduleId'),
     ...(obj['held'] === true ? { held: true as const } : {}),
+    ...(obj['held'] === true && obj['heldBy'] != null
+      ? { heldBy: safeId(string(obj, 'heldBy', 'task'), 'task heldBy') }
+      : {}),
     ...(obj['forkOf'] == null ? {} : { forkOf: safeId(string(obj, 'forkOf', 'task'), 'task forkOf') }),
     wakeAt: nullableDate(obj, 'wakeAt', 'task'),
     waitCheck: boolean(obj, 'waitCheck', 'task'),
@@ -1584,9 +1742,17 @@ export function parseWireRunInbox(value: unknown): WireRunInbox {
   const stopMessage = obj['stopMessage'];
   if (stopMessage !== undefined && !(typeof stopMessage === 'string' && isSafeNoteId(stopMessage)))
     throw new ContractError('run-inbox result.stopMessage must be a note id');
+  const superseded = obj['superseded'];
+  if (superseded !== undefined && typeof superseded !== 'boolean')
+    throw new ContractError('run-inbox result.superseded must be a boolean');
+  const closing = obj['closing'];
+  if (closing !== undefined && typeof closing !== 'boolean')
+    throw new ContractError('run-inbox result.closing must be a boolean');
   return {
     stop: boolean(obj, 'stop', 'run-inbox result'),
     ...(stopMessage === undefined ? {} : { stopMessage }),
+    ...(superseded === true ? { superseded } : {}),
+    ...(closing === true ? { closing } : {}),
     messages: obj['messages'].map(parseWireNote),
   };
 }
@@ -1697,6 +1863,12 @@ export function parseVersionCatalogIndex(value: unknown): string | null {
 export function parseVersionAgentsVersion(value: unknown): number | null {
   const version = isRecord(value) ? value['agentsVersion'] : undefined;
   return isSharedAgentsVersion(version) ? version : null;
+}
+
+/** The version of the calling machine's settings in a `version` answer. Lenient like `parseVersionDirsIndex`. */
+export function parseVersionSettingsVersion(value: unknown): number | null {
+  const version = isRecord(value) ? value['settingsVersion'] : undefined;
+  return isMachineSettingsVersion(version) ? version : null;
 }
 
 /** The blind index of the calling machine's usage status in a `version` answer. Lenient like `parseVersionDirsIndex`. */
@@ -1831,6 +2003,34 @@ export function parseWireSetAgents(value: unknown): WireSetAgents {
   return { document: sealedField(obj, 'document', 'agents', 'agents.shared'), version, expectedVersion };
 }
 
+// Answer of get-settings: the sealed document and its version, or null when the board holds none for the machine.
+export function parseWireMachineSettings(value: unknown): WireMachineSettings | null {
+  if (value === null) return null;
+  const obj = record(value, 'settings');
+  const version = obj['version'];
+  if (!isMachineSettingsVersion(version)) throw new ContractError('settings.version must be a positive integer');
+  return { version, document: sealedField(obj, 'document', 'settings', 'machine.settings') };
+}
+
+// Body of set-settings: a sealed document, its version, and the version it replaces, which must be one lower.
+export function parseWireSetMachineSettings(value: unknown): WireSetMachineSettings {
+  const obj = record(value, 'settings');
+  rejectUnknownKeys(obj, ['document', 'version', 'expectedVersion'], 'settings');
+  const { version, expectedVersion } = obj;
+  if (
+    typeof expectedVersion !== 'number' ||
+    !Number.isInteger(expectedVersion) ||
+    expectedVersion < 0 ||
+    expectedVersion >= MAX_INT32
+  )
+    throw new ContractError('settings.expectedVersion must be a whole number of 0 or more');
+  if (!isMachineSettingsVersion(version) || (expectedVersion !== 0 && version !== expectedVersion + 1))
+    throw new ContractError(
+      'settings.version must be settings.expectedVersion + 1 (any version from 1 for a first save)',
+    );
+  return { document: sealedField(obj, 'document', 'settings', 'machine.settings'), version, expectedVersion };
+}
+
 // Body of add-task. `id`, `title` and `input` are required.
 export function parseWireTaskDraft(value: unknown): WireTaskDraft {
   const obj = record(value, 'draft');
@@ -1839,6 +2039,7 @@ export function parseWireTaskDraft(value: unknown): WireTaskDraft {
     [
       'id',
       'title',
+      'titleSet',
       'input',
       'status',
       'priority',
@@ -1854,6 +2055,7 @@ export function parseWireTaskDraft(value: unknown): WireTaskDraft {
       'agent',
       'icon',
       'head',
+      'group',
       'notBefore',
     ],
     'draft',
@@ -1868,6 +2070,7 @@ export function parseWireTaskDraft(value: unknown): WireTaskDraft {
   if ('model' in obj) draft.model = modelName(obj, 'draft');
   if ('effort' in obj) draft.effort = effortLevel(obj, 'draft');
   if ('lane' in obj) draft.lane = laneName(obj, 'draft');
+  if ('titleSet' in obj) draft.titleSet = boolean(obj, 'titleSet', 'draft');
   if ('autoDone' in obj) draft.autoDone = boolean(obj, 'autoDone', 'draft');
   if ('dedupeKey' in obj) draft.dedupeKey = parseBlindIndex(obj['dedupeKey'], 'draft.dedupeKey');
   if ('parentId' in obj) draft.parentId = safeId(string(obj, 'parentId', 'draft'), 'draft.parentId');
@@ -1884,6 +2087,7 @@ export function parseWireTaskDraft(value: unknown): WireTaskDraft {
       'draft.agent cannot go with createdBy agent: a proposal runs under no agent until the user starts it',
     );
   if ('head' in obj) draft.head = head(obj['head'], 'draft');
+  if ('group' in obj) draft.group = parseBlindIndex(obj['group'], 'draft.group');
   if ('notBefore' in obj) {
     draft.notBefore = date(obj, 'notBefore', 'draft');
     if (draft.status !== 'todo') throw new ContractError('draft.notBefore needs status todo');
@@ -1994,7 +2198,7 @@ export function parseSchedulePatch(value: unknown): SchedulePatch {
 // Body of update-task. At least one key.
 export function parseWireTaskPatch(value: unknown): WireTaskPatch {
   const obj = record(value, 'patch');
-  const keys = ['status', 'priority', 'input', 'sessionId', 'workdir', 'next', 'head', 'notBefore'];
+  const keys = ['status', 'priority', 'input', 'sessionId', 'workdir', 'next', 'head', 'group', 'notBefore'];
   rejectUnknownKeys(obj, [...keys, 'expect'], 'patch');
   if (!keys.some((key) => key in obj)) throw new ContractError(`patch needs one of ${keys.join(', ')}`);
   const patch: WireTaskPatch = {};
@@ -2005,9 +2209,28 @@ export function parseWireTaskPatch(value: unknown): WireTaskPatch {
   if ('sessionId' in obj) patch.sessionId = sessionId(nullableString(obj, 'sessionId', 'patch'), 'patch');
   if ('next' in obj) patch.next = member(obj, 'next', 'patch', NEXT_RUNS);
   if ('head' in obj) patch.head = obj['head'] === null ? null : head(obj['head'], 'patch');
+  if ('group' in obj) patch.group = parseBlindIndex(obj['group'], 'patch.group');
   if ('notBefore' in obj) patch.notBefore = nullableDate(obj, 'notBefore', 'patch');
   if ('workdir' in obj) patch.workdir = nullableSealedField(obj, 'workdir', 'patch', 'workdir');
   return patch;
+}
+
+// Body of supersede-task.
+export function parseWireSupersede(value: unknown): WireSupersede {
+  const obj = record(value, 'supersede');
+  rejectUnknownKeys(obj, ['head', 'expect', 'notBefore'], 'supersede');
+  return {
+    head: head(obj['head'], 'supersede'),
+    expect: member(obj, 'expect', 'supersede', STATUSES),
+    ...('notBefore' in obj ? { notBefore: date(obj, 'notBefore', 'supersede') } : {}),
+  };
+}
+
+// Body of close-task.
+export function parseWireClose(value: unknown): WireClose {
+  const obj = record(value, 'close');
+  rejectUnknownKeys(obj, ['expect'], 'close');
+  return { expect: member(obj, 'expect', 'close', STATUSES) };
 }
 
 // Body of configure-task. At least one key. `place` carries the sealed directory only: the machine is the token's.
@@ -2037,12 +2260,31 @@ export function parseWireTaskConfig(value: unknown): WireTaskConfig {
 // Body of edit-prompt: the sealed title and prompt, and the user's note that keeps the old ones.
 export function parseWirePromptEdit(value: unknown): WirePromptEdit {
   const obj = record(value, 'prompt edit');
-  rejectUnknownKeys(obj, ['title', 'input', 'previous'], 'prompt edit');
+  rejectUnknownKeys(obj, ['title', 'titleSet', 'input', 'previous'], 'prompt edit');
   return {
     title: sealedField(obj, 'title', 'prompt edit', 'title'),
+    ...('titleSet' in obj ? { titleSet: boolean(obj, 'titleSet', 'prompt edit') } : {}),
     input: sealedField(obj, 'input', 'prompt edit', 'input'),
     previous: parseWireNoteInput(obj['previous'], 'prompt edit.previous'),
   };
+}
+
+// Body of rename-task: the sealed title, whether it is the user's own, and the user's note that keeps the old one.
+export function parseWireRename(value: unknown): WireRename {
+  const obj = record(value, 'rename');
+  rejectUnknownKeys(obj, ['title', 'titleSet', 'note'], 'rename');
+  return {
+    title: sealedField(obj, 'title', 'rename', 'title'),
+    titleSet: boolean(obj, 'titleSet', 'rename'),
+    note: parseWireNoteInput(obj['note'], 'rename.note'),
+  };
+}
+
+// Body of set-title: the agent's sealed title.
+export function parseWireAgentTitle(value: unknown): WireAgentTitle {
+  const obj = record(value, 'agent title');
+  rejectUnknownKeys(obj, ['title'], 'agent title');
+  return { title: sealedField(obj, 'title', 'agent title', 'title') };
 }
 
 function parseScheduleRepeat(value: unknown, what: string): ScheduleRepeat {

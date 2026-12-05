@@ -100,15 +100,17 @@ describe('what the application role can store afterwards', () => {
       workdir?: string | null;
       homeWorkdir?: string | null;
       agent?: string | null;
+      agentTitle?: string | null;
       icon?: string | null;
       dedupeKey?: string | null;
       head?: string | null;
+      groupIndex?: string | null;
       watches?: string | null;
     } = {},
   ) =>
     tx.execute(sql`
-      insert into task (id, title, input, workdir, home_workdir, agent, icon, dedupe_key, head, watches, position)
-      values ('t1', ${o.title ?? ENVELOPE}, ${o.input ?? ENVELOPE}, ${o.workdir ?? null}, ${o.homeWorkdir ?? null}, ${o.agent ?? null}, ${o.icon ?? null}, ${o.dedupeKey ?? null}, ${o.head ?? null}, ${o.watches ?? null}, 0)`);
+      insert into task (id, title, agent_title, input, workdir, home_workdir, agent, icon, dedupe_key, head, group_index, watches, position)
+      values ('t1', ${o.title ?? ENVELOPE}, ${o.agentTitle ?? null}, ${o.input ?? ENVELOPE}, ${o.workdir ?? null}, ${o.homeWorkdir ?? null}, ${o.agent ?? null}, ${o.icon ?? null}, ${o.dedupeKey ?? null}, ${o.head ?? null}, ${o.groupIndex ?? null}, ${o.watches ?? null}, 0)`);
   const taskPr = async (tx: Tx, o: { pr?: string } = {}) => {
     await task(tx);
     await tx.execute(sql`insert into task_pr (id, task_id, pr) values ('p1', 't1', ${o.pr ?? ENVELOPE})`);
@@ -162,6 +164,12 @@ describe('what the application role can store afterwards', () => {
       insert into machine (name, token_hash, dirs, dirs_index, catalog, catalog_index, usage, usage_index)
       values ('laptop', 'hash', ${o.dirs ?? null}, ${o.dirsIndex ?? null}, ${o.catalog ?? null}, ${o.catalogIndex ?? null}, ${o.usage ?? null}, ${o.usageIndex ?? null})`);
 
+  // Its machine is inserted first: the settings are the machine's.
+  const machineSettings = async (tx: Tx, document: string) => {
+    await machine(tx);
+    await tx.execute(sql`insert into machine_settings (machine, version, document) values ('laptop', 1, ${document})`);
+  };
+
   const sharedAgents = (tx: Tx, document: string) =>
     tx.execute(sql`insert into shared_agents (version, document) values (1, ${document})`);
 
@@ -170,6 +178,7 @@ describe('what the application role can store afterwards', () => {
 
   const plaintextCases: [string, string, (tx: Tx) => Promise<unknown>][] = [
     ['task_title_sealed', 'a plain task title', (tx) => task(tx, { title: 'plain' })],
+    ['task_agent_title_sealed', 'a plain agent title', (tx) => task(tx, { agentTitle: 'plain' })],
     ['task_input_sealed', 'a plain prompt', (tx) => task(tx, { input: 'plain' })],
     ['task_input_sealed', 'an empty prompt', (tx) => task(tx, { input: '' })],
     ['task_workdir_sealed', 'a plain directory', (tx) => task(tx, { workdir: '/home/a' })],
@@ -183,6 +192,8 @@ describe('what the application role can store afterwards', () => {
     ['task_dedupe_key_blind', 'a plain dedupe key', (tx) => task(tx, { dedupeKey: 'https://github.com/o/r/pull/1' })],
     ['task_head_blind', 'a plain head', (tx) => task(tx, { head: 'abcdef1' })],
     ['task_head_blind', 'an envelope as a head', (tx) => task(tx, { head: ENVELOPE })],
+    ['task_group_index_blind', 'a plain group', (tx) => task(tx, { groupIndex: 'pr:1' })],
+    ['task_group_index_blind', 'an envelope as a group', (tx) => task(tx, { groupIndex: ENVELOPE })],
     ['machine_dirs_sealed', 'a plain directory list', (tx) => machine(tx, { dirs: '{"dirs":[]}' })],
     ['machine_dirs_index_blind', 'a plain directory list index', (tx) => machine(tx, { dirsIndex: 'abcdef' })],
     ['machine_dirs_index_blind', 'an envelope as a list index', (tx) => machine(tx, { dirsIndex: ENVELOPE })],
@@ -196,6 +207,11 @@ describe('what the application role can store afterwards', () => {
     ['machine_usage_sealed', 'a plain usage status', (tx) => machine(tx, { usage: '{"windows":{}}' })],
     ['machine_usage_index_blind', 'a plain usage index', (tx) => machine(tx, { usageIndex: 'abcdef' })],
     ['machine_usage_index_blind', 'an envelope as a usage index', (tx) => machine(tx, { usageIndex: ENVELOPE })],
+    [
+      'machine_settings_document_sealed',
+      'plain machine settings',
+      (tx) => machineSettings(tx, '{"version":1,"lanes":{}}'),
+    ],
     ['shared_agents_document_sealed', 'plain shared agents', (tx) => sharedAgents(tx, '{"version":1,"agents":{}}')],
     ['link_rules_document_sealed', 'plain link rules', (tx) => linkRules(tx, '{"version":1,"rules":[]}')],
     ['task_title_sealed', 'a too short envelope', (tx) => task(tx, { title: 'abe1.AAAA' })],
@@ -250,9 +266,11 @@ describe('what the application role can store afterwards', () => {
         workdir: ENVELOPE,
         homeWorkdir: ENVELOPE,
         agent: ENVELOPE,
+        agentTitle: ENVELOPE,
         icon: ENVELOPE,
         dedupeKey: BLIND_INDEX,
         head: BLIND_INDEX,
+        groupIndex: BLIND_INDEX,
       });
       await schedule(tx, { workdir: ENVELOPE, agent: ENVELOPE, icon: ENVELOPE });
       await tx.execute(sql`insert into task_pr (id, task_id, pr) values ('p1', 't1', ${ENVELOPE})`);
@@ -264,6 +282,9 @@ describe('what the application role can store afterwards', () => {
         usage: ENVELOPE,
         usageIndex: BLIND_INDEX,
       });
+      await tx.execute(
+        sql`insert into machine_settings (machine, version, document) values ('laptop', 1, ${ENVELOPE})`,
+      );
       await sharedAgents(tx, ENVELOPE);
       await linkRules(tx, ENVELOPE);
     });

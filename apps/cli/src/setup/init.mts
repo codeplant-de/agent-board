@@ -4,6 +4,7 @@ import { decodeDataKey, isSafeMachineName, MACHINE_NAME_RULE } from '@agent-boar
 import { checkBoardUrl, looksLikeMachineToken, webUrlOf } from '../backend/web-config.mts';
 import { ConfigError, readSecretFile } from '../config/config.mts';
 import { parseEnv } from '../config/env-file.mts';
+import { SCHEMA_FILE, SCHEMA_REF, configSchemaText } from '../config/schema.mts';
 import exampleConfig from '../../config.example.json' with { type: 'json' };
 import { UsageError } from '../cli.mts';
 
@@ -369,9 +370,10 @@ export async function init(deps: InitDeps, flags: InitFlags): Promise<InitResult
     if (problem) fail('the machine name', problem);
     files.push({
       path: configPath,
-      content: `${JSON.stringify({ ...exampleConfig, machine }, null, 2)}\n`,
+      content: `${JSON.stringify({ $schema: SCHEMA_REF, ...exampleConfig, machine }, null, 2)}\n`,
       mode: 0o644,
     });
+    files.push({ path: join(configDir, SCHEMA_FILE), content: configSchemaText(), mode: 0o644 });
   }
 
   mkdirSync(configDir, { recursive: true, mode: 0o700 });

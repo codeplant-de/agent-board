@@ -4,7 +4,7 @@
 // docs/encryption.md; this module is its one implementation.
 //
 //   field          context
-//   title          <origin>
+//   title          <origin>, or task:<id>:agent for the title the agent wrote (`agentTitleBinding`; never the user's `title`)
 //   input          <origin>:<creator>, then :fork:<parentId> for a fork, then :agent:<name> with an agent
 //   agent          <origin> (the name of the agent the task runs as)
 //   icon           <origin> (the emoji the user chose for the card)
@@ -14,6 +14,7 @@
 //   machine.dirs   machine:<name> (the directory list the machine's CLI sends, one JSON document)
 //   machine.catalog machine:<name> (the skills and models the machine's CLI found, one JSON document)
 //   machine.usage  machine:<name> (the usage limits, readings and held tasks the machine's CLI found, one JSON document)
+//   machine.settings machine:<name>:settings:v<version> (the tuning of one machine: lanes, time limits, usage limits and directory labels, one JSON document; see machine-settings-document.mts)
 //   agents.shared  agents:v<version> (every agent definition the user pushed to the board, one JSON document; see sharedAgents.mts)
 //   links          links:v<version> (the link rules the user set in the browser, one JSON document; see linkRules.mts)
 //   note.*         note:<taskId>:<author>:<kind>
@@ -44,8 +45,10 @@ import {
   isAgentName,
   isEmojiIcon,
   isSafeDirLabel,
+  isSafeLane,
   isSafeTaskId,
   isSafeWorkdir,
+  MACHINE_NAME_RULE,
   NOTE_SUGGESTION_CHARS,
   notePreview,
   UNREADABLE_TITLE,
@@ -55,6 +58,7 @@ import type {
   NoteKind,
   TaskCreator,
   TaskPr,
+  TitleSource,
   UnreadableField,
   WireNoteAuthor,
   WireNoteInput,
@@ -64,7 +68,7 @@ import { blindIndex } from './crypto.mts';
 import type { Field, Keys } from './crypto.mts';
 import { isServerEventText } from './events.mts';
 import { isRecord } from './guards.mts';
-import { isPrUrl } from './prompt.mts';
+import { AGENT_TITLE_RULE, isAgentTitle, isPrUrl } from './prompt.mts';
 import { parseAnswers, parseQuestions, QuestionError } from './questions.mts';
 import type { Answer, Question } from './questions.mts';
 import { parseTaskWatches, taskWatchesJson } from './watches.mts';
@@ -104,6 +108,29 @@ function origin(row: RowRef): string {
 const creatorOf = (row: RowRef): TaskCreator => (row.kind === 'schedule' ? SCHEDULE_CREATOR : row.createdBy);
 
 export const titleBinding = (row: RowRef): Binding => ({ field: 'title', context: origin(row) });
+
+/**
+ * The title an agent wrote for its task: bound to the task and to its agent side, like a reported PR, and never under the
+ * user's `titleBinding`, so what an agent seals cannot pass for what the user named.
+ */
+export const agentTitleBinding = (taskId: string): Binding => ({ field: 'title', context: `task:${taskId}:agent` });
+
+/** Seals the title the agent of `taskId` wrote; refuses anything that is not one trimmed line of at most 100 characters. */
+export async function sealAgentTitle(seal: Sealer, taskId: string, title: string): Promise<string> {
+  if (!isAgentTitle(title)) throw new ContractError(`a title must be ${AGENT_TITLE_RULE}`);
+  return sealChecked(seal, agentTitleBinding(taskId), title, 'the title');
+}
+
+/** The agent's title of a task, or null when there is none or what opens is not a title of that shape. */
+export async function openAgentTitle(
+  open: Opener,
+  taskId: string,
+  wire: string | null | undefined,
+): Promise<string | null> {
+  if (wire === null || wire === undefined) return null;
+  const title = await open(agentTitleBinding(taskId), wire);
+  return title !== undefined && isAgentTitle(title) ? title : null;
+}
 
 /** The agent name a row is sealed with, or null; a name that is not an agent's cannot be sealed. */
 function agentOf(row: RowRef): string | null {
@@ -248,26 +275,35 @@ export const MAX_MACHINE_DIRS = 200;
 
 /** The one document a machine's list is sealed as, and the bytes its blind index is made of. */
 export const machineDirsJson = (dirs: readonly MachineDir[]): string =>
-  JSON.stringify({ dirs: dirs.map(({ path, label }) => (label === undefined ? { path } : { path, label })) });
+  JSON.stringify({
+    dirs: dirs.map(({ path, label, default: isDefault, lane }) => ({
+      path,
+      ...(label === undefined ? {} : { label }),
+      ...(isDefault === true ? { default: true } : {}),
+      ...(lane === undefined ? {} : { lane }),
+    })),
+  });
 
 /** A machine's `dirs` as the board stores it: the blind index of `dirs:<machine>:<document>`, to tell whether a list changed. */
 export const machineDirsIndex = (keys: Keys, machine: string, dirs: readonly MachineDir[]): Promise<string> =>
   blindIndex(keys, `dirs:${machine}:${machineDirsJson(dirs)}`);
 
-/** Seals the directory list of `machine`; refuses more than the board takes, a path that is not a safe absolute one and a label that is not a safe one. */
+/** Seals the directory list of `machine`; refuses more than the board takes, a path that is not a safe absolute one, and a label or lane that is not a safe one. */
 export async function sealMachineDirs(seal: Sealer, machine: string, dirs: readonly MachineDir[]): Promise<string> {
   if (dirs.length > MAX_MACHINE_DIRS) throw new ContractError(`the list has more than ${MAX_MACHINE_DIRS} directories`);
   if (!dirs.every(({ path }) => isSafeWorkdir(path)))
     throw new ContractError('a listed directory must be an absolute path');
   if (!dirs.every(({ label }) => label === undefined || isSafeDirLabel(label)))
     throw new ContractError(`a directory label must be ${DIR_LABEL_RULE}`);
+  if (!dirs.every(({ lane }) => lane === undefined || isSafeLane(lane)))
+    throw new ContractError(`a directory's lane must be a name of ${MACHINE_NAME_RULE}`);
   return sealChecked(seal, machineDirsBinding(machine), machineDirsJson(dirs), 'the directory list');
 }
 
 /**
  * The directories a machine sent, or undefined when the list is unreadable: it does not open under exactly this machine's
  * binding, is not `{"dirs":[{"path":…}]}`, has more than 200 entries or a path that is not a safe absolute one. An entry's
- * `label` is kept when it is a safe one and dropped otherwise, without losing the list. Other keys are ignored, so a later
+ * `label` and `lane` are kept when they are safe ones and dropped otherwise, without losing the list, and `default` when it is true. Other keys are ignored, so a later
  * CLI can add some. The list is advice for what a form offers and is never acted on.
  */
 export async function openMachineDirs(
@@ -291,7 +327,13 @@ export async function openMachineDirs(
     const path = isRecord(entry) ? entry['path'] : undefined;
     if (!isRecord(entry) || typeof path !== 'string' || !isSafeWorkdir(path)) return undefined;
     const label = entry['label'];
-    opened.push(typeof label === 'string' && isSafeDirLabel(label) ? { path, label } : { path });
+    const lane = entry['lane'];
+    opened.push({
+      path,
+      ...(typeof label === 'string' && isSafeDirLabel(label) ? { label } : {}),
+      ...(entry['default'] === true ? { default: true as const } : {}),
+      ...(typeof lane === 'string' && isSafeLane(lane) ? { lane } : {}),
+    });
   }
   return opened;
 }
@@ -409,6 +451,9 @@ export const dedupeKeyIndex = (keys: Keys, key: string): Promise<string> => blin
 /** A task's `head` as the board stores it: the blind index of `head:<sha>`, which is what a script compares with. */
 export const headIndex = (keys: Keys, sha: string): Promise<string> => blindIndex(keys, `head:${sha}`);
 
+/** A task's concurrency group as the board stores it: the blind index of `group:<name>`, so the board matches equal groups without reading one. */
+export const groupIndex = (keys: Keys, group: string): Promise<string> => blindIndex(keys, `group:${group}`);
+
 export interface SealedFields {
   title: string;
   input: string;
@@ -519,7 +564,11 @@ export async function sealAnswers(
 }
 
 export interface OpenedFields {
+  // The title to show: the agent's when the user left the title unset and an agent title opens, else the stored one.
   title: string;
+  // False only for a task whose user never named it; schedules and servers without `task.title` are always set.
+  titleSet: boolean;
+  titleBy: TitleSource;
   input: string;
   workdir: string | null;
   // The agent the task runs as; null for none, and for an unreadable one (see `unreadable`).
@@ -553,17 +602,30 @@ async function openInput(open: Opener, row: RowRef, value: string): Promise<stri
  * leaves it unreadable too, and an input sealed for an agent the wire no longer names does not open at all. `row.agent` is
  * ignored: the wire is the source. `row.forkOf` is a clear value of the wire, so the caller takes it from there, and the input
  * opens only under exactly that fork link.
+ *
+ * A task with `titleSet` false shows its agent's title (`wire.agentTitle`) when one opens under `agentTitleBinding` and has the
+ * shape of one; otherwise, and for every schedule, the stored title. An agent title that does not open is ignored, never
+ * an unreadable task.
  */
 export async function openFields(
   open: Opener,
   row: RowRef,
-  wire: { title: string; input: string; workdir?: string | null | undefined; agent?: string | null | undefined },
+  wire: {
+    title: string;
+    input: string;
+    workdir?: string | null | undefined;
+    agent?: string | null | undefined;
+    titleSet?: boolean | undefined;
+    agentTitle?: string | null | undefined;
+  },
 ): Promise<OpenedFields> {
   const agentText = wire.agent == null ? null : await open(agentBinding(row), wire.agent);
   const agent = agentText != null && isAgentName(agentText) ? agentText : null;
   const agentReadable = wire.agent == null || agent !== null;
-  const [title, input, workdir] = await Promise.all([
+  const titleSet = row.kind === 'schedule' || wire.titleSet !== false;
+  const [title, agentTitle, input, workdir] = await Promise.all([
     open(titleBinding(row), wire.title),
+    titleSet ? null : openAgentTitle(open, row.id, wire.agentTitle),
     agentReadable ? openInput(open, { ...row, agent }, wire.input) : undefined,
     wire.workdir == null ? null : openFirst(open, workdirOpenBindings(row), wire.workdir),
   ]);
@@ -573,8 +635,11 @@ export async function openFields(
   const validWorkdir = workdir === undefined || workdir === null || isSafeWorkdir(workdir);
   if (!validWorkdir || workdir === undefined) unreadable.push('workdir');
   if (!agentReadable) unreadable.push('agent');
+  const shownTitle = agentTitle ?? title ?? UNREADABLE_TITLE;
   return {
-    title: title ?? UNREADABLE_TITLE,
+    title: shownTitle,
+    titleSet,
+    titleBy: titleSet ? 'user' : agentTitle === null ? 'default' : 'agent',
     input: input ?? '',
     workdir: workdir !== undefined && validWorkdir ? workdir : null,
     agent,

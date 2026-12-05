@@ -39,7 +39,7 @@ Tasks:
   polish <task>              post a polished title and prompt for a task
   task <task> [action...]    show a task's settings, or change its priority,
                              model, effort, lane, auto-done setting, icon,
-                             directory or prompt
+                             directory, title or prompt
 
 Scheduling:
   schedule <prompt...>       a task from a prompt, run here on this machine
@@ -50,17 +50,21 @@ Scheduling:
 Setup:
   dirs [action...]           list, add, remove or set up the directories workers
                              may run in on this machine
-  config [action...]         show or change this machine's config.json
+  intake [action...]         list, add, remove or run the intake scripts that
+                             schedule tasks on this machine
+  config [action...]         show or change this machine's settings: its
+                             config.json and the tuning the board holds for it
   agents [action...]         list, show, export, add or remove the agents of
                              this machine, or push one to every machine
   init                       write web.json, env and config.json for this
                              machine
   doctor                     check this machine: config, token, server, worker
                              tools and units
-  setup                      install the dispatch timer and the listener:
-                             systemd user units, or launchd agents on macOS
-  restart [unit...]          restart the dispatch timer, the listener and the
-                             watch unit
+  setup                      install the dispatch timer, the listener, the watch
+                             unit and the intake unit: systemd user units, or
+                             launchd agents on macOS
+  restart [unit...]          restart the dispatch timer, the listener, the watch
+                             unit and the intake unit
   logs [target]              show the log of a unit or a task on this machine
   self-update                replace this binary with the newest release
   completion <shell>         print a shell completion script
@@ -587,6 +591,9 @@ Options:
   --priority <priority>  urgent, high, normal or low (default normal)
   --lane <name>          the lane the task asks for once you start it (default:
                          the default lane; it does not inherit this run's lane)
+  --group <name>         a concurrency group: once you start it, it never runs
+                         at the same time as another task of the group (the
+                         board keeps only a hash of the name)
   --icon <emoji>         one emoji shown at the left of the title on the board
                          card (default: none)
   --here                 run in this directory instead of the parent's
@@ -635,10 +642,10 @@ Examples:
 Usage: board task [options] <task> [set <key> <value> | unset <key>]
 
 Without an action, print a task's settings: status, priority, model, effort, the
-lane it asks for, whether the agent may mark it done, its icon, agent, who made
-it, the machine it is pinned to and its directory, when it starts, its schedule,
-the task it was forked from, whether its next run resumes a session, and its PR.
-With --json, print the task as `board tasks --json` does.
+lane it asks for, whether the agent may mark it done, its icon, agent, who wrote
+its title, who made it, the machine it is pinned to and its directory, when it
+starts, its schedule, the task it was forked from, whether its next run resumes
+a session, and its PR. With --json, print the task as `board tasks --json` does.
 
 `set priority <urgent|high|normal|low>` and `set model <alias or model id>`
 change the setting, `unset model` goes back to claude's default model. `set
@@ -680,6 +687,15 @@ of a repeating schedule is edited through its schedule (`board schedules edit`),
 and a task a worker started has its prompt in its thread: reply with `board
 comment`. Start a prompt that begins with dashes after `--`.
 
+`set title <text...>` renames a task in any status, running or done included,
+and of any creator; the old title stays in a note on the task. The text is every
+word after `title`, `-` reads it from stdin and `--file <path>` from a regular
+file in /tmp. `unset title` gives the naming back to the agent: the first line
+of the prompt stands in as the title, and the agent writes a better one after
+the first turn of its next run. A task you add with `board schedule` without
+`--title` gets its title from the agent that way too. Both need a board server
+that can rename tasks (`board doctor` lists what it lacks).
+
 On a card of a repeating schedule a change applies to that card only: the next
 occurrence takes its priority, model, effort, auto-done setting, icon, machine
 and directory from the schedule again, which the command says. `set dir` needs
@@ -687,7 +703,7 @@ this machine's config.json, since it pins the task to the machine's name.
 
 `set` and `unset` are not available inside a board run: only you change where a
 task runs, in which lane, with what, and whether its agent may mark it done, and
-what it says. Viewing works there.
+what it says and is called. Viewing works there.
 
 <task> can be the full id, a link to the task on this board (as the CLI prints
 it: `<web.json url>/t/<id>`), or the start of the id (3 to 11 characters, but
@@ -697,13 +713,15 @@ accepted.
 
 Arguments:
   task             the task: its id, a board task link or the start of its id
-  action           set priority|model|effort|lane|auto-done|icon|dir|prompt
-                   <value>, or unset model|effort|lane|auto-done|icon|dir
+  action           set
+                   priority|model|effort|lane|auto-done|icon|dir|prompt|title
+                   <value>, or unset model|effort|lane|auto-done|icon|dir|title
 
 Options:
   --title <title>  with set prompt: the new title (default: keep the current
                    one)
-  --file <path>    with set prompt: the prompt from a regular file in /tmp
+  --file <path>    with set prompt or set title: the text from a regular file in
+                   /tmp
   --json           print JSON on stdout instead of text; a value this machine
                    cannot decrypt is null there and named in "unreadable" (text
                    shows "(cannot decrypt: input)" after the task, and "(cannot
@@ -727,6 +745,8 @@ Examples:
   board task Ab3 set dir
   board task Ab3 set dir ~/workspace/agent-board
   board task Ab3 unset dir
+  board task Ab3 set title Slow bidder export
+  board task Ab3 unset title
   board task Ab3 set prompt Find out why the bidder export is slow
   board task Ab3 set prompt --title "Slow export" --file /tmp/prompt.md
   echo "new prompt" | board task Ab3 set prompt -
@@ -765,9 +785,9 @@ It cannot be combined with --hold, --in, --at or a repeat.
 keeps one task per key (the key itself never leaves this machine), so a second
 call finds the first instead of making another, and the duplicate check is
 skipped. It cannot be combined with a repeat, --polish, --hold or --backlog. It
-prints `created`, `exists`, `requeued` or `rescheduled`, the task id and URL,
-and for exists the reason in parentheses, and exits 0 for all of them. A task
-that was closed is `exists (closed)` and never made again.
+prints `created`, `exists`, `requeued`, `rescheduled` or `superseded`, the task
+id and URL, and for exists the reason in parentheses, and exits 0 for all of
+them. A task that was closed is `exists (closed)` and never made again.
 
 With --version <v> (a PR head sha, say) the task remembers what it was made for.
 When it differs and the task waits in Needs me or is Done, the task goes back to
@@ -779,6 +799,14 @@ it is `exists` with the reason same-version, no-version (no --version given),
 busy (Todo, Running, Waiting or Backlog), changed (the task moved while this
 ran) or other-agent (it runs as another --agent than this call names, which
 cannot be changed later).
+
+With --supersede (it needs --version), a differing version also replaces the
+work of a task that is not waiting for you: a task in Todo or Waiting goes to
+Todo with a fresh session and the new version, and a running task is asked to
+stop and then starts again from Todo with the new version, however its run ends
+(`superseded`; the line adds ", stopping the run" for a running task, and --json
+status stays running). A task in Backlog stays `exists (busy)`: Backlog is your
+hold. A server without the `task.supersede` feature makes the flag refuse.
 
 With --json, print {"id", "url"} of the task on stdout (and "polishId",
 "polishUrl" with --polish; "result", "status" and "reason" with --key);
@@ -805,7 +833,9 @@ Options:
   --agent <name>         run the task as this agent of this machine's
                          config.json (its tools and lists only, never asking);
                          the board keeps the name sealed
-  --title <title>        the task's title (default: the prompt's first line)
+  --title <title>        the task's title (default: the prompt's first line for
+                         a repeating schedule; for a single task the agent
+                         writes one after its first turn)
   --hold                 land it in needs-me instead of Todo
   --backlog              park it in backlog instead of Todo
   --in <duration>        keep it in Todo for this long (30m, 2h, 1d, 1h30m);
@@ -835,6 +865,14 @@ Options:
   --version <version>    with --key: what the task was made for (a PR head sha);
                          a task in needs-me or done goes back to Todo when it
                          differs
+  --supersede            with --key and --version: a differing version also
+                         replaces the work of a task in todo, waiting or
+                         running: it starts again with the new version
+  --group <name>         tasks that name the same group never run at the same
+                         time: the next one waits in Todo until the other
+                         finishes (up to 200 characters; the board keeps only a
+                         hash of it); with --key, a task found under the key
+                         moves to this group
   --dry-run              read everything, print every write instead of doing it
   --json                 print JSON on stdout instead of text
   -h, --help             display help for command
@@ -1016,8 +1054,8 @@ directory again sets or corrects its `repo` the same way (and keeps every other
 setting); when git gives no repo it leaves an existing `repo` alone and says it
 could not confirm it, and `--no-repo` leaves `repo` as it is. `add
 --from-config` lists the directories the config already routes to: `defaultCwd`,
-every lane `cwd` and every `repos` checkout that exists, skipping those a listed
-directory covers and never listing `/` or the home directory.
+the directory of every lane and every `repos` checkout that exists, skipping
+those a listed directory covers and never listing `/` or the home directory.
 
 `rm` asks the board for open tasks and schedules of this machine that run in the
 directory and in no other listed one, and refuses while there are any, and when
@@ -1027,30 +1065,35 @@ task outside it, a run that ends outside it keeps the directory it started in,
 and `board schedule` and `board add` refuse (`board add` falls back to the
 directory the run started in) outside it. `add`, `rm`, `set` and `unset` rewrite
 the `dirs` key of config.json and nothing else (the settings of the other
-entries stay as they are), and are not available inside a board run.
+entries stay as they are; a label is the exception, see below), and are not
+available inside a board run.
 
 A listed directory can carry five settings. `label` (1 to 64 characters) is a
-short name the New task form shows with the path, and the only setting the board
-is sent. `repo` (owner/name) makes the directory the checkout of that
+short name the New task form shows with the path. It lives in the settings the
+board holds for this machine, keyed by the path, not in config.json: `set label`
+and `unset label` save the next version of those settings (compare-and-set, as
+`board config set` does) and a label left in config.json is ignored with a
+warning. `repo` (owner/name) makes the directory the checkout of that
 repository, like a `repos` entry. `default` (the value is `true`) makes it the
 directory of tasks that have none, like `defaultCwd`; one directory has it.
-`lane` (a lane of this config) makes it the directory of that lane's tasks
-without one, like the lane's `cwd`; one directory per lane. A setting wins over
-the old key it stands for (`repos`, `defaultCwd`, a lane `cwd`), and `set`
-refuses one that another directory has: `unset` it there first. `list` shows
-each entry's settings; `rm` says which of repo, default and lane go with the
-entry. `ciIgnore` is a comma-separated list of check names (up to 20, `*` for
-any characters, no comma in a name) that `board watch --ci` leaves out when it
-starts in this directory or one below it, such as an approval gate
-(`policy-bot*`) or a CI hold job; it stays on this machine, and `board watch`
-merges it with its own --ignore at the start of a watch. `set` replaces the
-whole list.
+`lane` (a lane of the board's settings for this machine) makes it the directory
+of that lane's tasks without one; one directory per lane, and a lane the board
+lacks is ignored with a warning. A setting wins over the old key it stands for
+(`repos`, `defaultCwd`), and `set` refuses one that another directory has:
+`unset` it there first. `list` shows each entry's settings; `rm` says which of
+repo, default and lane go with the entry. `ciIgnore` is a comma-separated list
+of check names (up to 20, `*` for any characters, no comma in a name) that
+`board watch --ci` leaves out when it starts in this directory or one below it,
+such as an approval gate (`policy-bot*`) or a CI hold job; it stays on this
+machine and the board is never sent it (nor `repo`), and `board watch` merges it
+with its own --ignore at the start of a watch. `set` replaces the whole list.
 
 The board gets a copy of the list, for the New task form to offer: the listed
 directories that exist, sent by `add`, `rm`, `set` and `unset` and by every
-dispatch tick when it changed, each with its label. The copy is advice; workers
-read only this machine's config.json. If the board cannot be reached, they still
-succeed, warn, and leave it to the next dispatch tick.
+dispatch tick when it changed, each with its label, whether it is the default
+and its lane. The copy is advice; workers read only this machine's config.json.
+If the board cannot be reached, they still succeed, warn, and leave it to the
+next dispatch tick.
 
 Arguments:
   action         list, add, rm, set or unset, and a path, or a setting and its
@@ -1080,67 +1123,171 @@ Examples:
   board dirs unset label
 ```
 
+### board intake
+
+```
+Usage: board intake [options] [list | add <name> -- <command...> | rm <name> | run <name>]
+
+An intake script is a program you write that prints one JSON line per item to
+schedule, such as a review request on GitHub. The intake unit (`board setup
+--enable` installs it) runs the scripts registered under `intakeScripts` in this
+machine's config.json, reads their lines and makes one task per key, as `board
+schedule --key` does; when an item disappears from the source it moves the task
+to Done if it still waits in Todo. The line format, the results and the closing
+rules are under Scripts in docs/usage.md.
+
+Without arguments (or with `list`), print each script: its name, `every
+<duration>` or `stream`, directory, last run (when, exit, what it did) and the
+next run, then its command; --json prints them as JSON. `add <name> (--every
+<duration> | --stream) [--timeout <duration>] [--dir <path>] [--no-close]
+[--replace] -- <command...>` registers a script: the command is the program and
+its arguments, run without a shell. A batch script (--every, at least 1m) runs
+on that interval and must end within --timeout (default 5m) or it is killed; a
+stream script is kept running and started again, after a pause that grows from 5
+s to 5 min, when it exits. --dir (default: the current directory) is where the
+script runs and the directory its tasks are bound to; it must be a directory
+`board dirs` lists. --no-close keeps tasks open when their item disappears. A
+registered name is refused unless --replace.
+
+`rm <name>` unregisters a script and deletes the keys it remembered, so the
+tasks it made are no longer closed. `run <name>` runs a script once now, in the
+foreground, through the same code as the unit and prints each result; --dry-run
+runs the script, checks every line and prints what it would schedule or close,
+changing nothing. It takes the script's lock, so it refuses while the unit runs
+that script. A stream script runs until it exits or Ctrl-C. `add`, `rm` and
+`run` are not available inside a board run.
+
+The unit writes a log per script (`board logs intake:<name>`) and a status file;
+`board doctor` checks the scripts and the unit.
+
+Arguments:
+  action                list, add, rm or run, a script name and, for add, the
+                        command after --
+
+Options:
+  --every <duration>    add: run a batch script this often (10m, 1h; 1m at the
+                        least)
+  --stream              add: keep the script running; it prints lines as items
+                        come
+  --timeout <duration>  add: kill a batch run that takes longer (default 5m)
+  --dir <path>          add: where the script runs and its tasks are bound to
+                        (default: the current directory)
+  --close <mode>        add: what happens to the task of an item that
+                        disappeared: todo moves one waiting in Todo to Done
+                        (default), open also stops and closes one that runs,
+                        waits or sits in Needs me
+  --no-close            add: do not move the task of an item that disappeared to
+                        Done
+  --replace             add: replace a registered script of that name
+  --dry-run             read everything, print every write instead of doing it
+  --json                print JSON on stdout instead of text
+  -h, --help            display help for command
+
+Examples:
+  board intake
+  board intake list --json
+  board intake add github-reviews --every 10m -- ~/.local/bin/github-reviews.sh acme/app=~/workspace/acme/app
+  board intake add inbox --stream --dir ~/workspace/acme/app -- ~/bin/watch-inbox.sh
+  board intake add reviews --every 10m --close open -- ~/bin/reviews.sh
+  board intake add nightly --every 1d --timeout 30m --no-close -- ~/bin/nightly.sh
+  board intake run github-reviews
+  board intake run --dry-run github-reviews
+  board intake rm github-reviews
+```
+
 ### board config
 
 ```
-Usage: board config [options] [show | get <key> | set <key> <value> | unset <key> | edit | path]
+Usage: board config [options] [show | get <key> | set <key> <value> | unset <key> | edit | path | schema | describe [key]]
 
-View and edit this machine's config.json (`AGENT_BOARD_CONFIG_DIR` changes where
-it is) without a text editor. Without arguments (or with `show`), print the path
-of the file and the settings as the CLI reads them, a value that comes from a
-default marked `(default)`, the lanes, repos and agents (an agent that cannot be
-loaded with its error), the size of the `dirs` list, and then every warning
-about the file (a key the CLI ignores, a `dirs` setting that overrides an older
-key). `show --json` prints the file as JSON. `path` prints the path alone.
+View and change this machine's settings without a text editor. They live in two
+places (see Config in docs/setup.md): the keys that decide where work runs and
+what it may use stay in this machine's config.json (`AGENT_BOARD_CONFIG_DIR`
+changes where it is), and the tuning (`lanes`, `pauseAfterMinutes`,
+`inactivityMinutes`, `maxRunHours`, `usageLimits`, and the label of each listed
+directory) lives in settings the board holds for this machine, which the
+dispatcher applies on its next tick. Without arguments (or with `show`), print
+the path of the file and every setting as the CLI reads it, each with where it
+comes from (`local`, `board v3` or `default`), the lanes with their slots and
+directory, repos and agents (an agent that cannot be loaded with its error), the
+size of the `dirs` list, and then every warning about the file (a key the CLI
+ignores, a tuning key left in the file, a `dirs` setting that overrides an older
+key, a directory whose lane the board lacks). `show --json` prints the settings
+as one JSON document. `path` prints the path alone.
 
-`get <key>` prints the value in the file at a dotted key (`machine`,
-`lanes.reviews.slots`, `agents.reviewer.tools`): a string bare, anything else as
-JSON. A key the file leaves out prints its default when it has one (`machine`,
-`defaultCwd`, `pauseAfterMinutes`, `inactivityMinutes`, `maxRunHours`,
-`autoUpdate`, `lanes`) and is an error otherwise. A name that holds dots (a
-lane, a `dirs` path, `owner/name.js` under `repos`) is read as the document has
-it.
+`get <key>` prints the value at a dotted key (`machine`, `lanes.reviews.slots`,
+`agents.reviewer.tools`, `maxRunHours`): a string bare, anything else as JSON. A
+tuning key is read from the settings this machine applied last. A key the file
+leaves out prints its default when it has one (`machine`, `defaultCwd`,
+`autoUpdate`) and is an error otherwise. A name that holds dots (a lane, a
+`dirs` path, `owner/name.js` under `repos`) is read as the document has it.
 
 `set <key> <value>` takes the value as JSON when it is JSON (`3`, `true`,
 `["Read","Bash"]`, `{"slots":2}`) and as a string otherwise (write `'"123"'` for
-the string 123), and creates the objects on the way. The whole resulting file is
-checked before anything is written, and the change is refused, with the file
-left as it is, when the config would not load, when it would add an agent that
-cannot be loaded, when the key is not one the CLI reads (the error names the
-nearest key), or when a directory the config routes work to (`defaultCwd`, the
-`cwd` of a lane, a `repos` checkout) would newly not be a directory or not be
-covered by `dirs`. Setting one lane in a file that has no `lanes` key writes the
-default lane out too. A change to `dirs` that drops a listed directory warns
-that work still pinned to it stops in Needs me (`board dirs rm` checks for
-that). `unset <key>` removes a key so its default applies again, with the same
-check. Setting what is already there writes nothing. The file is rewritten as
-JSON with 2 spaces and keeps its key order and mode, and a config.json that is a
-link is changed where it points. `--dry-run` shows what would be written. The
-entries of `dirs` are changed with `board dirs`; `set` and `unset` refuse a key
-below `dirs`.
+the string 123), and creates the objects on the way. A tuning key is saved to
+the board as the next version of this machine's settings (compare-and-set: if
+another save came first (another command, or the browser later), nothing is
+written and you run it again); a board that holds no settings for this machine
+gets config.json imported first. Any other key is written to config.json. The
+whole resulting document is checked before anything is written, and the change
+is refused, with everything left as it is, when it would not load, when the key
+is not one the CLI reads (the error names the nearest key), when it would add an
+agent that cannot be loaded, or when a directory the config routes work to
+(`defaultCwd`, a `repos` checkout) would newly not be a directory or not be
+covered by `dirs`. `unset <key>` removes a key so its default applies again,
+with the same check. Setting what is already there writes nothing. config.json
+is rewritten as JSON with 2 spaces and keeps its key order and mode, and a
+config.json that is a link is changed where it points. `--dry-run` shows what
+would be written. The entries of `dirs` are changed with `board dirs`; `set` and
+`unset` refuse a key below `dirs`, and a lane's directory is the `lane` setting
+of a directory.
 
-`edit` opens the file in $VISUAL, else $EDITOR (run through the shell the way
+`edit` opens config.json in $VISUAL, else $EDITOR (run through the shell the way
 git runs its editor, so a command line with arguments or quotes such as `code
 -w` or `emacsclient -a ""` works; there is no default), on a copy beside it, and
 replaces the file only when the result is JSON the CLI can load. An unknown key,
 an agent that cannot be loaded or a route that is not a directory or not in
 `dirs` is a warning there, since you wrote it by hand. If the result is not
 valid, the file stays as it was and the message names the copy with your edits.
-It needs a terminal. `set`, `unset` and `edit` are not available inside a board
-run: the file holds the rules runs work under.
+`edit --board` does the same with the tuning settings on the board, as JSON
+without the labels, and saves the result as the next version after the same
+checks; a save that came first refuses the edit and keeps your copy. They need a
+terminal. `set`, `unset` and `edit` are not available inside a board run: the
+settings hold the rules runs work under.
 
-After a change the CLI sends a changed `dirs` list to the board (a failure is a
-warning), warns when `machine` changed (the board names a machine by its token),
-and says that the change applies from the next dispatch tick. A run that is
-already going keeps the settings it started with, except `maxRunHours`,
-`inactivityMinutes` and `pauseAfterMinutes`: the dispatcher reads those from the
-file on each tick and applies them to runs already going (a run past a lowered
+`describe [key]` prints what one key means: where it lives (config.json or the
+board), its type, default, limits and the docs section that explains it, for a
+key such as `maxRunHours`, `lanes.reviews.slots`, `usageLimits.priority`,
+`dirs./srv/app.ciIgnore` or `agents.reviewer.tools`; without a key it lists
+every key with where it lives and its description. A key it does not know is an
+error that names the nearest one. `describe --json` prints the same as JSON.
+
+`schema` prints the JSON Schema (draft 2020-12) of config.json, generated from
+the same descriptions, which an editor uses to complete and check the file; the
+tuning keys are not in it. `schema --write` saves it as config.schema.json
+beside config.json (`AGENT_BOARD_CONFIG_DIR` changes where) and adds `"$schema":
+"./config.schema.json"` to config.json when it has none, after the same check as
+`set`; `board init` does both for a new config, and `board doctor` warns when
+the file beside config.json is older than this CLI's schema. `--write` is not
+available inside a board run.
+
+After a change to config.json the CLI sends a changed `dirs` list to the board
+(a failure is a warning), warns when `machine` changed (the board names a
+machine by its token), and says that the change applies from the next dispatch
+tick. A run that is already going keeps the settings it started with, except
+`maxRunHours`, `inactivityMinutes` and `pauseAfterMinutes`: the dispatcher
+applies those to runs already going on each tick (a run past a lowered
 `maxRunHours` is stopped then).
 
 Arguments:
-  action      show, get, set, unset, edit or path, and a key and its value
+  action      show, get, set, unset, edit, path, schema or describe, and a key
+              and its value
 
 Options:
+  --write     schema: save config.schema.json beside config.json and name it in
+              config.json
+  --board     edit: edit the settings the board holds for this machine instead
+              of config.json
   --dry-run   read everything, print every write instead of doing it
   --json      print JSON on stdout instead of text
   -h, --help  display help for command
@@ -1153,6 +1300,9 @@ Examples:
   board config set lanes.reviews '{"slots":2}'
   board config --dry-run unset maxRunHours
   board config edit
+  board config edit --board
+  board config describe lanes.reviews.slots
+  board config schema --write
 ```
 
 ### board agents
@@ -1325,24 +1475,26 @@ Examples:
 ```
 Usage: board setup [options]
 
-Install this machine as a worker: write the dispatch service and timer and the
-listener service into ~/.config/systemd/user (or $XDG_CONFIG_HOME/systemd/user)
-as copies, run `systemctl --user daemon-reload` and print the line that enables
-them. The listener holds a stream to the board and starts a dispatch tick within
-a second of a change; the timers stay as the fallback. Run it again after moving
-the binary or the checkout, or upgrading Node. It needs Linux with systemd and
+Install this machine as a worker: write the dispatch service and timer, the
+listener service, the watch service and the intake service
+(`agent-board-intake-scripts`, which runs the scripts of `board intake`) into
+~/.config/systemd/user (or $XDG_CONFIG_HOME/systemd/user) as copies, run
+`systemctl --user daemon-reload` and print the line that enables them. The
+listener holds a stream to the board and starts a dispatch tick within a second
+of a change; the timers stay as the fallback. Run it again after moving the
+binary or the checkout, or upgrading Node. It needs Linux with systemd and
 flock, or macOS.
 
-On macOS it writes two launchd agents, de.codeplant.agent-board.dispatch (every
-2 minutes) and de.codeplant.agent-board.listen, into ~/Library/LaunchAgents as
+On macOS it writes four launchd agents, de.codeplant.agent-board.dispatch (every
+2 minutes), .listen, .watch and .intake-scripts, into ~/Library/LaunchAgents as
 copies, creates the log and run directories and loads the agents that are loaded
 already (all of them with --enable) with `launchctl bootout` and `launchctl
 bootstrap gui/<uid>`; without --enable it prints the bootstrap lines. The agents
-log to launchd.dispatch.log and launchd.listen.log in the log directory.
+log to launchd.<name>.log in the log directory.
 
 The services run this CLI the way `board setup` was started: the binary, or the
 checkout with its Node. --print shows the units (or agents) and changes nothing;
---enable also enables and starts the timer and the listener (loads the agents).
+--enable also enables and starts the timer and the services (loads the agents).
 When an installed unit differs from what it writes, the differing lines are
 shown. It refuses unless --force when this checkout is not the one the installed
 ~/.local/bin/board runs from (a worktree, a scratch copy), or when a binary runs
@@ -1351,7 +1503,7 @@ stops and deletes the timer, service or launchd agent of the removed built-in
 intake when it finds one (not with --print). Not available inside a board run.
 
 Options:
-  --enable    also enable and start the timer and the listener
+  --enable    also enable and start the timer and the services
   --force     install although this checkout is not the installed one, or the
               binary runs from the temp directory
   --print     print the units and change nothing
@@ -1368,14 +1520,15 @@ Examples:
 ```
 Usage: board restart [options] [unit...]
 
-Restart the worker units of this machine, all three or the ones named:
-`systemctl --user restart` on the dispatch timer (which starts its schedule
-again; a tick that runs is not stopped), the listener and the watch unit, or on
-macOS `launchctl kickstart` of the launchd agents (-k for the listener and the
-watch unit; the dispatch agent starts a tick now). Only installed units are
-restarted (on macOS, agents launchd has loaded); the others are named with the
-line that installs them. Exit 1 when a restart failed or nothing could be
-restarted.
+Restart the worker units of this machine, all four or the ones named: `systemctl
+--user restart` on the dispatch timer (which starts its schedule again; a tick
+that runs is not stopped), the listener, the watch unit and the intake unit
+(`intake-scripts`, which stops the intake scripts it runs and starts them
+again), or on macOS `launchctl kickstart` of the launchd agents (-k for the
+listener, the watch unit and the intake unit; the dispatch agent starts a tick
+now). Only installed units are restarted (on macOS, agents launchd has loaded);
+the others are named with the line that installs them. Exit 1 when a restart
+failed or nothing could be restarted.
 
 Running workers are their own transient units and keep running. Stopping the
 listener waits for a dispatch tick that is running, up to 130 s.
@@ -1383,8 +1536,8 @@ listener waits for a dispatch tick that is running, up to 130 s.
 Not available inside a board run.
 
 Arguments:
-  unit        dispatch, listen or watch (default: all three) (choices:
-              "dispatch", "listen", "watch")
+  unit        dispatch, listen, watch or intake-scripts (default: all four)
+              (choices: "dispatch", "listen", "watch", "intake-scripts")
 
 Options:
   -h, --help  display help for command
@@ -1399,12 +1552,14 @@ Examples:
 ```
 Usage: board logs [options] [target]
 
-Show the end of the log of the dispatch timer, the listener or the watch unit
-(all three together, in time order, when none is named), or of a task. On Linux
-the units are read with `journalctl --user`; on macOS with `tail` on
-launchd.<unit>.log in the log directory. A task id shows its log file in the log
-directory, which exists on the machine that ran the task only; it needs no
-network.
+Show the end of the log of the dispatch timer, the listener, the watch unit or
+the intake unit (`intake-scripts`; all four together, in time order, when none
+is named), of one intake script (`intake:<name>`, the file the intake unit
+writes for it: starts, exits, one line per result, rejected lines and the
+script's stderr), or of a task. On Linux the units are read with `journalctl
+--user`; on macOS with `tail` on launchd.<unit>.log in the log directory. A task
+id shows its log file in the log directory, which exists on the machine that ran
+the task only; it needs no network.
 
 --follow keeps printing until Ctrl-C. --lines is how many lines to show from the
 end. --since limits the units to a time as journalctl reads it, such as "1 hour
@@ -1412,8 +1567,8 @@ ago" or "2026-01-31 10:00"; it is not available on macOS or for a task log. Exit
 status is that of journalctl or tail. Allowed inside a board run.
 
 Arguments:
-  target           dispatch, listen, watch or a task id (default: the three
-                   units)
+  target           dispatch, listen, watch, intake-scripts, intake:<script> or a
+                   task id (default: the four units)
 
 Options:
   -f, --follow     keep printing new lines until Ctrl-C
@@ -1425,6 +1580,7 @@ Options:
 Examples:
   board logs
   board logs listen -f
+  board logs intake:github-reviews -n 50
   board logs dispatch --since "1 hour ago"
   board logs <task id> -n 50
 ```
@@ -1488,7 +1644,7 @@ a name, print that file on stdout, so `board example github-reviews.sh >
 ~/bin/github-reviews.sh` saves it. The files are built into the CLI, so they
 match its version.
 
-The scripts and the timer that runs them are described under Scripts in
+The scripts, and `board intake`, which runs them, are described under Scripts in
 docs/usage.md.
 
 Arguments:

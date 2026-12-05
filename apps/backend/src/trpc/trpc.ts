@@ -55,9 +55,15 @@ class Rollback<R> extends Error {
   }
 }
 
-/** Keys and machines do not change what dispatch decides; an import brings tasks, schedules and machines at once. */
+/**
+ * Keys and machines do not change what dispatch decides, but a machine's settings do (its slots and limits); an import brings
+ * tasks, schedules and machines at once.
+ */
 const changesDispatch = (path: string): boolean =>
-  path.startsWith('tasks.') || path.startsWith('schedules.') || path === 'account.import';
+  path.startsWith('tasks.') ||
+  path.startsWith('schedules.') ||
+  path === 'machines.settings.set' ||
+  path === 'account.import';
 
 /** Refuses a request nobody is signed in for, then runs the rest of the procedure in one transaction scoped to the user, exposed as `ctx.db`. */
 const scoped = t.middleware(async ({ ctx, next, path, type }) => {

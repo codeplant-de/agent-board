@@ -187,7 +187,11 @@ export function NewTaskModal({ opened, onClose, initial, onCreated }: Props) {
         <AgentField value={agent} onChange={setAgent} />
         <TextInput
           label="Title"
-          placeholder="Defaults to the prompt's first line"
+          placeholder={
+            when === 'repeat'
+              ? "Defaults to the prompt's first line"
+              : 'Empty: the agent names the task after its first turn'
+          }
           value={title}
           onChange={(e) => setTitle(e.currentTarget.value)}
         />
