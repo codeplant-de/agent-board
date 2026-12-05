@@ -7,7 +7,7 @@
 //   title          <origin>, or task:<id>:agent for the title the agent wrote (`agentTitleBinding`; never the user's `title`)
 //   input          <origin>:<creator>, then :fork:<parentId> for a fork, then :agent:<name> with an agent
 //   agent          <origin> (the name of the agent the task runs as)
-//   icon           <origin> (the emoji the user chose for the card)
+//   icon           <origin> (the emoji of the card: the client that makes the task or schedule, then the user's browser or CLI)
 //   workdir        <origin>, or for a scheduled task also task:<id>:schedule:<scheduleId> (the worker's rewrite)
 //   pr             task:<id>:agent (a PR URL the task's agent reported; every PR of the task has this binding)
 //   watches        task:<id>:agent (the watches of the task the machine's CLI runs for it, one JSON document)

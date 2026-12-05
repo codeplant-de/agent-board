@@ -169,7 +169,7 @@ export interface Task {
   // of the context of `input`, so a task whose agent the server dropped or changed is unreadable. A worker that sees one runs
   // only that agent, or not at all.
   agent?: string | null;
-  // The emoji the user chose for the card, opened; null for none, and for one that does not open as a single emoji. Display only.
+  // The emoji of the card, opened; null for none, and for one that does not open as a single emoji. Display only.
   icon: string | null;
   closed: boolean;
   // The machine that claimed the task last; a resume runs only there, because the Claude session lives on it.

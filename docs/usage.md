@@ -106,7 +106,7 @@ The New task form, the schedule editor and the task page have an **Effort** sele
 
 ### Icon
 
-A task can show one emoji at the left of its title on the board card, before its pull request icons. It is yours to choose: the board never sets one by itself, and nothing reads it to decide how a task runs. With a repeat, every task the schedule makes shows it.
+A task can show one emoji at the left of its title on the board card, before its pull request icons. You choose it, or an agent proposing a task with `board add --icon` does: the board never sets one by itself, and nothing reads it to decide how a task runs. With a repeat, every task the schedule makes shows it.
 
 - **On the board.** A card without an icon shows a faint smiley-plus button at the left of the title while you hover the card or focus the button. Clicking it, or the emoji of a card that has one, opens the picker without opening the task.
 - **On the task page.** The emoji, or the same button, sits in front of the title.
