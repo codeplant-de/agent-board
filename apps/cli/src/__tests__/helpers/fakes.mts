@@ -92,6 +92,7 @@ export const CONFIG: Config = {
   inactivityMinutes: 15,
   maxRunHours: 6,
   autoUpdate: 'incompatible',
+  claudeAiConnectors: false,
   agents: {},
   agentErrors: {},
   repos: { 'cosuno/cosuno': '/work/cosuno' },

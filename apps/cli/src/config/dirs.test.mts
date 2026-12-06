@@ -6,7 +6,17 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { BackendError } from '../backend/backend.mts';
 import { CONFIG, fakeBackend } from '../__tests__/helpers/fakes.mts';
-import { checkoutAbove, coveringDir, dirsToSend, isAllowedDir, isDirectory, syncDirs } from './dirs.mts';
+import {
+  checkoutAbove,
+  coveringDir,
+  dirCiIgnore,
+  dirClaudeAiConnectors,
+  dirEntryFor,
+  dirsToSend,
+  isAllowedDir,
+  isDirectory,
+  syncDirs,
+} from './dirs.mts';
 
 const dir = (path: string) => ({ path });
 
@@ -147,4 +157,36 @@ test('dirsToSend passes the label, the default and the lane on and nothing else;
   const otherLane = { ...config, dirs: [{ ...entry, label: 'B', lane: 'y' }, dir('/b')] };
   assert.deepEqual(await syncDirs({ backend, config: otherLane }, () => true), { result: 'sent', count: 2 });
   assert.deepEqual(written(backend), ['dirs here: /a=A,/b', 'dirs here: /a=B,/b', 'dirs here: /a=B,/b']);
+});
+
+test('dirEntryFor finds the covering entry as written or by real path, the deepest one, and none without a match', () => {
+  const links: Record<string, string> = { '/alias': '/real/app', '/wt': '/real/app/wt' };
+  const realpath = (path: string): string | undefined => links[path] ?? path;
+  const dirs = [{ path: '/alias', ciIgnore: ['x'] }, { path: '/other' }];
+  assert.equal(dirEntryFor(undefined, '/a', realpath), undefined);
+  assert.equal(dirEntryFor(dirs, '/elsewhere', realpath), undefined);
+  assert.equal(dirEntryFor(dirs, '/alias/sub', realpath)?.path, '/alias');
+  assert.equal(dirEntryFor(dirs, '/real/app/sub', realpath)?.path, '/real/app', 'by the entry real path');
+  assert.equal(dirEntryFor(dirs, '/wt', realpath)?.path, '/real/app', 'a worktree resolved below the checkout');
+  assert.deepEqual(dirCiIgnore(dirs, '/real/app/sub', realpath), ['x']);
+  assert.deepEqual(dirCiIgnore(dirs, '/elsewhere', realpath), []);
+});
+
+test('dirClaudeAiConnectors takes the covering entry setting over the machine value, and the machine value otherwise', () => {
+  const dirs = [
+    { path: '/on', claudeAiConnectors: true },
+    { path: '/off', claudeAiConnectors: false },
+    { path: '/plain' },
+    { path: '/off/inner-on', claudeAiConnectors: true },
+  ];
+  const realpath = (path: string): string | undefined => path;
+  for (const machine of [false, true]) {
+    const config = { claudeAiConnectors: machine, dirs };
+    assert.equal(dirClaudeAiConnectors(config, '/on/sub', realpath), true);
+    assert.equal(dirClaudeAiConnectors(config, '/off/sub', realpath), false);
+    assert.equal(dirClaudeAiConnectors(config, '/off/inner-on/x', realpath), true, 'the deepest entry wins');
+    assert.equal(dirClaudeAiConnectors(config, '/plain', realpath), machine, 'an entry without the setting');
+    assert.equal(dirClaudeAiConnectors(config, '/unlisted', realpath), machine);
+    assert.equal(dirClaudeAiConnectors({ claudeAiConnectors: machine }, '/x', realpath), machine, 'no dirs list');
+  }
 });

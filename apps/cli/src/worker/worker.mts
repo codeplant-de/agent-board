@@ -37,7 +37,7 @@ import { initSkillsIn, recordRunSkills } from '../catalog/catalog.mts';
 import { createUsageStore, rateLimitIn, sameReading, usageFile } from '../usage/usage.mts';
 import type { RateLimitReading } from '../usage/usage.mts';
 import { defaultLane, getPaths } from '../config/config.mts';
-import { checkoutAbove, isAllowedDir, isDirectory, tryRealpath } from '../config/dirs.mts';
+import { checkoutAbove, dirClaudeAiConnectors, isAllowedDir, isDirectory, tryRealpath } from '../config/dirs.mts';
 import { selfCommand } from '../self/self.mts';
 import { pickEnv, readMcpServers, readSettingsEnv } from './settings-env.mts';
 import { createRunFiles } from './runtime.mts';
@@ -274,6 +274,9 @@ async function runTask(
     laneCwd: config.lanes.find((lane) => lane.name === ownLane(task, config.lanes).name)?.cwd,
     home: deps.home,
     pluginRoots,
+    // Decided for the directory the task was planned for: if the fallback below moves a resume to a checkout above a gone
+    // directory, the session keeps what it started with.
+    claudeAiConnectors: (cwd) => dirClaudeAiConnectors(config, cwd, deps.realpath),
   });
   if (!plan.ok) return fail(plan.reason);
   if (!deps.dirExists(plan.invocation.cwd)) {

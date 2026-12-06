@@ -35,6 +35,7 @@ test('the top-level keys are the ones the parser reads, in the order its message
     'inactivityMinutes',
     'maxRunHours',
     'autoUpdate',
+    'claudeAiConnectors',
     'agents',
     'repos',
     'dirs',
@@ -116,8 +117,24 @@ test('the tuning keys and the label of a directory live on the board, everything
     'usageLimits.sevenDay',
     'usageLimits.priority',
   ]);
-  for (const key of ['machine', 'dirs', 'agents', 'autoUpdate', 'repos', 'defaultCwd', 'titlePrompt', 'intakeScripts'])
+  for (const key of [
+    'machine',
+    'dirs',
+    'agents',
+    'autoUpdate',
+    'claudeAiConnectors',
+    'repos',
+    'defaultCwd',
+    'titlePrompt',
+    'intakeScripts',
+  ])
     assert.equal(machineSetting(key)?.scope, 'local', key);
-  for (const path of ['dirs.<path>.repo', 'dirs.<path>.ciIgnore', 'dirs.<path>.default', 'dirs.<path>.lane'])
+  for (const path of [
+    'dirs.<path>.repo',
+    'dirs.<path>.ciIgnore',
+    'dirs.<path>.default',
+    'dirs.<path>.lane',
+    'dirs.<path>.claudeAiConnectors',
+  ])
     assert.equal(machineSetting(path)?.scope, 'local', `${path} never leaves the machine`);
 });

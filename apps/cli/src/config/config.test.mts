@@ -256,7 +256,9 @@ test('a bad dirs setting is refused, pointing at the entry and the setting', () 
     [{ '/a': { default: false } }, /\.default must be true \(leave the key out/],
     [{ '/a': { default: 'true' } }, /\.default must be true/],
     [{ '/a': { lane: 4 } }, /\.lane must be a lane name/],
-    [{ '/a': { cwd: '/x' } }, /no setting "cwd" \(it takes label, repo, default, lane, ciIgnore\)/],
+    [{ '/a': { claudeAiConnectors: 'true' } }, /\.claudeAiConnectors must be true or false/],
+    [{ '/a': { claudeAiConnectors: null } }, /\.claudeAiConnectors must be true or false/],
+    [{ '/a': { cwd: '/x' } }, /no setting "cwd" \(it takes label, repo, default, lane, ciIgnore, claudeAiConnectors\)/],
     [{ '/a': { repo: 'o/n' }, '/b': { repo: 'o/n' } }, /both set repo "o\/n"/],
     [
       { '/a': { default: true }, '/b': { default: true } },
@@ -315,7 +317,7 @@ test('a misspelt key at any level is a warning naming the nearest known key, not
 
 test('an unknown key close to no known one lists the keys of its level', () => {
   assert.deepEqual(configWarnings({ backend: { command: ['/x'] } }), [
-    'unknown key "backend", ignored; known here: machine, lanes, defaultCwd, pauseAfterMinutes, inactivityMinutes, maxRunHours, autoUpdate, agents, repos, dirs, usageLimits, titlePrompt, intakeScripts',
+    'unknown key "backend", ignored; known here: machine, lanes, defaultCwd, pauseAfterMinutes, inactivityMinutes, maxRunHours, autoUpdate, claudeAiConnectors, agents, repos, dirs, usageLimits, titlePrompt, intakeScripts',
   ]);
 });
 
@@ -607,4 +609,27 @@ test('a bad intakeScripts entry is refused with a pointed message', () => {
 test('intakeScripts is a known key, and the removed intake key stays a warning of its own', () => {
   assert.deepEqual(configWarnings({ ...valid, intakeScripts: { a: SCRIPT } }), []);
   assert.deepEqual(configWarnings({ ...valid, intake: {} }), [REMOVED_INTAKE]);
+});
+
+test('claudeAiConnectors is off by default, takes true and false, and refuses anything else', () => {
+  assert.equal(parseConfig(valid).claudeAiConnectors, false);
+  assert.equal(parseConfig({ ...valid, claudeAiConnectors: true }).claudeAiConnectors, true);
+  assert.equal(parseConfig({ ...valid, claudeAiConnectors: false }).claudeAiConnectors, false);
+  for (const bad of ['true', 1, null, []])
+    assert.throws(
+      () => parseConfig({ ...valid, claudeAiConnectors: bad }),
+      /config: claudeAiConnectors must be true or false/,
+    );
+});
+
+test('a dirs entry keeps its claudeAiConnectors, true or false, and leaves it out otherwise', () => {
+  const { dirs } = parseConfig({
+    ...valid,
+    dirs: { '/a': { claudeAiConnectors: true }, '/b': { claudeAiConnectors: false }, '/c': {} },
+  });
+  assert.deepEqual(dirs, [
+    { path: '/a', claudeAiConnectors: true },
+    { path: '/b', claudeAiConnectors: false },
+    { path: '/c' },
+  ]);
 });

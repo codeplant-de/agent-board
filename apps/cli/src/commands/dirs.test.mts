@@ -731,7 +731,10 @@ test('set refuses a bad key, value or path, and an unlisted directory or no list
   await assert.rejects(run.go(['dirs', 'set', 'label', 'x']), /no directories are listed/);
   listDirs(fx, run, [a]);
   const refused: [string[], RegExp][] = [
-    [['dirs', 'set', 'mode', 'rw'], /not a directory setting: label, repo, default, lane, ciIgnore/],
+    [
+      ['dirs', 'set', 'mode', 'rw'],
+      /not a directory setting: label, repo, default, lane, ciIgnore, claudeAiConnectors/,
+    ],
     [['dirs', 'set', 'label'], /takes a setting, its value/],
     [['dirs', 'set', 'default', 'false'], /default takes true/],
     [['dirs', 'set', 'default'], /takes a setting, its value/],
@@ -1052,4 +1055,25 @@ test('add --from-config sets repo of each checkout it lists, once per repo, and 
   );
   await runner(none).go(['dirs', 'add', '--from-config', '--no-repo']);
   assert.deepEqual(entryOf(none, solo), {});
+});
+
+test('set claudeAiConnectors takes true or false, list shows it, unset removes it', async (context) => {
+  const fx = fixture(context, {});
+  const a = fx.make('a');
+  const b = fx.make('b');
+  const run = runner(fx, a);
+  listDirs(fx, run, [a, b]);
+  await run.go(['dirs', 'set', 'claudeAiConnectors', 'true']);
+  await run.go(['dirs', 'set', 'claudeAiConnectors', 'false', b]);
+  assert.deepEqual(settingsOf(fx), { [a]: { claudeAiConnectors: true }, [b]: { claudeAiConnectors: false } });
+  run.printed.length = 0;
+  await run.go(['dirs', 'set', 'claudeAiConnectors', 'false', b]);
+  assert.match(said(run), /already has claudeAiConnectors=false/);
+  run.printed.length = 0;
+  await run.go(['dirs', 'list']);
+  assert.match(said(run), /claudeAiConnectors=true/);
+  assert.match(said(run), /claudeAiConnectors=false/);
+  await run.go(['dirs', 'unset', 'claudeAiConnectors', b]);
+  assert.deepEqual(settingsOf(fx), { [a]: { claudeAiConnectors: true }, [b]: {} });
+  await assert.rejects(run.go(['dirs', 'set', 'claudeAiConnectors', 'yes']), /claudeAiConnectors takes true or false/);
 });

@@ -413,17 +413,22 @@ function settingKey(key: string): DirSetting {
   return setting;
 }
 
-// What a typed value is as the setting: `default` is `true` and `ciIgnore` a comma-separated list; the rest is text.
-function settingValue(setting: DirSetting, value: string): string | string[] | true {
+// What a typed value is as the setting: `default` is `true`, `claudeAiConnectors` `true` or `false` and `ciIgnore` a
+// comma-separated list; the rest is text.
+function settingValue(setting: DirSetting, value: string): string | string[] | boolean {
   if (setting === 'default' && value !== 'true')
     throw new UsageError('default takes true; "board dirs unset default" takes it away');
+  if (setting === 'claudeAiConnectors') {
+    if (value !== 'true' && value !== 'false') throw new UsageError('claudeAiConnectors takes true or false');
+    return value === 'true';
+  }
   if (setting === 'ciIgnore') return [...new Set(value.split(',').map((pattern) => pattern.trim()))];
   return setting === 'default' ? true : value.trim();
 }
 
 const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
-const shownValue = (value: string | string[] | true): string =>
-  value === true ? '' : `=${plainLine(Array.isArray(value) ? value.join(',') : value)}`;
+const shownValue = (setting: DirSetting, value: string | string[] | boolean): string =>
+  setting === 'default' ? '' : `=${plainLine(Array.isArray(value) ? value.join(',') : String(value))}`;
 
 async function changeLabel(deps: DirsDeps, config: Config, entry: DirEntry, label: string | undefined): Promise<void> {
   const write = {
@@ -458,7 +463,7 @@ export async function dirsSet(deps: DirsDeps, key: string, text: string, path: s
   );
   if (problem !== undefined) throw new UsageError(`${setting} ${problem}`);
   if (sameValue(match[setting], value)) {
-    deps.print(`${plainLine(match.path)} already has ${setting}${shownValue(value)}`);
+    deps.print(`${plainLine(match.path)} already has ${setting}${shownValue(setting, value)}`);
     return;
   }
   if (setting === 'label') {

@@ -93,10 +93,12 @@ export interface DirEntry {
   lane?: string;
   // Check-name patterns a `board watch --ci` started here leaves out (see isIgnorePattern); stays on this machine.
   ciIgnore?: string[];
+  // Whether runs started here (or below) load the claude.ai connectors; overrides the machine's `claudeAiConnectors`.
+  claudeAiConnectors?: boolean;
 }
 
 // The settings of a `dirs` entry, in the order the CLI writes and lists them.
-export const DIR_SETTINGS = ['label', 'repo', 'default', 'lane', 'ciIgnore'] as const;
+export const DIR_SETTINGS = ['label', 'repo', 'default', 'lane', 'ciIgnore', 'claudeAiConnectors'] as const;
 export type DirSetting = (typeof DIR_SETTINGS)[number];
 
 export const INTAKE_NAME_RULE =
@@ -148,6 +150,8 @@ export interface Config {
   // A run is stopped after this long however busy it is: a guard against runaways.
   maxRunHours: number;
   autoUpdate: AutoUpdate;
+  // Whether runs load the claude.ai connectors of the signed-in account; a `dirs` entry can say otherwise for its directory.
+  claudeAiConnectors: boolean;
   // By name; empty when config.json has no `agents` key.
   agents: Record<string, AgentConfig>;
   // Why an `agents` entry could not be read, by name. One bad agent must not stop the machine's other work, so it is not a
@@ -242,6 +246,8 @@ export function dirSettingProblem(key: DirSetting, value: unknown, lanes?: reado
       return typeof value === 'string' && lanes.includes(value)
         ? undefined
         : `must name a lane of this machine's settings on the board (${lanes.join(', ')})`;
+    case 'claudeAiConnectors':
+      return typeof value === 'boolean' ? undefined : 'must be true or false';
     case 'ciIgnore': {
       const patterns = parseIgnorePatterns(value);
       return patterns !== undefined && patterns.length > 0
@@ -284,6 +290,7 @@ function parseDirs(raw: unknown, labels: Record<string, string>): DirEntry[] | u
       if (problem !== undefined) throw new ConfigError(`config: dirs[${shown}].${setting} ${problem}`);
       if (setting === 'default') entry.default = true;
       else if (setting === 'ciIgnore') entry.ciIgnore = parseIgnorePatterns(value) ?? [];
+      else if (setting === 'claudeAiConnectors') entry.claudeAiConnectors = value === true;
       else entry[setting] = String(value).trim();
     }
     return entry;
@@ -736,6 +743,10 @@ export function parseConfig(raw: unknown, board: BoardSettingsState = defaultBoa
   }
   const autoUpdate = 'autoUpdate' in raw ? raw['autoUpdate'] : MACHINE_DEFAULTS.autoUpdate;
   if (!isAutoUpdate(autoUpdate)) throw new ConfigError(`config: autoUpdate must be one of ${AUTO_UPDATES.join(', ')}`);
+  const claudeAiConnectors =
+    'claudeAiConnectors' in raw ? raw['claudeAiConnectors'] : MACHINE_DEFAULTS.claudeAiConnectors;
+  if (typeof claudeAiConnectors !== 'boolean')
+    throw new ConfigError('config: claudeAiConnectors must be true or false');
   const { settings } = board;
   const lanes = lanesOf(settings);
   const dirs = parseDirs(raw['dirs'], settings.labels);
@@ -756,6 +767,7 @@ export function parseConfig(raw: unknown, board: BoardSettingsState = defaultBoa
     inactivityMinutes: settings.inactivityMinutes,
     maxRunHours: settings.maxRunHours,
     autoUpdate,
+    claudeAiConnectors,
     ...parseAgents(raw['agents']),
     repos,
     ...(usageLimits === undefined ? {} : { usageLimits }),

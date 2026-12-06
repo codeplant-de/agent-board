@@ -1053,7 +1053,7 @@ the `dirs` key of config.json and nothing else (the settings of the other
 entries stay as they are; a label is the exception, see below), and are not
 available inside a board run.
 
-A listed directory can carry five settings. `label` (1 to 64 characters) is a
+A listed directory can carry six settings. `label` (1 to 64 characters) is a
 short name the New task form shows with the path. It lives in the settings the
 board holds for this machine, keyed by the path, not in config.json: `set label`
 and `unset label` save the next version of those settings (compare-and-set, as
@@ -1072,6 +1072,10 @@ of check names (up to 20, `*` for any characters, no comma in a name) that
 such as an approval gate (`policy-bot*`) or a CI hold job; it stays on this
 machine and the board is never sent it (nor `repo`), and `board watch` merges it
 with its own --ignore at the start of a watch. `set` replaces the whole list.
+`claudeAiConnectors` (`true` or `false`) says whether runs started in this
+directory or one below it load the claude.ai connectors of the signed-in
+account, over the machine's key of that name (off unless set); it stays on this
+machine too.
 
 The board gets a copy of the list, for the New task form to offer: the listed
 directories that exist, sent by `add`, `rm`, `set` and `unset` and by every

@@ -59,6 +59,7 @@ export const MACHINE_DEFAULTS = {
   inactivityMinutes: 15,
   maxRunHours: 6,
   autoUpdate: 'incompatible',
+  claudeAiConnectors: false,
   laneSlots: 1,
   usagePriority: 'urgent',
   intakeTimeout: '5m',
@@ -238,6 +239,13 @@ const dirSettings: readonly Entry[] = [
       'Check names that `board watch --ci` leaves out when started in this directory or below. Stays on this machine: the board is never sent it.',
     docs: { href: `${SETUP}#ciignore`, label: 'ciIgnore' },
   },
+  {
+    path: 'dirs.<path>.claudeAiConnectors',
+    type: 'boolean',
+    description:
+      'Whether runs started in this directory or below load the claude.ai connectors. Overrides the machine-wide `claudeAiConnectors`. Stays on this machine.',
+    docs: { href: 'workers.md#mcp-servers-of-a-run', label: 'MCP servers' },
+  },
 ];
 
 const intakeSettings: readonly Entry[] = [
@@ -381,6 +389,14 @@ const settings: readonly Entry[] = [
     default: MACHINE_DEFAULTS.autoUpdate,
     description: 'What the dispatcher does when this CLI is behind the board.',
     docs: { href: `${SETUP}#autoupdate`, label: '`autoUpdate`' },
+  },
+  {
+    path: 'claudeAiConnectors',
+    type: 'boolean',
+    default: MACHINE_DEFAULTS.claudeAiConnectors,
+    description:
+      'Whether runs load the claude.ai connectors of the signed-in account (Gmail, Slack and the like). Off by default.',
+    docs: { href: 'workers.md#mcp-servers-of-a-run', label: 'MCP servers' },
   },
   {
     path: 'agents',
