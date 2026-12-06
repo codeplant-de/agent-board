@@ -11,7 +11,7 @@ test('the settings tables in docs/setup.md are the generated ones; run `pnpm --f
 
 test('the tables list every key, link where the registry has a section, and pad their cells like prettier', () => {
   const keys = renderKeysTable().split('\n');
-  assert.equal(keys.length, 2 + 8, 'the keys of the file; the tuning keys are in the board table');
+  assert.equal(keys.length, 2 + 9, 'the keys of the file; the tuning keys are in the board table');
   assert.ok(!keys.some((line) => line.includes('`maxRunHours`') || line.includes('`lanes`')));
   assert.ok(keys.some((line) => line.includes('See [Machine names](#machine-names).')));
   assert.equal(new Set(keys.map((line) => line.length)).size, 1, 'one width for every row');
@@ -25,7 +25,7 @@ test('the tables list every key, link where the registry has a section, and pad 
   assert.ok(board.some((line) => line.includes('See [Lanes](workers.md#lanes).')));
   assert.ok(board.some((line) => line.startsWith('| `labels`')));
   assert.equal(new Set(board.map((line) => line.length)).size, 1, 'one width for every row');
-  assert.equal(renderDirsTable().split('\n').length, 2 + 4, "the label is the board's");
+  assert.equal(renderDirsTable().split('\n').length, 2 + 5, "the label is the board's");
   assert.ok(!renderDirsTable().includes('`label`'));
   assert.ok(renderDirsTable().includes('See [ciIgnore](#ciignore).'));
 });

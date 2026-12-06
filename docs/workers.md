@@ -443,6 +443,24 @@ The board's rules also tell the agent not to end its turn while background work 
 
 While `AGENT_BOARD_TASK` is set, these commands refuse to run: `board schedule`, the changes of `board schedules`, the changes of `board dirs` and `board config`, `board task set` and `unset` (which includes `set auto-done`), and `board agents add` and `rm`. An agent proposes follow-up work with `board add` instead, and the proposal waits in Backlog until you press **Start**.
 
+### MCP servers of a run
+
+A run does not load the claude.ai connectors of the account `claude` is signed in to (Gmail, Slack, Notion, Figma and the rest). The worker passes `disableClaudeAiConnectors` in the `--settings` it already gives every run, plain runs and agent runs, fresh, fork and resume alike. Two reasons:
+
+- **Tokens.** The connectors add about 300 tool names and their instructions to every request, and again on every resume. That is around 12,000 tokens a request that the task never uses.
+- **Reach.** A headless run should not get a way to send mail or post to Slack that it did not ask for.
+
+Only the connectors change. Servers from the working directory's `.mcp.json`, from plugins and from your own MCP configuration (`claude mcp add`) load as before. An agent's `mcpServers` and `--mcp-config` are unaffected too.
+
+To turn the connectors on, set `claudeAiConnectors` to `true` in `config.json` for every run on the machine, or on one directory:
+
+```sh
+board config set claudeAiConnectors true
+board dirs set claudeAiConnectors true ~/workspace/acme/app
+```
+
+A directory's setting wins over the machine's, whichever way it points, so `board dirs set claudeAiConnectors false <path>` keeps them off there on a machine that has them on. A run takes the setting of the listed directory that covers its working directory, by real path, the deepest one first, like `ciIgnore`. A resume whose directory is gone and that continues in the checkout above keeps the decision made for the original directory. The setting is read when a run starts: a run that is going keeps what it started with.
+
 ### Allow rules for `board`
 
 A config that allows `Bash(board *)` covers `board schedule` and `board move <task> todo`. Narrow it to the rules in `apps/cli/examples/config.reviews.json`:

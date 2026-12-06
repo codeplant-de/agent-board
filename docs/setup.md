@@ -212,6 +212,14 @@ Stopping the listener waits for a dispatch tick that is running. The unit's `Tim
 
 The listener checks the API range each time it connects. When the server no longer serves this CLI, the listener logs that and exits, and systemd restarts it every 10 seconds until the CLI matches. When the server is older than the CLI, the listener logs that once and keeps reconnecting with its usual backoff.
 
+### Runs no longer load claude.ai connectors (CLI 0.39.0)
+
+The CLI alone changes. From this version on, a run does not load the claude.ai connectors of the signed-in account (Gmail, Slack and the like) unless `claudeAiConnectors` is `true`; see [MCP servers of a run](workers.md#mcp-servers-of-a-run). Servers from `.mcp.json`, plugins and your own MCP configuration are unaffected. The server and the contract stay as they are, and nothing is sent to the board. Update machines in any order.
+
+- A task that used a connector now finds none. To keep them, run `board config set claudeAiConnectors true` for the machine, or `board dirs set claudeAiConnectors true <path>` for one directory.
+- A run that is going keeps what it started with, and a resume decides again when it starts.
+- An older CLI refuses a config that has `claudeAiConnectors`: it throws `has no setting "claudeAiConnectors"` for a `dirs` entry and warns about an unknown top-level key. Set it only after every CLI on the machine is updated. The listener needs a restart to run the new code (see [Restarting the listener](#restarting-the-listener)).
+
 ### Machine settings on the board (CLI 0.38.0)
 
 **This raises `MIN_CLIENT`**, from 9 to 10 (`API_VERSION` is 10 too, and a CLI at 0.38.0 needs a server at 10: `MIN_SERVER` is 10). The server and every machine's CLI update together, in the order under [A raised MIN_CLIENT](#a-raised-min_client). `LEGACY_CONTRACT` stays 9. A new server feature, `machine.settings`: the tuning of each machine (`lanes`, `pauseAfterMinutes`, `inactivityMinutes`, `maxRunHours`, `usageLimits` and the labels of its directories) lives on the board, in a sealed document per machine, and `config.json` keeps the rest (see [Machine settings on the board](#machine-settings-on-the-board)). A migration adds the table `machine_settings`, and a CLI before this release would read its tuning keys from the file and silently ignore the board, which is why older CLIs are refused.
@@ -580,7 +588,7 @@ The listener of a machine whose CLI is too old exits on the mismatch and starts 
 
 A machine's settings live in two places.
 
-- **`~/.config/agent-board/config.json`** holds what decides where work runs and what it may use: the machine's name, the `dirs` list, `agents`, `repos`, `defaultCwd`, `autoUpdate`, `titlePrompt` and `intakeScripts`. `AGENT_BOARD_CONFIG_DIR` changes the directory. Nothing in it is sent to the board except the directory list, as advice for the New task form.
+- **`~/.config/agent-board/config.json`** holds what decides where work runs and what it may use: the machine's name, the `dirs` list, `agents`, `repos`, `defaultCwd`, `autoUpdate`, `claudeAiConnectors`, `titlePrompt` and `intakeScripts`. `AGENT_BOARD_CONFIG_DIR` changes the directory. Nothing in it is sent to the board except the directory list, as advice for the New task form.
 - **The board** holds the tuning of each machine: its lanes and their slots, the three time limits, the usage limits and the label of each listed directory (see [Machine settings on the board](#machine-settings-on-the-board)). The CLI keeps the version it applied in `settings.board.json` beside `config.json`.
 
 `board config` shows every setting with where it comes from (`local`, `board v3` or `default`). `board config set maxRunHours 4` changes one setting, in the file or on the board according to where it lives, and `board config edit` the whole file (`board config edit --board` the settings on the board), both with a check before anything is written (see [Using the board](usage.md)). A text editor works for the file as well.
@@ -591,16 +599,17 @@ The keys of `config.json`:
 
 <!-- config-keys:start -->
 
-| Key             | Meaning                                                                                                                                                                               | Default                                                                |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `machine`       | This machine's name on the board. It must match the name of its token. See [Machine names](#machine-names).                                                                           | The host name up to the first dot.                                     |
-| `defaultCwd`    | Where a task without a directory of its own runs. An absolute path (or `~/...`).                                                                                                      | `~`                                                                    |
-| `autoUpdate`    | What the dispatcher does when this CLI is behind the board. See [`autoUpdate`](#autoupdate).                                                                                          | `incompatible`                                                         |
-| `agents`        | Named agents a task can run as. See [agents](#agents).                                                                                                                                | Absent.                                                                |
-| `repos`         | `owner/name` to local checkout. A task whose prompt names a PR of that repository runs there.                                                                                         | None.                                                                  |
-| `dirs`          | The directories workers may run in, keyed by path (`~/` works), each with its settings or `{}`. With the key, workers run only in a listed directory or below one. See [dirs](#dirs). | Absent.                                                                |
-| `titlePrompt`   | The instructions for the title the agent writes after the first turn of a task you left unnamed. Text of 1 to 2000 characters. See [Titles](workers.md#titles-the-agent-writes).      | Name the subject and the goal, at most 8 words, no quotes (see below). |
-| `intakeScripts` | Scripts that print lines to schedule, run by the intake unit. See [intakeScripts](#intakescripts).                                                                                    | Absent.                                                                |
+| Key                  | Meaning                                                                                                                                                                               | Default                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `machine`            | This machine's name on the board. It must match the name of its token. See [Machine names](#machine-names).                                                                           | The host name up to the first dot.                                     |
+| `defaultCwd`         | Where a task without a directory of its own runs. An absolute path (or `~/...`).                                                                                                      | `~`                                                                    |
+| `autoUpdate`         | What the dispatcher does when this CLI is behind the board. See [`autoUpdate`](#autoupdate).                                                                                          | `incompatible`                                                         |
+| `claudeAiConnectors` | Whether runs load the claude.ai connectors of the signed-in account (Gmail, Slack and the like). Off by default. See [MCP servers](workers.md#mcp-servers-of-a-run).                  | `false`                                                                |
+| `agents`             | Named agents a task can run as. See [agents](#agents).                                                                                                                                | Absent.                                                                |
+| `repos`              | `owner/name` to local checkout. A task whose prompt names a PR of that repository runs there.                                                                                         | None.                                                                  |
+| `dirs`               | The directories workers may run in, keyed by path (`~/` works), each with its settings or `{}`. With the key, workers run only in a listed directory or below one. See [dirs](#dirs). | Absent.                                                                |
+| `titlePrompt`        | The instructions for the title the agent writes after the first turn of a task you left unnamed. Text of 1 to 2000 characters. See [Titles](workers.md#titles-the-agent-writes).      | Name the subject and the goal, at most 8 words, no quotes (see below). |
+| `intakeScripts`      | Scripts that print lines to schedule, run by the intake unit. See [intakeScripts](#intakescripts).                                                                                    | Absent.                                                                |
 
 <!-- config-keys:end -->
 
@@ -670,12 +679,13 @@ Manage it with `board dirs add`, `rm`, `set`, `unset` and `list`, which rewrite 
 
 <!-- dirs-settings:start -->
 
-| Setting    | Meaning                                                                                                                                                                              |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `repo`     | `owner/name`. The directory is that repository's checkout, like a `repos` entry. Never sent to the board.                                                                            |
-| `default`  | Only `true`. Tasks without a directory run here, like `defaultCwd`. At most one entry.                                                                                               |
-| `lane`     | A lane of the machine's settings on the board. That lane's tasks without a directory run here. At most one entry per lane. A lane the board does not have is ignored with a warning. |
-| `ciIgnore` | Check names that `board watch --ci` leaves out when started in this directory or below. Stays on this machine: the board is never sent it. See [ciIgnore](#ciignore).                |
+| Setting              | Meaning                                                                                                                                                                                                    |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `repo`               | `owner/name`. The directory is that repository's checkout, like a `repos` entry. Never sent to the board.                                                                                                  |
+| `default`            | Only `true`. Tasks without a directory run here, like `defaultCwd`. At most one entry.                                                                                                                     |
+| `lane`               | A lane of the machine's settings on the board. That lane's tasks without a directory run here. At most one entry per lane. A lane the board does not have is ignored with a warning.                       |
+| `ciIgnore`           | Check names that `board watch --ci` leaves out when started in this directory or below. Stays on this machine: the board is never sent it. See [ciIgnore](#ciignore).                                      |
+| `claudeAiConnectors` | Whether runs started in this directory or below load the claude.ai connectors. Overrides the machine-wide `claudeAiConnectors`. Stays on this machine. See [MCP servers](workers.md#mcp-servers-of-a-run). |
 
 <!-- dirs-settings:end -->
 
@@ -688,6 +698,10 @@ The CLI refuses a config with an unknown setting, a bad value or two entries wit
 `board doctor` warns about a listed directory that is gone. It fails for a `defaultCwd`, lane directory or `repos` checkout that the list does not cover.
 
 The CLI also sends the listed directories that exist to the board as a sealed copy, for the New task form's Working directory field: each with its label, whether it is the default and its lane. `repo` and `ciIgnore` are never sent. No worker reads that copy back.
+
+#### claudeAiConnectors
+
+`true` or `false`: whether runs started in this directory or one below it load the claude.ai connectors, over the machine's `claudeAiConnectors` key. `board dirs set claudeAiConnectors true` sets it and `unset` leaves the choice to the machine key. It stays on this machine. See [MCP servers of a run](workers.md#mcp-servers-of-a-run).
 
 #### ciIgnore
 

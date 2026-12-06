@@ -286,6 +286,8 @@ export function buildInvocation(input: {
   pluginRoots: Record<string, string>;
   // The PreToolUse hook command (heartbeat, working directory).
   hookCommand?: string;
+  // Whether a run in this directory loads the claude.ai connectors of the signed-in account; they cost tokens in every request.
+  claudeAiConnectors: (cwd: string) => boolean;
 }): InvocationPlan {
   const { task } = input;
   const agent = agentFor(task, input);
@@ -313,10 +315,13 @@ export function buildInvocation(input: {
   const checkout = pr === undefined ? undefined : input.repos[pr.repo];
   const cwd = task.workdir ?? checkout ?? input.laneCwd ?? input.defaultCwd;
 
-  const settings =
-    input.hookCommand === undefined
+  const settings = {
+    ...(input.hookCommand === undefined
       ? {}
-      : { hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: input.hookCommand }] }] } };
+      : { hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: input.hookCommand }] }] } }),
+    // The environment variable would reach the processes the agent starts; the setting stays with this `claude`.
+    ...(input.claudeAiConnectors(cwd) ? {} : { disableClaudeAiConnectors: true }),
+  };
   // One argument each, so an id can never be read as a flag of its own. A fork resumes the parent's session into a copy that
   // has the new id, and leaves the parent's as it is.
   const session =

@@ -88,6 +88,7 @@ test('the plugin placeholder resolves in every shipped script rule', () => {
     agentsPath: '/run/ab.agents',
     home: '/h',
     pluginRoots: { 'pr-review': '/p', engineering: '/e' },
+    claudeAiConnectors: () => false,
   });
   assert.ok(plan.ok);
   assert.ok(plan.invocation.args.every((arg) => !/\{[a-z-]+\}/.test(arg)));
@@ -188,6 +189,7 @@ test("the reviewer agent's run resolves every placeholder and reads no rule as a
     agentsPath: '/run/a.agents',
     home: '/h',
     pluginRoots: { 'pr-review': '/p', engineering: '/e' },
+    claudeAiConnectors: () => false,
   });
   assert.ok(plan.ok);
   assert.ok(plan.invocation.args.every((arg) => !/\{[a-z-]+\}/.test(arg)));

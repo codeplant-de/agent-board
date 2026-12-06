@@ -195,7 +195,14 @@ test('the bash script completes commands, task ids, statuses, priorities and sch
   assert.deepEqual(bashOffers(['schedules'], 'p'), ['pause']);
   assert.deepEqual(bashOffers(['dirs'], ''), ['list', 'add', 'rm', 'set', 'unset']);
   assert.deepEqual(bashOffers(['agents'], ''), ['list', 'show', 'export', 'add', 'rm']);
-  assert.deepEqual(bashOffers(['dirs', 'set'], ''), ['label', 'repo', 'default', 'lane', 'ciIgnore']);
+  assert.deepEqual(bashOffers(['dirs', 'set'], ''), [
+    'label',
+    'repo',
+    'default',
+    'lane',
+    'ciIgnore',
+    'claudeAiConnectors',
+  ]);
   assert.deepEqual(bashOffers(['dirs', 'unset'], 'd'), ['default']);
   assert.deepEqual(bashOffers(['dirs', 'add'], ''), [], 'only set and unset take a setting');
   assert.deepEqual(bashOffers(['dirs', 'set', 'label'], ''), [], 'the value is free text');
@@ -330,7 +337,14 @@ test('the zsh script completes ids, statuses, schedule actions and files', (cont
   assert.deepEqual(zshOffers(['move', 'Ab3dEf9x', '']), ['backlog', 'todo', 'running', 'waiting', 'needs-me', 'done']);
   assert.deepEqual(zshOffers(['schedules', '']), ['pause', 'resume', 'rm', 'edit']);
   assert.deepEqual(zshOffers(['dirs', '']), ['list', 'add', 'rm', 'set', 'unset']);
-  assert.deepEqual(zshOffers(['dirs', 'set', '']), ['label', 'repo', 'default', 'lane', 'ciIgnore']);
+  assert.deepEqual(zshOffers(['dirs', 'set', '']), [
+    'label',
+    'repo',
+    'default',
+    'lane',
+    'ciIgnore',
+    'claudeAiConnectors',
+  ]);
   assert.deepEqual(zshOffers(['dirs', 'add', '']), []);
   assert.equal(zshOffers(['schedules', 'rm', ''])[0], 'describe ids');
   assert.deepEqual(zshOffers(['schedules', 'stop', '']), [], 'the id of an unknown action is not offered');

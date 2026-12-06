@@ -19,22 +19,39 @@ export function coveringDir(dirs: readonly DirEntry[], path: string): DirEntry |
 }
 
 /**
- * The `ciIgnore` patterns of the listed directory that covers `path`, compared as written and by real path like
- * isAllowedDir, so a worktree below a checkout gets its checkout's patterns. None when no entry covers it.
+ * The listed directory that covers `path`, compared as written and by real path like isAllowedDir, so a worktree below a
+ * checkout gets its checkout's entry. None when no entry covers it.
  */
-export function dirCiIgnore(
+export function dirEntryFor(
   dirs: readonly DirEntry[] | undefined,
   path: string,
   realpath: (path: string) => string | undefined = tryRealpath,
-): string[] {
-  if (dirs === undefined) return [];
+): DirEntry | undefined {
+  if (dirs === undefined) return undefined;
   const resolved = dirs.flatMap((entry) => {
     const real = realpath(entry.path);
     return real === undefined || real === entry.path ? [] : [{ ...entry, path: real }];
   });
   const all = [...dirs, ...resolved];
-  const covering = coveringDir(all, realpath(path) ?? path) ?? coveringDir(all, path);
-  return covering?.ciIgnore ?? [];
+  return coveringDir(all, realpath(path) ?? path) ?? coveringDir(all, path);
+}
+
+/** The `ciIgnore` patterns of the listed directory that covers `path` (see dirEntryFor); none when no entry has any. */
+export function dirCiIgnore(
+  dirs: readonly DirEntry[] | undefined,
+  path: string,
+  realpath?: (path: string) => string | undefined,
+): string[] {
+  return dirEntryFor(dirs, path, realpath)?.ciIgnore ?? [];
+}
+
+/** Whether runs in `path` load the claude.ai connectors: the covering directory's setting, else the machine's. */
+export function dirClaudeAiConnectors(
+  config: Pick<Config, 'claudeAiConnectors' | 'dirs'>,
+  path: string,
+  realpath?: (path: string) => string | undefined,
+): boolean {
+  return dirEntryFor(config.dirs, path, realpath)?.claudeAiConnectors ?? config.claudeAiConnectors;
 }
 
 /** The realpath of an existing path, or undefined when it is not there. */

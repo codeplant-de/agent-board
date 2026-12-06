@@ -35,6 +35,11 @@
         "never"
       ]
     },
+    "claudeAiConnectors": {
+      "type": "boolean",
+      "description": "Whether runs load the claude.ai connectors of the signed-in account (Gmail, Slack and the like). Off by default.",
+      "default": false
+    },
     "agents": {
       "type": "object",
       "description": "Named agents a task can run as.",
@@ -184,6 +189,10 @@
               "minLength": 1,
               "maxLength": 100
             }
+          },
+          "claudeAiConnectors": {
+            "type": "boolean",
+            "description": "Whether runs started in this directory or below load the claude.ai connectors. Overrides the machine-wide `claudeAiConnectors`. Stays on this machine."
           }
         },
         "additionalProperties": false

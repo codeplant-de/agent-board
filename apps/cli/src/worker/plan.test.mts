@@ -28,6 +28,7 @@ const invoke = (
   overrides: Parameters<typeof task>[0],
   run: Parameters<typeof buildInvocation>[0]['run'] = FRESH,
   laneCwd?: string,
+  claudeAiConnectors: (cwd: string) => boolean = () => false,
 ) =>
   buildInvocation({
     run,
@@ -41,6 +42,7 @@ const invoke = (
     home: '/h',
     pluginRoots: { 'pr-review': '/plugins/pr' },
     hookCommand: "'/x/agent-hook' '/run/ab' abc",
+    claudeAiConnectors,
   });
 
 test('a scheduled task runs its prompt as written, in its directory, as the user in auto mode', () => {
@@ -64,6 +66,7 @@ test('a scheduled task runs its prompt as written, in its directory, as the user
   const settings = JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}');
   assert.deepEqual(settings, {
     hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: "'/x/agent-hook' '/run/ab' abc" }] }] },
+    disableClaudeAiConnectors: true,
   });
 });
 
@@ -462,6 +465,7 @@ test("a fresh run reads the user's notes since the previous run started, and is 
     agentsPath: '/run/ab.agents',
     home: '/h',
     pluginRoots: {},
+    claudeAiConnectors: () => false,
   });
   assert.ok(invocation.ok);
   assert.equal(invocation.invocation.prompt, `/grill the plan\n\n${block}`);
@@ -488,6 +492,7 @@ test('a session id that is not a UUID, or a directory that is not a path, never 
       agentsPath: '/run/ab.agents',
       home: '/h',
       pluginRoots: {},
+      claudeAiConnectors: () => false,
     });
   for (const hostile of ['--dangerously-skip-permissions', '-p', `${SESSION} --x`, `${SESSION}\n`, ''])
     assert.deepEqual(run(hostile), { ok: false, reason: 'The session id is not a UUID.' }, hostile);
@@ -510,6 +515,7 @@ test('a blocked plan never becomes an invocation', () => {
     agentsPath: '/run/ab.agents',
     home: '/h',
     pluginRoots: {},
+    claudeAiConnectors: () => false,
   });
   assert.deepEqual(plan, { ok: false, reason: 'because' });
 });
@@ -702,6 +708,7 @@ const invokeAgent = (
   agents: Record<string, AgentConfig> = { reviewer: REVIEWER },
   run: Parameters<typeof buildInvocation>[0]['run'] = FRESH,
   agentErrors: Record<string, string> = {},
+  claudeAiConnectors: (cwd: string) => boolean = () => false,
 ) =>
   buildInvocation({
     run,
@@ -713,6 +720,7 @@ const invokeAgent = (
     agentsPath: '/run/ab.agents',
     home: '/h',
     pluginRoots: { 'pr-review': '/plugins/pr' },
+    claudeAiConnectors,
   });
 
 test('a task that names an agent runs as it: its file, dontAsk, user settings only, its lists, expanded', () => {
@@ -905,4 +913,55 @@ test('a pinned task naming a missing agent is not skipped, so a worker here can 
     notServableHere(task({ id: 'a', input: 'x', agent: 'ghost' }), 'here', config),
     'no agent ghost defined here',
   );
+});
+
+const settingsOf = (args: string[]): Record<string, unknown> =>
+  JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}') as Record<string, unknown>;
+
+test('a run switches the claude.ai connectors off unless its directory turns them on, keeping the hook either way', () => {
+  const task = { id: 'abc', input: '/grill', workdir: '/work/a' };
+  const off = invoke(task);
+  assert.ok(off.ok);
+  assert.equal(settingsOf(off.invocation.args)['disableClaudeAiConnectors'], true);
+  assert.ok('hooks' in settingsOf(off.invocation.args));
+  const on = invoke(task, FRESH, undefined, () => true);
+  assert.ok(on.ok);
+  assert.ok(!('disableClaudeAiConnectors' in settingsOf(on.invocation.args)));
+  assert.ok('hooks' in settingsOf(on.invocation.args));
+});
+
+test('fresh, fork and resume runs, and agent runs, all take the connector decision', () => {
+  const runs = [
+    FRESH,
+    { kind: 'resume', sessionId: SESSION, prompt: 'go on' },
+    { kind: 'fork', sessionId: SESSION, fromSessionId: OTHER_SESSION, parent: { id: 'p', title: 't' } },
+  ] as Parameters<typeof buildInvocation>[0]['run'][];
+  for (const run of runs) {
+    const task = { id: 'abc', input: '/grill', workdir: '/work/a' };
+    const off = invoke(task, run);
+    const on = invoke(task, run, undefined, () => true);
+    assert.ok(off.ok && on.ok, run.kind);
+    assert.equal(settingsOf(off.invocation.args)['disableClaudeAiConnectors'], true, run.kind);
+    assert.ok(!('disableClaudeAiConnectors' in settingsOf(on.invocation.args)), run.kind);
+  }
+  const agentTask = { id: 'abc', input: '/review', agent: 'reviewer' };
+  const off = invokeAgent(agentTask);
+  const on = invokeAgent(agentTask, undefined, FRESH, {}, () => true);
+  assert.ok(off.ok && on.ok);
+  assert.equal(settingsOf(off.invocation.args)['disableClaudeAiConnectors'], true);
+  assert.ok(!('disableClaudeAiConnectors' in settingsOf(on.invocation.args)));
+});
+
+test('the connector decision is asked for the directory the run starts in', () => {
+  const asked: string[] = [];
+  const decide = (cwd: string): boolean => {
+    asked.push(cwd);
+    return cwd === '/work/on';
+  };
+  const on = invoke({ id: 'abc', input: '/grill', workdir: '/work/on' }, FRESH, undefined, decide);
+  const off = invoke({ id: 'abc', input: '/grill', workdir: '/work/off' }, FRESH, undefined, decide);
+  assert.ok(on.ok && off.ok);
+  assert.deepEqual(asked, ['/work/on', '/work/off']);
+  assert.ok(!('disableClaudeAiConnectors' in settingsOf(on.invocation.args)));
+  assert.equal(settingsOf(off.invocation.args)['disableClaudeAiConnectors'], true);
 });
