@@ -395,7 +395,14 @@ test('the fish script completes ids, statuses, schedule actions and files, and n
   ]);
   assert.deepEqual(fishOffers('board schedules '), ['edit', 'pause', 'resume', 'rm']);
   assert.deepEqual(fishOffers('board dirs '), ['add', 'list', 'rm', 'set', 'unset']);
-  assert.deepEqual(fishOffers('board dirs unset '), ['ciIgnore', 'default', 'label', 'lane', 'repo']);
+  assert.deepEqual(fishOffers('board dirs unset '), [
+    'ciIgnore',
+    'claudeAiConnectors',
+    'default',
+    'label',
+    'lane',
+    'repo',
+  ]);
   assert.deepEqual(fishOffers('board dirs add '), []);
   assert.deepEqual(fishOffers('board schedules rm '), ['Sc1aBcDe\tSweep']);
   assert.deepEqual(fishOffers('board delay Ab3dEf9x --at '), []);
