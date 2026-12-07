@@ -37,12 +37,22 @@ const authConfig = vi.hoisted(() => ({
   current: { login: false } as { login: false } | { login: true; passkeys: boolean },
 }));
 const revision = vi.hoisted(() => ({ current: null as string | null }));
+const pushConfig = vi.hoisted(() => ({ current: null as { publicKey: string } | null }));
+const pushTest = vi.hoisted(() => vi.fn(async () => ({ sent: 2 })));
+const pushWeb = vi.hoisted(() => ({
+  supported: false,
+  subscribePush: vi.fn(async () => undefined),
+  unsubscribePush: vi.fn(async () => undefined),
+}));
 const logout = vi.hoisted(() => vi.fn(async () => undefined));
 const lock = vi.hoisted(() => vi.fn(async () => undefined));
 
 vi.mock('../../lib/trpc', () => ({
   errorMessage: String,
   useRawTRPC: () => ({
+    push: {
+      config: { queryOptions: () => ({ queryKey: ['push.config'], queryFn: async () => pushConfig.current }) },
+    },
     account: {
       summary: {
         queryOptions: () => ({
@@ -64,7 +74,8 @@ vi.mock('../../lib/trpc', () => ({
       },
     },
   }),
-  useRawTRPCClient: () => ({ auth: { logout: { mutate: logout } } }),
+  useRawTRPCClient: () => ({ auth: { logout: { mutate: logout } }, push: { test: { mutate: pushTest } } }),
+
   useTRPC: () => ({
     auth: {
       config: { queryOptions: () => ({ queryKey: ['auth.config'], queryFn: async () => authConfig.current }) },
@@ -105,6 +116,13 @@ vi.mock('../../lib/trpc', () => ({
       shared: { queryOptions: () => ({ queryKey: ['agents', 'shared'], queryFn: async () => null }) },
     },
   }),
+}));
+
+vi.mock('../../lib/webPush', () => ({
+  createPushApi: () => ({}),
+  isPushSupported: () => pushWeb.supported,
+  subscribePush: pushWeb.subscribePush,
+  unsubscribePush: pushWeb.unsubscribePush,
 }));
 
 const PASSPHRASE = 'correct horse battery staple';
@@ -362,8 +380,34 @@ describe('desktop notifications', () => {
     vi.stubGlobal('Notification', Object.assign(vi.fn(), { permission, requestPermission }));
   };
 
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => {
+    localStorage.clear();
+    pushConfig.current = null;
+    pushWeb.supported = false;
+    vi.clearAllMocks();
+  });
   afterEach(() => vi.unstubAllGlobals());
+
+  it('says the server sends no push when it has no keys', async () => {
+    mockNotification('granted');
+    renderPage('/settings/notifications');
+    expect(await screen.findByText(/does not send push notifications/)).toBeInTheDocument();
+  });
+
+  it('subscribes to push when turned on, sends a test through the server, and unsubscribes when turned off', async () => {
+    mockNotification('granted');
+    pushConfig.current = { publicKey: 'key' };
+    pushWeb.supported = true;
+    renderPage('/settings/notifications');
+    const toggle = await screen.findByRole('switch', { name: 'Notify me when a task needs me' });
+    await waitFor(() => expect(screen.queryByText(/does not send push notifications/)).not.toBeInTheDocument());
+    await userEvent.click(toggle);
+    await waitFor(() => expect(pushWeb.subscribePush).toHaveBeenCalledWith('key', expect.anything(), 'jascha'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Send test notification' }));
+    expect(await screen.findByText('Sent to 2 devices.')).toBeInTheDocument();
+    await userEvent.click(toggle);
+    await waitFor(() => expect(pushWeb.unsubscribePush).toHaveBeenCalledTimes(1));
+  });
 
   it('turns on after the browser grants permission, and remembers it', async () => {
     mockNotification('default');

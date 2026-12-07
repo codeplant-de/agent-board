@@ -1,6 +1,7 @@
 import { isReleaseVersion } from '@agent-board/shared';
 import { readFileSync } from 'node:fs';
 import { parseUsername } from './services/auth/username';
+import { decodeBase64url, isPushPublicKey } from './services/push/endpoint';
 
 type Env = NodeJS.ProcessEnv;
 
@@ -57,6 +58,16 @@ export interface NoLoginConfig {
 
 export type AuthConfig = LoginConfig | NoLoginConfig;
 
+/** The VAPID identity the server pushes under; the browser subscribes with `publicKey`. */
+export interface PushConfig {
+  /** base64url, 65 bytes: an uncompressed P-256 point. */
+  publicKey: string;
+  /** base64url, 32 bytes. */
+  privateKey: string;
+  /** A `mailto:` or `https:` URL the push services can reach the operator at. */
+  subject: string;
+}
+
 export interface Config {
   nodeEnv: string;
   port: number;
@@ -67,6 +78,8 @@ export interface Config {
   /** Owner for rows that predate tenancy; read only by the migration that adds owners. */
   backfillOwner: string | null;
   auth: AuthConfig;
+  /** Web Push, or null when the VAPID keys are not set: the board then only notifies the open tab. */
+  push: PushConfig | null;
   /** The newest CLI release, x.y.z, which the machine API advertises; null when this build does not know it. */
   cliVersion: string | null;
   /** The git commit this build came from, for the settings page; null when the build was not given one. */
@@ -243,6 +256,30 @@ function parseLogin(env: Env, nodeEnv: string): LoginConfig {
   };
 }
 
+function parsePush(env: Env): PushConfig | null {
+  const publicKey = optionalEnv(env, 'VAPID_PUBLIC_KEY');
+  const privateKey = optionalEnv(env, 'VAPID_PRIVATE_KEY');
+  const subject = optionalEnv(env, 'VAPID_SUBJECT');
+  if (!publicKey && !privateKey && !subject) return null;
+  if (!publicKey || !privateKey || !subject)
+    throw new Error('VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT go together: set all three or none');
+  if (!isPushPublicKey(publicKey))
+    throw new Error('VAPID_PUBLIC_KEY must be a base64url P-256 public key (65 bytes): generate one with vapid-keys');
+  if (!decodeBase64url(privateKey, 32))
+    throw new Error('VAPID_PRIVATE_KEY must be a base64url P-256 private key (32 bytes): generate one with vapid-keys');
+  if (!/^mailto:[^\s@]+@[^\s@]+$/.test(subject) && !isHttpsUrl(subject))
+    throw new Error('VAPID_SUBJECT must be a mailto: address or an https URL');
+  return { publicKey, privateKey, subject };
+}
+
+function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function loadConfig(env: Env = process.env): Config {
   const nodeEnv = env.NODE_ENV ?? 'development';
   return {
@@ -252,6 +289,7 @@ export function loadConfig(env: Env = process.env): Config {
     appDatabaseUrl: requireEnv(env, 'APP_DATABASE_URL'),
     backfillOwner: env.BACKFILL_OWNER?.trim().toLowerCase() || null,
     auth: parseNoLogin(env, nodeEnv) ?? parseLogin(env, nodeEnv),
+    push: parsePush(env),
     cliVersion: parseCliVersion(env.CLI_VERSION),
     revision: parseRevision(env.GIT_SHA),
   };

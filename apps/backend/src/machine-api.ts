@@ -57,6 +57,7 @@ import type { Config } from './config';
 import type { Db, DbOrTx } from './db/client';
 import { withOwner } from './db/scope';
 import type { Changes } from './services/changes';
+import type { Pusher } from './services/push/pusher';
 import { AppError } from './services/errors';
 import { getKeys } from './services/keys';
 import {
@@ -538,6 +539,8 @@ const DISPATCH_WRITES = new Set([
 export interface MachineApiOptions {
   /** How often an open event stream gets a ping and has its token checked again. */
   pingMs: number;
+  /** Null when the VAPID keys are not configured. */
+  push: Pusher | null;
   /** Which client feature each enum value needs; tests hand in a table with a value added after the baseline. */
   vocabulary?: VocabularyFeatures;
 }
@@ -571,7 +574,7 @@ export function registerMachineApi(
   db: Db,
   config: Config,
   changes: Changes,
-  { pingMs, vocabulary }: MachineApiOptions,
+  { pingMs, push, vocabulary }: MachineApiOptions,
 ): void {
   const streams = new Set<() => void>();
   // The server waits for open connections to end before it closes; these never would.
@@ -650,7 +653,10 @@ export function registerMachineApi(
           ...(vocabulary === undefined ? {} : { vocabulary }),
         });
       });
-      if (DISPATCH_WRITES.has(command)) changes.notify(machine.owner);
+      if (DISPATCH_WRITES.has(command)) {
+        changes.notify(machine.owner);
+        push?.notify(machine.owner);
+      }
       return { result };
     }
 

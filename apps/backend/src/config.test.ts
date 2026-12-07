@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { generateVAPIDKeys } from 'web-push';
 import { loadConfig } from './config';
 
 const base = { DATABASE_URL: 'postgresql://x/y', APP_DATABASE_URL: 'postgresql://x/y' };
@@ -190,5 +191,45 @@ describe('GIT_SHA', () => {
 
   it.each(['', 'main', 'abc', 'g'.repeat(40), 'a'.repeat(41)])('is unknown for %j', (value) => {
     expect(load({ ...noLogin, GIT_SHA: value }).revision).toBeNull();
+  });
+});
+
+describe('push', () => {
+  const { publicKey, privateKey } = generateVAPIDKeys();
+  const keys = { VAPID_PUBLIC_KEY: publicKey, VAPID_PRIVATE_KEY: privateKey, VAPID_SUBJECT: 'mailto:ops@example.com' };
+
+  it('is off without any of the three settings', () => {
+    expect(load(login).push).toBeNull();
+  });
+
+  it('is on with all three, for either kind of subject', () => {
+    expect(load({ ...login, ...keys }).push).toEqual({ publicKey, privateKey, subject: 'mailto:ops@example.com' });
+    expect(load({ ...login, ...keys, VAPID_SUBJECT: 'https://board.example.com/contact' }).push?.subject).toBe(
+      'https://board.example.com/contact',
+    );
+  });
+
+  it.each(['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT'])('refuses a start without %s', (name) => {
+    const { [name]: _left, ...rest } = keys as Record<string, string>;
+    expect(() => load({ ...login, ...rest })).toThrow('go together');
+  });
+
+  it('refuses keys of the wrong shape', () => {
+    expect(() => load({ ...login, ...keys, VAPID_PUBLIC_KEY: privateKey })).toThrow('VAPID_PUBLIC_KEY');
+    expect(() => load({ ...login, ...keys, VAPID_PUBLIC_KEY: `${publicKey}=` })).toThrow('VAPID_PUBLIC_KEY');
+    expect(() => load({ ...login, ...keys, VAPID_PUBLIC_KEY: Buffer.alloc(65, 1).toString('base64url') })).toThrow(
+      'VAPID_PUBLIC_KEY',
+    );
+    expect(() => load({ ...login, ...keys, VAPID_PRIVATE_KEY: publicKey })).toThrow('VAPID_PRIVATE_KEY');
+    expect(() => load({ ...login, ...keys, VAPID_PRIVATE_KEY: 'not base64url!' })).toThrow('VAPID_PRIVATE_KEY');
+  });
+
+  it('refuses a subject that is neither a mailto: address nor an https URL', () => {
+    for (const subject of ['ops@example.com', 'http://board.example.com', 'mailto:', 'mailto:two words@x.y'])
+      expect(() => load({ ...login, ...keys, VAPID_SUBJECT: subject })).toThrow('VAPID_SUBJECT');
+  });
+
+  it('also works with login off', () => {
+    expect(load({ NO_LOGIN_USER: 'dev', ...keys }).push?.publicKey).toBe(publicKey);
   });
 });

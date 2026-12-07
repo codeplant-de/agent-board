@@ -16,6 +16,7 @@ import {
   text,
   timestamp,
   unique,
+  uuid,
   type AnyPgColumn,
   type PgTableExtraConfigValue,
 } from 'drizzle-orm/pg-core';
@@ -434,6 +435,45 @@ export const sessions = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   },
   (t) => [index('session_owner_idx').on(t.owner), index('session_expires_idx').on(t.expiresAt), tenant()],
+).enableRLS();
+
+/**
+ * A browser the user allowed to push to (`pushManager.subscribe`). Clear on purpose: the server posts to `endpoint`, encrypted
+ * to `p256dh` and `auth`, so it has to read them. Not part of an export: it belongs to the device, not the board.
+ */
+export const pushSubscriptions = pgTable(
+  'push_subscription',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    owner: owner(),
+    endpoint: text('endpoint').notNull(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    createdAt: createdAt(),
+    lastSentAt: timestamp('last_sent_at', { withTimezone: true }),
+  },
+  (t) => [unique('push_subscription_endpoint_unique').on(t.owner, t.endpoint), tenant()],
+).enableRLS();
+
+/**
+ * A task that entered Needs me and has not been pushed yet, written in the transaction of the move and deleted when sent or
+ * expired. `kind` is `question` when the task waits on an open question, else `needs-me`. Clear: the server sends it.
+ */
+export const pushOutbox = pgTable(
+  'push_outbox',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    owner: owner(),
+    taskId: text('task_id').notNull(),
+    kind: text('kind').notNull(),
+    createdAt: writtenAt(),
+  },
+  (t) => [
+    check('push_outbox_kind', sql`${t.kind} in ('question', 'needs-me')`),
+    index('push_outbox_owner_idx').on(t.owner, t.createdAt),
+    ownerFk('push_outbox_task_fk', [t.owner, t.taskId], [tasks.owner, tasks.id], 'cascade'),
+    tenant(),
+  ],
 ).enableRLS();
 
 /** A WebAuthn credential of a user. The name is a device label the user chose, clear text like a machine name. */
