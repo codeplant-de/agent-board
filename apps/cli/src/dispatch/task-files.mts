@@ -1,16 +1,18 @@
-// What a task leaves on this machine after its runs: its log (logs.mts) and its session record (sessions.mts). The dispatcher
-// lists them and drops those of finished tasks (see pruneTaskFiles in dispatch.mts).
+// What a task leaves on this machine after its runs: its log (logs.mts), its session record (sessions.mts) and its hand-over
+// record (worker/handover.mts). The dispatcher lists them and drops those of finished tasks (see pruneTaskFiles in dispatch.mts).
 //   <state dir>/logs/<task>.log
 //   <state dir>/sessions/<task>
+//   <state dir>/handover/<task>.json
 import { lstatSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { isSafeTaskId } from '@agent-board/shared';
 import { getPaths } from '../config/config.mts';
 import { requireTaskId } from '../task-id.mts';
+import { HANDOVER_SUFFIX, handoverFile } from '../worker/handover.mts';
 import { LOG_SUFFIX, logFile } from '../worker/logs.mts';
 import { sessionFile } from '../worker/sessions.mts';
 
-export type TaskFileKind = 'log' | 'session';
+export type TaskFileKind = 'log' | 'session' | 'handover';
 
 export interface TaskFile {
   kind: TaskFileKind;
@@ -19,16 +21,17 @@ export interface TaskFile {
 }
 
 export interface TaskFileStore {
-  // Every log and session record here, of any task.
+  // Every log, session record and hand-over record here, of any task.
   list(): TaskFile[];
   remove(file: Pick<TaskFile, 'kind' | 'taskId'>): void;
 }
 
 export function createTaskFileStore(
-  { logDir, sessionDir }: { logDir: string; sessionDir: string } = getPaths(),
+  { logDir, sessionDir, handoverDir }: { logDir: string; sessionDir: string; handoverDir: string } = getPaths(),
 ): TaskFileStore {
   const path = ({ kind, taskId }: Pick<TaskFile, 'kind' | 'taskId'>): string => {
     requireTaskId(taskId);
+    if (kind === 'handover') return handoverFile(handoverDir, taskId);
     return kind === 'log' ? logFile(logDir, taskId) : sessionFile(sessionDir, taskId);
   };
   // Only regular files named for a task: anything else in the directory is not ours to touch.
@@ -52,7 +55,11 @@ export function createTaskFileStore(
     });
   };
   return {
-    list: () => [...scan('log', logDir, LOG_SUFFIX), ...scan('session', sessionDir, '')],
+    list: () => [
+      ...scan('log', logDir, LOG_SUFFIX),
+      ...scan('session', sessionDir, ''),
+      ...scan('handover', handoverDir, HANDOVER_SUFFIX),
+    ],
     remove(file) {
       rmSync(path(file), { force: true });
     },

@@ -40,6 +40,8 @@ import { createPrRefreshState, PR_REFRESH_INTERVAL_MS, prRefreshFile } from './p
 import type { PrRefreshState } from './pr-states.mts';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createWatchStore } from '../watch/store.mts';
+import type { BoardHandover } from '@agent-board/shared';
+import type { HandoverRecord } from '../worker/handover.mts';
 import type { WatchEvent } from '../watch/store.mts';
 import { commandDef, commandResult, timerDef } from '../__tests__/helpers/watch.mts';
 import { HEARTBEAT_STALE_MS } from '../watch/tick.mts';
@@ -2096,4 +2098,193 @@ test('the catalogue carries the settings status, the update policy and why an ag
   assert.deepEqual(sent?.agents?.errors, { broken: AGENT_UNUSABLE });
   assert.equal(JSON.stringify(sent).includes('tool'), false, 'no fragment of a definition');
   assert.equal(JSON.stringify(sent).includes('repo'), false);
+});
+
+const SESSION = '11111111-1111-4111-8111-111111111111';
+
+// A machine with the hand-over on, whose sessions and records are given: `records` by task, from the minutes before NOW of the
+// session's last request.
+function withHandover(
+  tasks: ReturnType<typeof task>[],
+  records: Record<string, { minutesAgo: number; contextTokens?: number; handover?: boolean; skipped?: string }>,
+  options: { active?: string[]; settings?: BoardHandover | undefined; dryRun?: boolean; unknownSession?: boolean } = {},
+) {
+  const made = setup(tasks, options.active ?? []);
+  const held = new Map<string, HandoverRecord>(
+    Object.entries(records).map(([id, { minutesAgo, contextTokens, handover, skipped }]) => [
+      id,
+      {
+        sessionId: SESSION,
+        lastRequestAt: new Date(NOW.getTime() - minutesAgo * MIN),
+        contextTokens: contextTokens ?? 50_000,
+        ...(handover ? { handover: { at: NOW, summary: 'done so far' } } : {}),
+        ...(skipped === undefined ? {} : { skipped }),
+      },
+    ]),
+  );
+  const written: string[] = [];
+  made.deps.handover = {
+    records: {
+      read: (id) => held.get(id),
+      write: (id, record) => {
+        held.set(id, record);
+        written.push(id);
+      },
+    },
+    sessions: {
+      has: (_id, session) => options.unknownSession !== true && session === SESSION,
+      record: () => undefined,
+    },
+  };
+  made.deps.config = {
+    ...made.deps.config,
+    ...(options.settings === undefined && 'settings' in options
+      ? {}
+      : { handover: options.settings ?? { afterMinutes: 50, minContextTokens: 40_000 } }),
+  };
+  if (options.dryRun) made.deps.dryRun = true;
+  return { ...made, held, written };
+}
+
+const parked = (overrides: Partial<ReturnType<typeof task>> = {}) =>
+  task({ id: 't1', status: 'needs-me', machine: 'here', sessionId: SESSION, input: 'work', ...overrides });
+
+test('a hand-over run starts for a parked task once its window opens: the run file says so, and the task is not claimed', async () => {
+  const { deps, started, backend, logs, files } = withHandover([parked()], { t1: { minutesAgo: 50 } });
+  await runDispatch(deps);
+  assert.deepEqual(started, ['t1']);
+  assert.equal(files.runs.get('t1')?.kind, 'handover');
+  assert.equal(files.runs.get('t1')?.lane, 'general');
+  assert.ok(logs.includes('HANDOVER t1 lane=general'));
+  assert.deepEqual(
+    backend.writes.filter((write) => !write.startsWith('usage')),
+    [],
+    'no claim and no start note',
+  );
+  assert.ok(logs.some((line) => line.startsWith('TICK started=0') && line.includes('handovers=1')));
+});
+
+test('a waiting task gets one as well', async () => {
+  const { deps, started } = withHandover([parked({ status: 'waiting' })], { t1: { minutesAgo: 54 } });
+  await runDispatch(deps);
+  assert.deepEqual(started, ['t1']);
+});
+
+test('before afterMinutes nothing starts, and the tick is announced for the moment the window opens', async () => {
+  const { deps, started, files } = withHandover([parked()], { t1: { minutesAgo: 40 } });
+  await runDispatch(deps);
+  assert.deepEqual(started, []);
+  assert.equal(files.next?.getTime(), NOW.getTime() + 10 * MIN);
+});
+
+test('past minute 55 it is skipped for good, logged once, and remembered in the record', async () => {
+  const first = withHandover([parked()], { t1: { minutesAgo: 56 } });
+  await runDispatch(first.deps);
+  assert.deepEqual(first.started, []);
+  assert.equal(first.logs.filter((line) => line.startsWith('HANDOVER-SKIP t1 ')).length, 1);
+  assert.equal(first.held.get('t1')?.skipped, 'window missed');
+  await runDispatch(first.deps);
+  assert.equal(first.logs.filter((line) => line.startsWith('HANDOVER-SKIP')).length, 1, 'once');
+  assert.deepEqual(first.started, []);
+});
+
+test('nothing is written or started in a dry run, which says what it would do', async () => {
+  const { deps, started, logs, files, written } = withHandover(
+    [parked()],
+    { t1: { minutesAgo: 51 } },
+    { dryRun: true },
+  );
+  await runDispatch(deps);
+  assert.deepEqual(started, []);
+  assert.ok(logs.includes('DRY handover t1'));
+  assert.equal(files.runs.size, 0);
+  const missed = withHandover([parked()], { t1: { minutesAgo: 58 } }, { dryRun: true });
+  await runDispatch(missed.deps);
+  assert.ok(missed.logs.some((line) => line.startsWith('HANDOVER-SKIP t1')));
+  assert.deepEqual(missed.written, []);
+  assert.deepEqual(written, []);
+});
+
+test('no hand-over run for a task that is not parked here with a session this machine started, or that has one already', async () => {
+  const cases: [
+    string,
+    Parameters<typeof parked>[0],
+    Parameters<typeof withHandover>[1],
+    Parameters<typeof withHandover>[2]?,
+  ][] = [
+    ['todo', { status: 'todo' }, { t1: { minutesAgo: 51 } }],
+    ['running', { status: 'running' }, { t1: { minutesAgo: 51 } }],
+    ['done', { status: 'done' }, { t1: { minutesAgo: 51 } }],
+    ['closed', { closed: true }, { t1: { minutesAgo: 51 } }],
+    ['another machine', { machine: 'there' }, { t1: { minutesAgo: 51 } }],
+    ['no session', { sessionId: null }, { t1: { minutesAgo: 51 } }],
+    ['another session', { sessionId: '22222222-2222-4222-8222-222222222222' }, { t1: { minutesAgo: 51 } }],
+    ['a session this machine did not start', {}, { t1: { minutesAgo: 51 } }, { unknownSession: true }],
+    ['no record', {}, {}],
+    ['a small context', {}, { t1: { minutesAgo: 51, contextTokens: 39_999 } }],
+    ['a hand-over already', {}, { t1: { minutesAgo: 51, handover: true } }],
+    ['a failed attempt', {}, { t1: { minutesAgo: 51, skipped: 'failed' } }],
+    ['the setting off', {}, { t1: { minutesAgo: 51 } }, { settings: undefined }],
+  ];
+  for (const [name, overrides, records, options] of cases) {
+    const { deps, started, files, logs } = withHandover([parked(overrides)], records, options);
+    await runDispatch(deps);
+    assert.ok(!logs.some((line) => line.startsWith('HANDOVER')), name);
+    assert.notEqual(files.runs.get('t1')?.kind, 'handover', name);
+    assert.ok(!started.includes('t1') || overrides?.status === 'todo', name);
+  }
+});
+
+test('a hand-over waits for a free slot and never takes one from a task waiting in Todo', async () => {
+  const full = withHandover(
+    [parked(), running('r1'), running('r2')],
+    { t1: { minutesAgo: 52 } },
+    {
+      active: ['agent-board-r1', 'agent-board-r2'],
+    },
+  );
+  await runDispatch(full.deps);
+  assert.deepEqual(full.started, []);
+  assert.ok(!full.logs.some((line) => line.startsWith('HANDOVER')));
+  const contested = withHandover(
+    [parked(), running('r1'), todo('t2')],
+    { t1: { minutesAgo: 52 } },
+    {
+      active: ['agent-board-r1'],
+    },
+  );
+  await runDispatch(contested.deps);
+  assert.deepEqual(contested.started, ['t2']);
+});
+
+test('a hand-over run is not held back by a worker of the task, and a task held by usage limits gets none', async () => {
+  const busy = withHandover([parked()], { t1: { minutesAgo: 52 } }, { active: ['agent-board-t1'] });
+  await runDispatch(busy.deps);
+  assert.deepEqual(busy.started, []);
+  const limited = withHandover([parked({ priority: 'low' })], { t1: { minutesAgo: 52 } });
+  limited.deps.config = { ...limited.deps.config, usageLimits: { fiveHour: 50, priority: 'normal' } };
+  limited.deps.usage = {
+    read: () => ({
+      fiveHour: {
+        utilization: 0.9,
+        resetsAt: new Date(NOW.getTime() + 60 * MIN).toISOString(),
+        seenAt: NOW.toISOString(),
+      },
+    }),
+  };
+  await runDispatch(limited.deps);
+  assert.deepEqual(limited.started, []);
+});
+
+test('a hand-over run is not paused for the lane and does not make the dispatcher look again every 5 seconds', async () => {
+  const { deps, files } = withHandover([parked(), todo('t2'), todo('t3')], {}, { active: ['agent-board-t1'] });
+  files.runs.set('t1', {
+    lane: 'general',
+    borrowed: true,
+    startedAt: new Date(NOW.getTime() - 20 * MIN),
+    kind: 'handover',
+  });
+  await runDispatch(deps);
+  assert.equal(files.pauses.size, 0, 'a borrowed hand-over is left alone');
+  assert.equal(files.next, undefined);
 });

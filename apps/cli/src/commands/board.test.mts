@@ -18,9 +18,10 @@ import {
   polish,
 } from './board.mts';
 import { BackendError } from '../backend/backend.mts';
-import { parseWireTask } from '@agent-board/shared';
+import { HANDOVER_MARKER, parseWireTask, RUN_START_MARKER } from '@agent-board/shared';
 import type { LinkingContext } from '../cli.mts';
-import { CONFIG, fakeBackend, linkTo, note, schedule, task } from '../__tests__/helpers/fakes.mts';
+import { CONFIG, fakeBackend, linkTo, note, schedule, SESSION, task } from '../__tests__/helpers/fakes.mts';
+import { clockTime } from '../watch/fence.mts';
 import { runBoard } from './program.mts';
 import { UsageError } from '../cli.mts';
 
@@ -590,3 +591,32 @@ for (const platform of ['linux', 'darwin'])
       }
     },
   );
+
+test('board show says how the next run of a task with a hand-over continues, with the choice when the user made one', () => {
+  const at = (minute: number): Date => new Date(Date.UTC(2026, 10, 13, 10, minute));
+  const handover = note(`${HANDOVER_MARKER}\n\nsummary`, at(0));
+  const parked = (overrides: Partial<Parameters<typeof task>[0]> = {}) =>
+    task({ id: 'a', title: 'T', status: 'needs-me', sessionId: SESSION, machine: 'here', workdir: '/w', ...overrides });
+  const line = (overrides: Parameters<typeof parked>[0], minute: number, notes = [handover]): string | undefined =>
+    renderThread(parked(overrides), notes, at(minute))
+      .split('\n')
+      .find((text) => text.startsWith('next run:'));
+  const expires = clockTime(at(60), at(0));
+  assert.equal(line({}, 30), `next run: resumes its session (cache warm until ${expires})`);
+  assert.equal(line({}, 61), `next run: starts fresh from the hand-over (cache expired at ${expires})`);
+  assert.equal(
+    line({ continueFrom: 'handover' }, 30),
+    `next run: starts fresh from the hand-over (cache warm until ${expires}, your choice)`,
+  );
+  assert.equal(
+    line({ continueFrom: 'session' }, 61),
+    `next run: resumes its session (cache expired at ${expires}, your choice)`,
+  );
+  assert.match(renderThread(parked(), [handover], at(30)), /session: .*\nnext run: .*\n\n## Input/);
+  assert.equal(line({}, 30, []), undefined, 'no hand-over');
+  assert.equal(line({ sessionId: null }, 30), undefined, 'no session');
+  assert.equal(line({ closed: true }, 30), undefined);
+  assert.equal(line({ status: 'done' }, 30), undefined);
+  const restarted = [handover, note(`${RUN_START_MARKER} x`, at(10), { author: 'system', kind: 'event' })];
+  assert.equal(line({}, 30, restarted), undefined, 'the run after it started over');
+});

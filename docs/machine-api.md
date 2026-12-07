@@ -151,6 +151,7 @@ Capabilities and vocabulary have names. An additive change then needs no version
 | `run-inbox.superseded`    | The `superseded` field of `run-inbox`.                                                                                                          |          |
 | `task.group`              | The `group` key of `add-task` and `update-task`, and the `group` and `heldBy` fields of a task, see [Concurrency groups](#concurrency-groups).  |          |
 | `task.close`              | The `close-task` command and the `closing` field of `run-inbox`, see [`close-task`](#close-task).                                               |          |
+| `task.continue-from`      | The task's `continueFrom` field, see [Continue from](#continue-from).                                                                           |          |
 
 - The baseline (`BASELINE_SERVER_FEATURES`) is what the server of contract 9 has. A server that answers no `features` key is taken to have exactly the baseline.
 - A new server capability appends its name to `ADDED_SERVER_FEATURES` in the same commit that implements it.
@@ -480,6 +481,14 @@ The CLI sends `autoDone` only to a server that lists `task.auto-done`, and refus
 | `machine` | `claim-task`, `wake`, `fail`, `pause` and `stopped`, and `update-task` without `run`, which covers a script's `board move`, a keyed requeue of `board schedule --key` and a terminal. |
 
 `board events` prints it as the `actor` of a `moved` event.
+
+### Continue from
+
+`continueFrom` is `session` or `handover`: the user's choice of how the next run continues a session that left a hand-over (see [Hand-over before the cache expires](workers.md#hand-over-before-the-cache-expires)). It is clear, absent when the user made no choice, and absent from a server without `task.continue-from`. Only the browser sets it. The server clears it on every `claim-task`, on Re-run fresh and when the task's directory changes, since the last two drop the session. A client reads a value it does not know as absent.
+
+A worker reads it only for a run that would resume: `session` resumes the session even after its cache expired, and `handover` starts a fresh session from the hand-over the worker keeps for that session, even before. Without a hand-over on the machine, either value resumes.
+
+A hand-over is not a note kind. The worker posts it with `add-note` as the agent's `comment`, and its text starts with `agent-board: hand-over`, like the notes of watch events.
 
 ### Pull requests
 

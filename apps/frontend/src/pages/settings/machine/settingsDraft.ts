@@ -9,6 +9,7 @@ import {
   machineSetting,
   machineSettingsProblem,
   MAX_LANES,
+  type BoardHandover,
   type BoardUsageLimits,
   type MachineSettings,
   type Priority,
@@ -33,6 +34,9 @@ export interface SettingsDraft {
   fiveHour: string;
   sevenDay: string;
   priority: Priority;
+  handover: boolean;
+  handoverAfterMinutes: string;
+  handoverMinContextTokens: string;
   /** By directory path; an empty text is no label. */
   labels: Record<string, string>;
 }
@@ -45,6 +49,8 @@ export interface DraftProblems {
   maxRunHours?: string;
   fiveHour?: string;
   sevenDay?: string;
+  handoverAfterMinutes?: string;
+  handoverMinContextTokens?: string;
   /** By directory path. */
   labels: Record<string, string>;
   /** The shared check refused what the field checks let through. */
@@ -57,7 +63,7 @@ const laneKey = (name: string): string => `saved-${name}`;
 export function draftFrom(settings: MachineSettings): SettingsDraft {
   const names = Object.keys(settings.lanes);
   const marked = names.find((name) => settings.lanes[name]?.default === true) ?? names[0] ?? '';
-  const { usageLimits } = settings;
+  const { usageLimits, handover } = settings;
   return {
     lanes: names.map((name) => ({ key: laneKey(name), name, slots: String(settings.lanes[name]?.slots ?? '') })),
     defaultLane: laneKey(marked),
@@ -68,6 +74,9 @@ export function draftFrom(settings: MachineSettings): SettingsDraft {
     fiveHour: usageLimits?.fiveHour === undefined ? '' : String(usageLimits.fiveHour),
     sevenDay: usageLimits?.sevenDay === undefined ? '' : String(usageLimits.sevenDay),
     priority: usageLimits?.priority ?? MACHINE_DEFAULTS.usagePriority,
+    handover: handover !== undefined,
+    handoverAfterMinutes: String(handover?.afterMinutes ?? MACHINE_DEFAULTS.handoverAfterMinutes),
+    handoverMinContextTokens: String(handover?.minContextTokens ?? MACHINE_DEFAULTS.handoverMinContextTokens),
     labels: { ...settings.labels },
   };
 }
@@ -126,6 +135,19 @@ export function settingsFromDraft(
     else usage[window] = parsed.value;
   }
 
+  const handover: BoardHandover = {
+    afterMinutes: MACHINE_DEFAULTS.handoverAfterMinutes,
+    minContextTokens: MACHINE_DEFAULTS.handoverMinContextTokens,
+  };
+  if (draft.handover) {
+    const after = wholeNumber(draft.handoverAfterMinutes, 'handover.afterMinutes');
+    if ('problem' in after) problems.handoverAfterMinutes = after.problem;
+    else handover.afterMinutes = after.value;
+    const tokens = wholeNumber(draft.handoverMinContextTokens, 'handover.minContextTokens');
+    if ('problem' in tokens) problems.handoverMinContextTokens = tokens.problem;
+    else handover.minContextTokens = tokens.value;
+  }
+
   const labels: Record<string, string> = {};
   for (const path of Object.keys(draft.labels)) {
     const label = labelOf(draft, path);
@@ -139,13 +161,16 @@ export function settingsFromDraft(
     Object.keys(problems.labels).length > 0 ||
     MINUTES.some((path) => problems[path] !== undefined) ||
     problems.fiveHour !== undefined ||
-    problems.sevenDay !== undefined;
+    problems.sevenDay !== undefined ||
+    problems.handoverAfterMinutes !== undefined ||
+    problems.handoverMinContextTokens !== undefined;
   if (fieldProblem) return { problems };
 
   const settings: MachineSettings = {
     lanes,
     ...numbers,
     ...(draft.limited ? { usageLimits: usage } : {}),
+    ...(draft.handover ? { handover } : {}),
     labels,
   };
   const other = machineSettingsProblem({ version: 1, ...settings });
@@ -163,6 +188,9 @@ export function sectionsOf(draft: SettingsDraft): Record<string, string> {
     maxRunHours: draft.maxRunHours.trim(),
     usageLimits: draft.limited
       ? JSON.stringify([draft.fiveHour.trim(), draft.sevenDay.trim(), draft.priority])
+      : 'none',
+    handover: draft.handover
+      ? JSON.stringify([draft.handoverAfterMinutes.trim(), draft.handoverMinContextTokens.trim()])
       : 'none',
     ...Object.fromEntries(
       Object.keys(draft.labels)
@@ -188,6 +216,13 @@ function takeSection(into: SettingsDraft, from: SettingsDraft, id: string): Sett
       sevenDay: from.sevenDay,
       priority: from.priority,
     };
+  if (id === 'handover')
+    return {
+      ...into,
+      handover: from.handover,
+      handoverAfterMinutes: from.handoverAfterMinutes,
+      handoverMinContextTokens: from.handoverMinContextTokens,
+    };
   if (id.startsWith('label ')) {
     const path = id.slice('label '.length);
     const { [path]: _dropped, ...rest } = into.labels;
@@ -207,6 +242,7 @@ const SECTION_NAMES: Record<string, string> = {
   inactivityMinutes: 'inactivity',
   maxRunHours: 'maximum run time',
   usageLimits: 'usage limits',
+  handover: 'hand-over',
 };
 
 /** A part of the form in words, for the notice that tells what changed. */

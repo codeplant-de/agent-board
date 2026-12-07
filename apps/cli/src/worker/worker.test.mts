@@ -16,6 +16,7 @@ import type { WorkerDeps } from './worker.mts';
 import {
   CONFIG,
   fakeBackend,
+  fakeHandovers,
   fakeRunFiles,
   fakeSessions,
   fakeWorktreeLocks,
@@ -61,6 +62,7 @@ function setup(result: RunResult | Error, moveDuringRun = false) {
     home: '/h',
     newSessionId: () => SESSION,
     sessions: fakeSessions(),
+    handovers: fakeHandovers(),
     worktreeLocks: fakeWorktreeLocks(),
     files: fakeRunFiles(),
     hookCommand: (dir, id) => `hook ${dir} ${id}`,
@@ -2439,4 +2441,212 @@ test('a task the user named, and a worker without a title call, write no title',
     assert.equal(called, false);
     assert.ok(!backend.writes.some((w) => w.startsWith('set-title')));
   }
+});
+
+const assistantLine = (usage: Record<string, number>, extra: Record<string, unknown> = {}): string =>
+  JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [], usage }, ...extra });
+const resultLine = (result: string, isError = false): string =>
+  JSON.stringify({ type: 'result', subtype: 'success', result, is_error: isError });
+
+test("the end of every run records the session's last request and the size of its context", async () => {
+  const { deps, backend } = setup({ exitCode: 0, signal: null }, true);
+  const at = new Date('2026-01-01T12:00:00Z');
+  deps.now = () => at;
+  deps.handovers.write('w1', {
+    sessionId: OTHER_SESSION,
+    lastRequestAt: new Date(0),
+    contextTokens: 1,
+    handover: { at: new Date(0), summary: 'old' },
+  });
+  deps.run = async (_invocation, _taskId, _env, _watch, onLine) => {
+    onLine(assistantLine({ input_tokens: 3, cache_creation_input_tokens: 100, cache_read_input_tokens: 4000 }));
+    // A subagent's message has a context of its own.
+    onLine(assistantLine({ input_tokens: 9_999 }, { parent_tool_use_id: 'toolu_1' }));
+    backend.tasks[0]!.status = 'needs-me';
+    return { exitCode: 0, signal: null };
+  };
+  await runWorker(deps, 'w1');
+  assert.deepEqual(deps.handovers.read('w1'), { sessionId: SESSION, lastRequestAt: at, contextTokens: 4103 });
+});
+
+test('a run without a request leaves the record as it was', async () => {
+  const { deps } = setup({ exitCode: 0, signal: null }, true);
+  const before = { sessionId: SESSION, lastRequestAt: new Date(0), contextTokens: 1 };
+  deps.handovers.write('w1', before);
+  await runWorker(deps, 'w1');
+  assert.deepEqual(deps.handovers.read('w1'), before);
+});
+
+const SUMMARY = '## Goal\nShip the thing.\n\n## State of the work\nBranch b, PR 7.';
+
+// A parked task with a session this machine started and a record of it, started as a hand-over run.
+function setupHandover(overrides: Partial<Task> = {}) {
+  const harness = setup({ exitCode: 0, signal: null });
+  Object.assign(harness.backend.tasks[0]!, {
+    status: 'needs-me',
+    sessionId: SESSION,
+    runStartedAt: null,
+    ...overrides,
+  });
+  harness.deps.sessions.record('w1', SESSION);
+  const asked = new Date('2026-01-01T12:50:00Z');
+  harness.deps.handovers.write('w1', { sessionId: SESSION, lastRequestAt: asked, contextTokens: 80_000 });
+  harness.deps.files.writeRun('w1', { lane: 'general', borrowed: false, startedAt: asked, kind: 'handover' });
+  harness.deps.now = () => new Date('2026-01-01T12:51:00Z');
+  const ran: { invocation: Invocation; env: Record<string, string>; watch: Watch }[] = [];
+  harness.deps.run = async (invocation, _taskId, env, watch, onLine) => {
+    ran.push({ invocation, env, watch });
+    onLine(assistantLine({ input_tokens: 5, cache_read_input_tokens: 80_500 }));
+    onLine(resultLine(`\n${SUMMARY}\n`));
+    return { exitCode: 0, signal: null };
+  };
+  return { ...harness, ran };
+}
+
+test('a hand-over run resumes the session for a summary and posts it as a note, without claiming the task', async () => {
+  const { deps, backend, ran, calls } = setupHandover();
+  await runWorker(deps, 'w1');
+  assert.equal(ran.length, 1);
+  const { invocation, env } = ran[0]!;
+  assert.ok(invocation.args.includes(`--resume=${SESSION}`));
+  assert.ok(!invocation.args.some((arg) => arg.startsWith('--session-id') || arg === '--fork-session'));
+  assert.match(invocation.prompt, /hand-over for board task w1.*do not call any tools/s);
+  assert.equal(env['AGENT_BOARD_TASK'], 'w1');
+  assert.equal(env['AGENT_BOARD_RUN'], undefined);
+  assert.deepEqual(
+    backend.writes,
+    [`note w1: agent-board: hand-over\n\n${SUMMARY}`],
+    'only the note: no claim, update or transcript',
+  );
+  assert.equal(backend.tasks[0]?.status, 'needs-me');
+  assert.deepEqual(deps.handovers.read('w1'), {
+    sessionId: SESSION,
+    lastRequestAt: new Date('2026-01-01T12:51:00Z'),
+    contextTokens: 80_505,
+    handover: { at: new Date('2026-01-01T12:51:00Z'), summary: SUMMARY },
+  });
+  assert.equal((deps.files as ReturnType<typeof fakeRunFiles>).runs.size, 0, 'the run files are gone');
+  assert.ok(calls.some((line) => line.includes('hand-over written')));
+  assert.ok(!calls.some((line) => line.startsWith('reset ')), 'the log of the run before is kept');
+});
+
+test('a hand-over run hands the agent nothing: events wait in the spool for the next real run, and the task stays marked live', async () => {
+  const { deps, ran } = setupHandover();
+  spoolEvent(deps, 'ci', '2026-01-01T12:40:00.000Z');
+  let during: number | undefined;
+  const run = deps.run;
+  deps.run = async (...args) => {
+    during = deps.watches.livePid('w1');
+    return run(...args);
+  };
+  await runWorker(deps, 'w1');
+  assert.equal(deps.watches.events('w1').length, 1);
+  assert.equal(during, process.pid, 'so that nothing wakes the task during the run');
+  assert.equal(deps.watches.livePid('w1'), undefined);
+  assert.equal(ran[0]?.watch.start, undefined);
+  assert.equal(ran[0]?.watch.onTurnEnd, undefined);
+  assert.doesNotMatch(ran[0]?.invocation.prompt ?? '', /ci is done/);
+});
+
+test('a hand-over run for a task that moved on exits quietly, and so do ones that do not match the record', async () => {
+  const cases: [string, Partial<Task>][] = [
+    ['todo', { status: 'todo' }],
+    ['running', { status: 'running' }],
+    ['closed', { closed: true }],
+    ['another session', { sessionId: OTHER_SESSION }],
+    ['no session', { sessionId: null }],
+  ];
+  for (const [name, overrides] of cases) {
+    const { deps, backend, ran, calls } = setupHandover(overrides);
+    await runWorker(deps, 'w1');
+    assert.equal(ran.length, 0, name);
+    assert.deepEqual(backend.writes, [], name);
+    assert.ok(
+      calls.some((line) => line.includes('hand-over not written')),
+      name,
+    );
+  }
+  const foreign = setupHandover();
+  foreign.deps.sessions.record('w1', OTHER_SESSION);
+  await runWorker(foreign.deps, 'w1');
+  assert.equal(foreign.ran.length, 0, 'a session this machine did not start');
+});
+
+test('a failed hand-over run posts nothing and is not tried again', async () => {
+  for (const make of [
+    (harness: ReturnType<typeof setupHandover>) => {
+      harness.deps.run = async () => ({ exitCode: 1, signal: null });
+    },
+    (harness: ReturnType<typeof setupHandover>) => {
+      harness.deps.run = async (_i, _t, _e, _w, onLine) => {
+        onLine(resultLine('   '));
+        return { exitCode: 0, signal: null };
+      };
+    },
+    (harness: ReturnType<typeof setupHandover>) => {
+      harness.deps.run = async (_i, _t, _e, _w, onLine) => {
+        onLine(resultLine('API error', true));
+        return { exitCode: 0, signal: null };
+      };
+    },
+    (harness: ReturnType<typeof setupHandover>) => {
+      harness.deps.run = async () => {
+        throw new Error('could not start claude');
+      };
+    },
+  ]) {
+    const harness = setupHandover();
+    make(harness);
+    await runWorker(harness.deps, 'w1');
+    assert.deepEqual(harness.backend.writes, []);
+    const record = harness.deps.handovers.read('w1');
+    assert.equal(record?.handover, undefined);
+    assert.ok(record?.skipped !== undefined);
+    assert.equal((harness.deps.files as ReturnType<typeof fakeRunFiles>).runs.size, 0);
+  }
+});
+
+test('a hand-over run is stopped after 10 minutes', async () => {
+  const { deps, ran } = setupHandover();
+  let clock = new Date('2026-01-01T12:51:00Z').getTime();
+  deps.now = () => new Date(clock);
+  deps.run = async (invocation, _taskId, env, watch) => {
+    assert.deepEqual(await watch.tick(), { kind: 'continue' });
+    clock += 11 * 60_000;
+    const decision = await watch.tick();
+    assert.ok(decision.kind === 'stop');
+    assert.match(decision.message, /10 minutes/);
+    ran.push({ invocation, env, watch });
+    return { exitCode: null, signal: 'SIGTERM', stopped: decision };
+  };
+  await runWorker(deps, 'w1');
+  assert.equal(deps.handovers.read('w1')?.handover, undefined);
+});
+
+test('a note that cannot be posted is logged, and the summary is still kept for the next run', async () => {
+  const { deps, backend, calls } = setupHandover();
+  backend.addNote = async () => {
+    throw new BackendError('add-note: HTTP 500');
+  };
+  await runWorker(deps, 'w1');
+  assert.ok(calls.some((line) => line.includes('could not add the hand-over note')));
+  assert.equal(deps.handovers.read('w1')?.handover?.summary, SUMMARY);
+});
+
+test('a hand-over run of an agent task builds the same restrictions as a resume', async () => {
+  const { deps, backend, ran } = setupHandover({ agent: 'reviewer' });
+  const reviewer: AgentConfig = {
+    description: 'Reviews',
+    tools: ['Read', 'Bash'],
+    allowedTools: ['Bash(git log:*)'],
+    disallowedTools: [],
+    mcpServers: [],
+    env: [],
+  };
+  deps.config = { ...CONFIG, agents: { reviewer } };
+  await runWorker(deps, 'w1');
+  const args = ran[0]?.invocation.args ?? [];
+  assert.ok(args.includes('--agent=reviewer') && args.includes('dontAsk') && args.includes('Bash(git log:*)'));
+  assert.equal(backend.writes.length, 1);
+  assert.equal(ran[0]?.env['AGENT_BOARD_RESTRICTED'], '1');
 });

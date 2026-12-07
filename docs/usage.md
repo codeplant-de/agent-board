@@ -762,7 +762,7 @@ The questions land on the board, one to four of them, each with options and the 
 
 On the task page you pick options, add text where none fits, and press **Answer & continue**. The number keys pick options. On a task without a question, write a reply and press **Send & continue**.
 
-Both put the task at the top of its priority in Todo with `next: resume`. The next dispatch tick on the machine that ran the session starts `claude -p --resume=<session>` with your reply on stdin, so the agent keeps its context. A machine resumes only a session it started for the task.
+Both put the task at the top of its priority in Todo with `next: resume`. The next dispatch tick on the machine that ran the session starts `claude -p --resume=<session>` with your reply on stdin, so the agent keeps its context. A machine resumes only a session it started for the task. When the session left a hand-over and its prompt cache has expired, the run starts a fresh session from the hand-over instead (see [Hand-over before the cache expires](#hand-over-before-the-cache-expires)).
 
 **Dismiss questions** sits beside **Answer & continue**. Use it when the conversation went off course and the questions no longer make sense. After you confirm, the agent's questions are dropped without an answer. The task stays in Needs me, where the usual panel appears: reply with **Send & continue**, re-run it fresh or mark it done. The thread keeps the question and marks it **not answered**. If you then reply and continue, the agent is told that you dismissed its questions and sent that reply instead. Nothing is added to the thread for the dismissal itself.
 
@@ -806,6 +806,18 @@ Other tasks have no Stop.
 **Close** also blocks the task's key. `board schedule --key` never makes a second task for a closed one.
 
 **Take back** is for a run whose worker is gone, say because the machine is off. The "active … ago" text on the card turns red after 10 quiet minutes, but one long command can be quiet that long, so the button waits for 20. Messages not handed over become ordinary replies. A worker that is still alive finds the task no longer running and drops its result.
+
+### Hand-over before the cache expires
+
+Claude Code keeps a session's prompt cache for an hour after its last request. A reply that comes later resumes the session at the full price of writing its context to the cache again, often a dollar or more on a long session. With the `handover` setting on for the machine (see [handover](setup.md#handover)), the agent of a task that waits in Needs me or Waiting writes a hand-over shortly before that hour is up, by default 50 minutes after it last worked.
+
+- **In the thread** it shows as **Hand-over**, collapsed: the goal, the state of the work (branch, worktree, PR, what is done and left), decisions, open questions and traps. The task's status does not change, and a suggested reply on the agent's last summary stays.
+- **After the cache expired** your next reply, answer or the end of a wait starts a fresh session. It gets the task's prompt, the hand-over and what you wrote, and reads the thread with `board show`. It works in the same worktree.
+- **Before that** the run resumes the session as always.
+
+While the last run left a hand-over, the task page says which way the next run goes: **Next run resumes its session** with the time the cache stays warm, or **Next run starts fresh from the hand-over** with the time it expired. A button picks the other way: **Start fresh from hand-over** or **Resume session instead**. Your choice shows as "(your choice)" with **Back to automatic**, and holds for the next run only. Resuming after expiry still works; it costs what it did before. `board show <task>` prints the same as a `next run:` line.
+
+A task gets no hand-over when its session is small (under 40,000 tokens of context by default), when it is already in Todo, closed or done, or when no slot is free before minute 55. Then the next run resumes as before. See [Hand-over before the cache expires](workers.md#hand-over-before-the-cache-expires) for the details.
 
 ### Attaching to a session
 
@@ -946,6 +958,7 @@ A task made with a key (`board schedule --key`) is left open. A closed task is "
 
 - **Lanes.** A table of lane name, slots and the default lane (exactly one; a lane name has the shape of a machine name, slots are 1 or more, at most 20 lanes). Deleting a lane that a directory of the machine names asks first: that directory's `lane` setting is ignored with a warning until you change it with `board dirs set lane`.
 - **Limits.** `pauseAfterMinutes`, `inactivityMinutes` and `maxRunHours`, and the usage limits (a percent from 1 to 100 for the 5-hour and the 7-day window, and the lowest priority that still starts). Switching the usage limits off removes them.
+- **Hand-over.** A switch for the [hand-over before the cache expires](#hand-over-before-the-cache-expires), with the minutes after the session's last request (5 to 54) and the smallest context in tokens. Switching it off removes the setting, and the machine's tasks resume as before.
 - **Directory labels.** One field per directory the machine lists, an empty field being no label. A label for a path the machine no longer lists shows as not listed and can be removed.
 
 The browser runs the checks of the CLI before it seals, and **Save** stays off while a field is wrong or nothing changed. It seals the next version with your data key and saves it only if the board still holds the version the page started from. If another device or the CLI saved first, the page reloads the board's settings, keeps what you changed, shows what changed there and saves nothing until you press **Save** again. A machine with no settings on the board shows the defaults; the machine imports the tuning keys of its `config.json` when it first starts on CLI 0.38.0 or newer, and a save here before that creates version 1 (above the version the machine applies, when it reports one, so the machine takes it). Saving settings that drop a lane a directory of the machine names asks first, and the settings of a revoked machine are shown read-only.

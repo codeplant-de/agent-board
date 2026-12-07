@@ -14,6 +14,7 @@ import {
   pluginPlaceholders,
   supervise,
 } from './plan.mts';
+import type { HandoverRecord } from './handover.mts';
 import { boardRules, freshThreadBlock } from './prompts.mts';
 
 // What a worker knows of this machine's sessions: by default, every session it is asked for is its own.
@@ -905,4 +906,135 @@ test('a pinned task naming a missing agent is not skipped, so a worker here can 
     notServableHere(task({ id: 'a', input: 'x', agent: 'ghost' }), 'here', config),
     'no agent ghost defined here',
   );
+});
+
+// The hand-over: a parked task's session left a summary on this machine, and a reply resumes it.
+const HANDED_OVER_AT = at(0);
+const handoverRecord = (overrides: Partial<HandoverRecord> = {}): HandoverRecord => ({
+  sessionId: SESSION,
+  lastRequestAt: HANDED_OVER_AT,
+  contextTokens: 90_000,
+  handover: { at: HANDED_OVER_AT, summary: '## Goal\nShip it.\n\n## Traps\nDo not redo the migration.' },
+  ...overrides,
+});
+const WARM = at(30);
+const COLD = at(61);
+const replied = [makeNote('go on with the PR', at(5), { author: 'user' })];
+const handoverOptions = (record: HandoverRecord | undefined, now: Date) => ({
+  ...options(),
+  handover: { record, now },
+});
+const parkedTask = (overrides: Partial<Parameters<typeof task>[0]> = {}) =>
+  task({
+    id: 'abc',
+    input: 'Fix the flaky test',
+    next: 'resume',
+    sessionId: SESSION,
+    workdir: '/work/cosuno',
+    ...overrides,
+  });
+
+test('a resume after the prompt cache expired starts a new session from the hand-over, with the reply', () => {
+  const plan = planRun(parkedTask(), replied, handoverOptions(handoverRecord(), COLD));
+  assert.ok(plan.kind === 'handover');
+  assert.equal(plan.sessionId, OTHER_SESSION);
+  assert.equal(plan.fromSessionId, SESSION);
+  const lead =
+    'This is a new session for board task abc. Its previous session wrote the hand-over below before its prompt cache expired; continue the task from it.';
+  assert.ok(plan.prompt.startsWith(lead));
+  assert.match(plan.prompt, /Your task:\n\nFix the flaky test/);
+  assert.match(plan.prompt, /Hand-over from the previous session:\n\n## Goal\nShip it\./);
+  assert.match(plan.prompt, /The user replied on board task abc:\n\ngo on with the PR/);
+  assert.ok(plan.prompt.endsWith('The thread holds earlier notes: run `board show abc` first to read it.'));
+  assert.ok(
+    plan.prompt.indexOf('Hand-over from') < plan.prompt.indexOf('The user replied'),
+    'the hand-over comes before what the resume would carry',
+  );
+});
+
+test('a resume while the cache is warm, with no hand-over, or with the record of another session, resumes as always', () => {
+  const resumed = (record: HandoverRecord | undefined, now: Date) =>
+    planRun(parkedTask(), replied, handoverOptions(record, now)).kind;
+  assert.equal(resumed(handoverRecord(), WARM), 'resume');
+  assert.equal(
+    resumed(handoverRecord({ lastRequestAt: at(10) }), at(69)),
+    'resume',
+    'the hand-over was the last request',
+  );
+  assert.equal(resumed(undefined, COLD), 'resume');
+  const { handover: _handover, ...without } = handoverRecord();
+  assert.equal(resumed(without, COLD), 'resume');
+  assert.equal(resumed(handoverRecord({ sessionId: OTHER_SESSION }), COLD), 'resume');
+  assert.equal(planRun(parkedTask(), replied, options()).kind, 'resume', 'a caller without a record');
+});
+
+test("the user's choice decides: a session is always resumed, the hand-over always starts a new one", () => {
+  assert.equal(
+    planRun(parkedTask({ continueFrom: 'session' }), replied, handoverOptions(handoverRecord(), COLD)).kind,
+    'resume',
+  );
+  assert.equal(
+    planRun(parkedTask({ continueFrom: 'handover' }), replied, handoverOptions(handoverRecord(), WARM)).kind,
+    'handover',
+  );
+  assert.equal(
+    planRun(parkedTask({ continueFrom: 'handover' }), replied, handoverOptions(undefined, WARM)).kind,
+    'resume',
+  );
+});
+
+test('only a run that would resume continues from a hand-over; a pause or a wake is a trigger like a reply', () => {
+  assert.equal(planRun(parkedTask({ next: 'fresh' }), replied, handoverOptions(handoverRecord(), COLD)).kind, 'fresh');
+  assert.equal(
+    planRun(parkedTask({ sessionId: null }), replied, handoverOptions(handoverRecord(), COLD)).kind,
+    'fresh',
+  );
+  assert.equal(planRun(parkedTask(), [], handoverOptions(handoverRecord(), COLD)).kind, 'fresh', 'nothing to say');
+  const paused = planRun(parkedTask({ paused: true }), [], handoverOptions(handoverRecord(), COLD));
+  assert.ok(paused.kind === 'handover');
+  assert.match(paused.prompt, /You were paused on board task abc/);
+  const woken = planRun(parkedTask({ woken: true }), [], handoverOptions(handoverRecord(), COLD));
+  assert.ok(woken.kind === 'handover');
+  assert.match(woken.prompt, /Your wait on board task abc is over/);
+});
+
+test('a hand-over run is still refused for a session this machine did not start and for a note it cannot read', () => {
+  const foreign = planRun(parkedTask(), replied, {
+    ...handoverOptions(handoverRecord(), COLD),
+    isOwnSession: () => false,
+  });
+  assert.equal(foreign.kind, 'blocked');
+  const unreadable = [makeNote('', at(5), { author: 'user', unreadable: true })];
+  assert.equal(planRun(parkedTask(), unreadable, handoverOptions(handoverRecord(), COLD)).kind, 'blocked');
+});
+
+test('the events of the watches go into the hand-over prompt like into a resume prompt', () => {
+  const watches = {
+    events: [{ name: 'ci', at: '2026-11-13T10:20:00.000Z', text: 'CI passed' }],
+    open: [],
+    now: at(61),
+  };
+  const plan = planRun(parkedTask(), [], { ...handoverOptions(handoverRecord(), COLD), watches });
+  assert.ok(plan.kind === 'handover');
+  assert.match(plan.prompt, /ci/);
+  assert.match(plan.prompt, /CI passed/);
+});
+
+test('a fork task that would resume continues from its hand-over, and is not forked again', () => {
+  const plan = planRun(parkedTask({ forkOf: 'parent' }), replied, handoverOptions(handoverRecord(), COLD));
+  assert.ok(plan.kind === 'handover');
+});
+
+test('a run from a hand-over is a new session in the task directory, started with its own prompt', () => {
+  const plan = planRun(parkedTask(), replied, handoverOptions(handoverRecord(), COLD));
+  const built = invoke(
+    { id: 'abc', input: 'Fix the flaky test', sessionId: SESSION, workdir: '/work/cosuno', machine: 'here' },
+    plan,
+  );
+  assert.ok(built.ok && plan.kind === 'handover');
+  const { args, cwd, prompt } = built.invocation;
+  assert.deepEqual(args.slice(0, 2), ['-p', `--session-id=${OTHER_SESSION}`]);
+  assert.ok(!args.some((arg) => arg.startsWith('--resume') || arg === '--fork-session'));
+  assert.equal(cwd, '/work/cosuno');
+  assert.equal(prompt, plan.prompt);
 });

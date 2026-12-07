@@ -1,4 +1,4 @@
-import { formatAnswers } from '@agent-board/shared';
+import { formatAnswers, isHandoverNote } from '@agent-board/shared';
 import type { Note, Task } from '@agent-board/shared';
 import { plainLine } from '../output/terminal.mts';
 import { START_MARKER, WAKE_MARKER, WATCH_MARKER } from '../task-rules.mts';
@@ -8,8 +8,10 @@ import type { WatchEvent } from '../watch/store.mts';
 
 const byTime = (notes: Note[]): Note[] => [...notes].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 
-// The agent's own notes. The unit's event notes are posted as the agent too, while the task waits, so they do not count.
-const isAgentSpeech = (note: Note): boolean => note.author === 'agent' && !note.text.startsWith(WATCH_MARKER);
+// The agent's own notes. The unit's event notes and the hand-over, a note the worker posts as the agent while the task is parked,
+// do not count: a reply the user sent meanwhile would count as read.
+const isAgentSpeech = (note: Note): boolean =>
+  note.author === 'agent' && !note.text.startsWith(WATCH_MARKER) && !isHandoverNote(note);
 
 const isAnswer = (note: Note): boolean => note.kind === 'answer';
 
@@ -78,7 +80,13 @@ export function writtenSincePreviousRun(task: Task, notes: Note[]): Note[] {
  */
 export function freshThreadBlock(task: Task, notes: Note[]): string | undefined {
   if (
-    !notes.some((note) => note.author !== 'system' && note.author !== 'server' && !note.text.startsWith(WATCH_MARKER))
+    !notes.some(
+      (note) =>
+        note.author !== 'system' &&
+        note.author !== 'server' &&
+        !note.text.startsWith(WATCH_MARKER) &&
+        !isHandoverNote(note),
+    )
   )
     return undefined;
   const written = writtenSincePreviousRun(task, notes);
@@ -155,6 +163,26 @@ export function buildResumePrompt(
     ...parts.flatMap((part) => [part, '']),
     `Continue the task with this. ${CONTINUE_LINE}`,
   ].join('\n');
+}
+
+/**
+ * What the first message of a new session that continues a task from the hand-over of its previous session says: where it comes
+ * from, the task, the hand-over, and what the resume would have told the old session (`resume`: the reply, the answers, the wake
+ * or the watch events). `summary` is this machine's own copy of the hand-over, not the board's note.
+ */
+export function handoverPrompt(task: Pick<Task, 'id' | 'input'>, summary: string, resume: string): string {
+  return [
+    `This is a new session for board task ${task.id}. Its previous session wrote the hand-over below before its prompt cache expired; continue the task from it.`,
+    `Your task:\n\n${task.input.trim()}`,
+    `Hand-over from the previous session:\n\n${summary.trim()}`,
+    resume,
+    `The thread holds earlier notes: run \`board show ${task.id}\` first to read it.`,
+  ].join('\n\n');
+}
+
+/** What the worker asks a parked session for the hand-over: from what it knows, with no tool call. */
+export function handoverRequestPrompt(taskId: string): string {
+  return `The board needs a hand-over for board task ${taskId}: this session has been idle for a while and its prompt cache expires soon. The next run of the task may start a NEW session that sees only your hand-over, the task's prompt and the user's next message. Write the hand-over now, from what you already know: do not call any tools and do not run any board command. Answer with the hand-over only, in markdown, at most about 600 words, under these headings: Goal; State of the work (repository, branch, worktree path, PR, what is done, what is left, anything uncommitted); Decisions and why; Open questions (what you asked the user, what you are waiting for); Traps (what not to redo or to watch out for). Then end your turn.`;
 }
 
 const SUGGEST_RULE = (id: string): string =>

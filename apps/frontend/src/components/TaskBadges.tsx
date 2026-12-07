@@ -5,6 +5,7 @@ import {
   IconClock,
   IconDeviceDesktop,
   IconEye,
+  IconFileText,
   IconGauge,
   IconHourglass,
   IconMessageQuestion,
@@ -34,11 +35,14 @@ export function TaskBadges({
   task,
   withLabels = true,
   withPriority = true,
+  withHandover = false,
   hold,
 }: {
   task: BoardTask;
   withLabels?: boolean;
   withPriority?: boolean;
+  /** The task's last run left a hand-over for its next run. */
+  withHandover?: boolean;
   /** Why the task has not started for usage (`heldTask`); absent when it is not held. */
   hold?: TaskHold | undefined;
 }) {
@@ -115,6 +119,18 @@ export function TaskBadges({
           }
         >
           {wakes}
+        </Badge>
+      )}
+      {withHandover && (
+        <Badge
+          size="sm"
+          color="gray"
+          variant="light"
+          tt="none"
+          leftSection={<IconFileText size={12} />}
+          title="The agent wrote a summary for its next run before the session's prompt cache expired"
+        >
+          Hand-over
         </Badge>
       )}
       {hold !== undefined && (

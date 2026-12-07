@@ -31,6 +31,7 @@ import { useTRPC, type BoardTask, type ThreadNote } from '../lib/trpc';
 import { LivenessText } from './LivenessText';
 import { MarkdownEditor } from './MarkdownEditor';
 import { confirmStart, moveConfirmed } from './confirmStart';
+import { NextRunLine } from './NextRunLine';
 import { QuestionPanel } from './QuestionPanel';
 import { usePolish } from './usePolish';
 
@@ -455,6 +456,7 @@ export function ActionPanel({
             </Text>
             <StopButton task={task} actions={actions} />
           </Group>
+          <NextRunLine task={task} thread={thread} />
           <CommentOnly actions={actions} draft={draft} hint="Add to the thread before it starts" />
         </Stack>
       </Paper>
@@ -502,6 +504,7 @@ export function ActionPanel({
             </Group>
           </Group>
         )}
+        <NextRunLine task={task} thread={thread} />
         {isProposal && (
           <Alert color="grape" variant="light" icon={<IconSparkles size={18} />} title="Proposed by an agent">
             <Group justify="space-between">

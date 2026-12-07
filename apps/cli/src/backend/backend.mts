@@ -367,7 +367,7 @@ export function dryRunBackend(inner: Backend, print: (line: string) => void): Ba
     },
     async setMachineSettings(machine, document, expectedVersion) {
       print(
-        `DRY set-settings ${machine} v${document.version} (replacing v${expectedVersion}): ${Object.keys(document.lanes).join(', ')}; pause ${document.pauseAfterMinutes} min, inactivity ${document.inactivityMinutes} min, max ${document.maxRunHours} h${document.usageLimits === undefined ? '' : `, usage ${JSON.stringify(document.usageLimits)}`}; ${Object.keys(document.labels).length} label(s)`,
+        `DRY set-settings ${machine} v${document.version} (replacing v${expectedVersion}): ${Object.keys(document.lanes).join(', ')}; pause ${document.pauseAfterMinutes} min, inactivity ${document.inactivityMinutes} min, max ${document.maxRunHours} h${document.usageLimits === undefined ? '' : `, usage ${JSON.stringify(document.usageLimits)}`}${document.handover === undefined ? '' : `, handover ${JSON.stringify(document.handover)}`}; ${Object.keys(document.labels).length} label(s)`,
       );
     },
     async heartbeat(id, beat) {

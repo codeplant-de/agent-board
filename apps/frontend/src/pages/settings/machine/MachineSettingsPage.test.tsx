@@ -264,6 +264,43 @@ describe('MachineSettingsPage', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   });
 
+  it('turns the hand-over on with its defaults, edits it and seals it, and removes it again', async () => {
+    const user = userEvent.setup();
+    await store(1, SETTINGS);
+    renderPage();
+    const toggle = await screen.findByLabelText(/Write a hand-over/);
+    expect(toggle).not.toBeChecked();
+    expect(screen.queryByLabelText(/Start after/)).not.toBeInTheDocument();
+    await user.click(toggle);
+    expect(screen.getByLabelText(/Start after/)).toHaveValue('50');
+    expect(screen.getByLabelText(/Smallest context/)).toHaveValue('40000');
+    await user.clear(screen.getByLabelText(/Start after/));
+    await user.type(screen.getByLabelText(/Start after/), '55');
+    expect(await screen.findByText('A whole number, 5 to 54')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    await user.clear(screen.getByLabelText(/Start after/));
+    await user.type(screen.getByLabelText(/Start after/), '45');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(saved.calls).toHaveLength(1));
+    expect(await openSaved(lastSave())).toMatchObject({
+      document: { version: 2, handover: { afterMinutes: 45, minContextTokens: 40000 } },
+    });
+  });
+
+  it('shows a saved hand-over and lets it be removed', async () => {
+    const user = userEvent.setup();
+    await store(2, { ...SETTINGS, handover: { afterMinutes: 30, minContextTokens: 0 } });
+    renderPage();
+    const toggle = await screen.findByLabelText(/Write a hand-over/);
+    expect(toggle).toBeChecked();
+    expect(screen.getByLabelText(/Start after/)).toHaveValue('30');
+    expect(screen.getByLabelText(/Smallest context/)).toHaveValue('0');
+    await user.click(toggle);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(saved.calls).toHaveLength(1));
+    expect(JSON.stringify(await openSaved(lastSave()))).not.toContain('handover');
+  });
+
   it('lets usage limits be removed entirely', async () => {
     const user = userEvent.setup();
     await store(2, { ...SETTINGS, usageLimits: { fiveHour: 50, priority: 'high' } });

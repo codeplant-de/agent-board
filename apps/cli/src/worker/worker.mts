@@ -19,16 +19,8 @@ import { buildContext, print, UsageError } from '../cli.mts';
 import type { Context } from '../cli.mts';
 import { logLine, StreamCondenser } from '@agent-board/shared';
 import type { Backend, RunInbox, Task } from '@agent-board/shared';
-import { agentFor, neverRun, ownLane, removedIntakeProblem, unreadableForRun } from '../task-rules.mts';
-import {
-  buildInvocation,
-  decideOutcome,
-  isRunOver,
-  planFork,
-  planRun,
-  pluginPlaceholders,
-  supervise,
-} from './plan.mts';
+import { agentFor, neverRun, removedIntakeProblem, unreadableForRun } from '../task-rules.mts';
+import { decideOutcome, isRunOver, planFork, planRun, supervise } from './plan.mts';
 import type { ForkParent } from './plan.mts';
 import type { Invocation } from './plan.mts';
 import { goneDirNotice, inboxMessageText, lastWakeNote, pauseMessageText } from './prompts.mts';
@@ -39,9 +31,13 @@ import type { RateLimitReading } from '../usage/usage.mts';
 import { defaultLane, getPaths } from '../config/config.mts';
 import { checkoutAbove, isAllowedDir, isDirectory, tryRealpath } from '../config/dirs.mts';
 import { selfCommand } from '../self/self.mts';
-import { pickEnv, readMcpServers, readSettingsEnv } from './settings-env.mts';
+import { readMcpServers, readSettingsEnv } from './settings-env.mts';
 import { createRunFiles } from './runtime.mts';
 import type { RunFiles } from './runtime.mts';
+import { contextTokensOf, createHandoverStore } from './handover.mts';
+import type { HandoverStore } from './handover.mts';
+import { runHandover } from './handover-run.mts';
+import { addMcpServers, envOf, invocationOf, pluginRootsOf } from './invocation.mts';
 import { createSessionStore } from './sessions.mts';
 import type { SessionStore } from './sessions.mts';
 import { createWorktreeLocks } from './worktree-lock.mts';
@@ -101,6 +97,8 @@ export interface WorkerDeps extends Context {
   newSessionId: () => string;
   // The sessions this machine started, per task: only those are ever resumed.
   sessions: SessionStore;
+  // What this machine knows of each task's session for the hand-over: written at the end of every run.
+  handovers: HandoverStore;
   // The locks that keep a cleanup from deleting the linked worktree a task works in.
   worktreeLocks: WorktreeLocks;
   files: RunFiles;
@@ -137,7 +135,8 @@ export async function runWorker(deps: WorkerDeps, taskId: string): Promise<void>
   // Work that goes on beside the run (a title being written) and that the worker gives a little time at the end.
   const background: Promise<void>[] = [];
   try {
-    await runTask(deps, taskId, workerStartedAt, background);
+    if (deps.files.readRun(taskId)?.kind === 'handover') await runHandover(deps, taskId);
+    else await runTask(deps, taskId, workerStartedAt, background);
   } finally {
     await settleWithin(background, TITLE_SETTLE_MS);
     deps.watches.clearLive(taskId);
@@ -202,21 +201,15 @@ async function runTask(
     agent: task.agent ?? null,
     forkOf: task.forkOf ?? null,
   };
-  const pluginRoots: Record<string, string> = {};
-  for (const name of restricted === undefined
-    ? []
-    : pluginPlaceholders([...restricted.allowedTools, ...restricted.disallowedTools])) {
-    try {
-      pluginRoots[name] = deps.pluginPath(name);
-    } catch (error) {
-      return fail(`Cannot resolve the ${name} plugin: ${errorText(error)}`);
-    }
-  }
+  const roots = pluginRootsOf(deps, restricted);
+  if (!roots.ok) return fail(roots.reason);
+  const pluginRoots = roots.roots;
   const notes = await backend.readNotes(task.id);
   const spooled = watches.events(task.id);
   const planned = planRun(task, notes, {
     newSessionId: deps.newSessionId,
     isOwnSession: deps.sessions.has,
+    handover: { record: deps.handovers.read(task.id), now: deps.now() },
     watches: { events: spooled.map(({ event }) => event), open: watches.list(task.id).defs, now: deps.now() },
   });
   // A fork that starts over continues a copy of its parent's session, so the parent is looked up first.
@@ -232,23 +225,26 @@ async function runTask(
       task.id,
     );
   };
-  // A run that starts over has no use for what the old one waited for; the drop takes the live marker with it.
-  if (run.kind !== 'resume') {
+  // A run that starts over has no use for what the old one waited for; the drop takes the live marker with it. One that continues
+  // from a hand-over waits for the same things.
+  if (run.kind !== 'resume' && run.kind !== 'handover') {
     const hadWatches = watches.list(task.id).defs.length > 0;
     watches.dropTask(task.id);
     watches.markLive(task.id, process.pid);
     if (hadWatches) publishWatchState();
   }
   // What the prompt carries: deleted once the agent has output, which shows that it took the prompt in.
-  const inPrompt: StoredEvent[] = run.kind === 'resume' ? spooled : [];
+  const inPrompt: StoredEvent[] = run.kind === 'resume' || run.kind === 'handover' ? spooled : [];
   const oldestEvent = inPrompt[0]?.event.at;
   deps.appendLog(
     taskId,
     run.kind === 'resume'
       ? `resuming session ${run.sessionId}`
-      : run.kind === 'fork'
-        ? `new session ${run.sessionId}, forked from session ${run.fromSessionId} of task ${run.parent.id}`
-        : `new session ${run.sessionId}`,
+      : run.kind === 'handover'
+        ? `new session ${run.sessionId}, continuing from the hand-over of session ${run.fromSessionId}`
+        : run.kind === 'fork'
+          ? `new session ${run.sessionId}, forked from session ${run.fromSessionId} of task ${run.parent.id}`
+          : `new session ${run.sessionId}`,
   );
   const logTiming = (line: string): void => {
     deps.appendLog(taskId, line);
@@ -262,19 +258,7 @@ async function runTask(
   }
   // The resume is used up whether or not the run gets going. This is also the update that clears the task's `paused`.
   await backend.updateTask(task.id, { next: 'fresh' });
-  const plan = buildInvocation({
-    run,
-    hookCommand: deps.hookCommand(deps.files.dir, taskId),
-    task,
-    repos: config.repos,
-    defaultCwd: config.defaultCwd,
-    agents: config.agents,
-    agentErrors: config.agentErrors,
-    agentsPath: deps.files.agentsPath(taskId),
-    laneCwd: config.lanes.find((lane) => lane.name === ownLane(task, config.lanes).name)?.cwd,
-    home: deps.home,
-    pluginRoots,
-  });
+  const plan = invocationOf(deps, { task, run, pluginRoots, hookCommand: deps.hookCommand(deps.files.dir, taskId) });
   if (!plan.ok) return fail(plan.reason);
   if (!deps.dirExists(plan.invocation.cwd)) {
     const gone = plan.invocation.cwd;
@@ -312,15 +296,7 @@ async function runTask(
       `${plainLine(plan.invocation.cwd)} is not a listed directory on ${config.machine}: workers here run only in listed directories. Run "board dirs add" in it on ${config.machine}, then use Re-run fresh or Send & continue.`,
     );
   deps.appendLog(taskId, `working directory ${plan.invocation.cwd}`);
-  // A restricted run's MCP servers come from the working directory's .mcp.json: it does not load the settings that switch them on.
-  // Read only now, once the directory is known to be a listed one.
-  if (restricted !== undefined && restricted.mcpServers.length > 0) {
-    const servers = deps.mcpServers(plan.invocation.cwd, restricted.mcpServers);
-    if (servers.missing.length > 0)
-      deps.appendLog(taskId, `not in the checkout's .mcp.json: ${servers.missing.join(', ')}`);
-    if (Object.keys(servers.config.mcpServers).length > 0)
-      plan.invocation.args.push('--mcp-config', JSON.stringify(servers.config));
-  }
+  addMcpServers(deps, { taskId, invocation: plan.invocation, restricted });
   // Bound to the task from now on: it runs here unless the agent moves on (into a worktree, say).
   if (task.workdir !== plan.invocation.cwd)
     await backend.updateTask(task.id, { workdir: plan.invocation.cwd, seal: sealing });
@@ -332,25 +308,7 @@ async function runTask(
   };
   holdWorkdir(plan.invocation.cwd);
 
-  // A restricted run loads only the user's settings; the tokens and endpoints it is allowed come from the working directory's.
-  // Print mode kills background work 10 minutes after the last turn; 0 waits for it, and the heartbeat and stop handling still bound the run.
-  // AGENT_BOARD_START_DIR: whose settings the run loaded; a check of `board wait` gets their `env` too.
-  // AGENT_BOARD_RESTRICTED: set by this machine for an agent's run, so that `board wait --check` refuses in it.
-  // AGENT_BOARD_RUN: the board's id of this run; the agent's `board` sends it with its calls for the task.
-  const fixedEnv = {
-    AGENT_BOARD_TASK: taskId,
-    ...(task.run === undefined ? {} : { AGENT_BOARD_RUN: task.run }),
-    ...(agent.kind === 'found' ? { AGENT_BOARD_RESTRICTED: '1' } : {}),
-    AGENT_BOARD_START_DIR: plan.invocation.cwd,
-    CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0',
-  };
-  let env: Record<string, string> = fixedEnv;
-  if (restricted !== undefined && restricted.env.length > 0) {
-    const picked = pickEnv(deps.settingsEnv(plan.invocation.cwd), restricted.env);
-    env = { ...picked.env, ...fixedEnv };
-    if (picked.missing.length > 0)
-      deps.appendLog(taskId, `not in the checkout's settings: ${picked.missing.join(', ')}`);
-  }
+  const env = envOf(deps, { taskId, runId: task.run, restricted, cwd: plan.invocation.cwd });
 
   const files = deps.files;
   // The dispatcher wrote the lane before it started this worker; a run started without one counts as the default lane's own.
@@ -400,6 +358,8 @@ async function runTask(
   // An agent's run lists the skills of the user's settings only (`--setting-sources user`), which the directory's catalogue is not.
   let skillsReported = restricted !== undefined;
   let lastUsage: RateLimitReading | undefined;
+  // The session's last request as far as the output shows it, for the hand-over record.
+  let lastRequest: { lastRequestAt: Date; contextTokens: number } | undefined;
   const titles =
     deps.spawnTitle === undefined
       ? undefined
@@ -413,6 +373,8 @@ async function runTask(
         });
   const onLine = (line: string): string | undefined => {
     titles?.onLine(line);
+    const contextTokens = contextTokensOf(line);
+    if (contextTokens !== undefined) lastRequest = { lastRequestAt: deps.now(), contextTokens };
     const skills = skillsReported || deps.recordSkills === undefined ? undefined : initSkillsIn(line);
     if (skills !== undefined) {
       skillsReported = true;
@@ -685,6 +647,13 @@ async function runTask(
   stopListening?.();
   clearInterval(spoolTimer);
   await transcript.flush();
+  if (lastRequest !== undefined) {
+    try {
+      deps.handovers.write(task.id, { sessionId: run.sessionId, ...lastRequest });
+    } catch (error) {
+      logFailure("the session's last request was not recorded", error);
+    }
+  }
   if (result.stopped) deps.appendLog(taskId, result.stopped.message);
   const pauseRequested = files.pauseRequestedAt(taskId) !== undefined;
   const endedIn = files.lastCwd(taskId);
@@ -827,6 +796,7 @@ export async function workerMain(taskId: string): Promise<void> {
     home: homedir(),
     newSessionId: randomUUID,
     sessions: createSessionStore(),
+    handovers: createHandoverStore(),
     worktreeLocks: createWorktreeLocks(),
     files: createRunFiles(),
     watches: createWatchStore(),

@@ -4,6 +4,7 @@
  * default or that may be null can be left out of a row; ids, sealed text, positions and timestamps cannot.
  */
 import {
+  CONTINUE_FROM,
   EFFORTS,
   hasControlCharacter,
   isCronExpression,
@@ -70,6 +71,7 @@ export const taskRowSchema = z.object({
   effort: nullable(z.enum(EFFORTS)),
   requestedLane: nullable(machineName),
   autoDone: z.boolean().default(false),
+  continueFrom: nullable(z.enum(CONTINUE_FROM)),
   movedBy: nullable(z.enum(taskActor.enumValues)),
   position: z.number().finite(),
   closed: z.boolean().default(false),

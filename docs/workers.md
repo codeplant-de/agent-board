@@ -137,6 +137,51 @@ The worker starts `claude -p` with `--input-format stream-json` and keeps its st
 
 A message that was not handed over when the run ended is not lost. The task goes to the top of Todo to resume in its session with the message, and a note in the thread says so. A run that `board schedule --supersede` replaced with a newer version is stopped like Stop does, with the note "Stopped: a newer version superseded this run." (a server without the `run-inbox.superseded` feature leaves the worker at "Stopped by you."), and the task then goes to Todo for a fresh start with the new version, however the run ends (see [Scripts](usage.md#scripts)). If you stop the run or take the task back instead, the message becomes an ordinary reply that the next **Send & continue** carries.
 
+## Hand-over before the cache expires
+
+A task that ends its turn in Needs me or Waiting keeps its Claude session, and the next reply, answer or wake resumes it. Claude Code keeps the prompt cache of a board session for an hour after its last request. A resume after that writes the whole context to the cache again, at the price of a cache write. With the `handover` setting on (see [handover](setup.md#handover)), the machine that holds the session asks the agent for a summary while the cache is still warm. Once the cache has expired, the next run starts a fresh session from that summary instead of resuming.
+
+### When the hand-over run starts
+
+The dispatcher of the machine that ran the task starts it when all of these hold:
+
+- the task is in Needs me or Waiting and not closed. A task in Todo is about to resume anyway.
+- its session is the one this machine started for it, and that session has no hand-over yet.
+- the context of the session's last request was at least `minContextTokens` tokens (40,000 by default).
+- at least `afterMinutes` (50 by default) and fewer than 55 minutes have passed since the session's last request.
+- no worker runs for the task.
+- usage limits do not hold the task's priority back (see [Usage limits](#usage-limits)).
+- a lane has a free slot after this tick's Todo starts. The task's own lane comes first, and any other lane may lend one.
+
+A hand-over that has no slot by minute 55 is skipped for that session: a summary of a cold session would cost as much as the resume it is meant to save. The log then says `HANDOVER-SKIP <task> <why>` once. `HANDOVER <task> lane=<lane>` marks a start. The time a hand-over comes due goes into `dispatch.next`, so the listener starts the tick on time.
+
+The run is the task's worker unit (`agent-board-<task>`), with `kind: handover` in its run file. It holds a slot until it ends and is never paused for a lane's own work. A reply that comes in meanwhile waits until it ends, because the dispatcher does not start a task whose worker still runs. It does not claim the task, so the status stays as it was, and it posts no start note and no transcript.
+
+### What the agent is asked
+
+The worker resumes the session exactly as a resume would: same flags, rules, model, effort and agent lists, in the task's `workdir`, so the request reads the cache. The prompt asks for a hand-over to a successor that only sees the summary, the task's prompt and your next message. The agent answers from what it knows, without tool calls, in about 600 words under the headings Goal, State of the work (repository, branch, worktree, PR, what is done and left, anything uncommitted), Decisions and why, Open questions and Traps. The run has 10 minutes.
+
+The worker keeps the answer in the task's session record on the machine and posts it to the thread as the agent's comment, starting with `agent-board: hand-over`. A run that fails posts nothing, and the session gets no second attempt.
+
+### Which way the next run goes
+
+The worker records for each task, in `<state dir>/handover/<task>.json`, the session, the time of its last request, the size of its context then, and the hand-over once there is one. When a run would resume the session and the record holds a hand-over for it, the worker starts a fresh session from the hand-over instead:
+
+- once the cache has expired, 60 minutes after the session's last request (the hand-over run is the last one), or
+- whenever you chose **Start fresh from hand-over** on the task page.
+
+**Resume session instead** on the task page keeps the old session, also after the cache expired. Without a hand-over, before the cache expired, and on a machine without the setting, the run resumes as it always did. The choice applies to the next run only: the claim clears it.
+
+A fresh run from the hand-over gets, on stdin:
+
+1. a line saying it is a new session continuing the task from its previous session's hand-over,
+2. the task's prompt,
+3. the hand-over, from the record on the machine, never from the board's note,
+4. what the resume would have carried: your reply or answers, the end of the wait, the watch events and the open watches,
+5. the pointer to `board show <task>` for the rest of the thread.
+
+It starts with `--session-id=<new uuid>` in the task's `workdir`, the worktree the old session left, and the new id replaces the old one on the task and in the machine's session record. So the old session cannot be resumed after this run. The task keeps its watches. A fork starts from the hand-over too and is not forked again.
+
 ## Watches
 
 A watch (`board watch`, see [Waiting](usage.md#waiting)) is a file on the task's machine, `<state dir>/watches/<task>/watch-<name>.json`.
@@ -730,10 +775,11 @@ A rule must not start with `*` before a script path. A leading `*` matches any c
 1. **Sweep.** For each task in `running` claimed by this machine, the tick asks whether its worker is running. On Linux that is `systemctl --user is-active agent-board-<task>`. On macOS it checks that the pid in the run directory's `<task>.pid` is alive and its command line ends in `internal worker <task>`. A task whose worker is gone moves to `needs-me` with the log tail. So does one whose worker failed to enforce the [limits](#liveness-and-limits) for five minutes past them, and its unit is stopped. If `systemctl` gives no known state, or the backend fails, the tick stops before starting anything and exits non-zero.
 2. **Wake.** For each task in `waiting` that this machine ran, a wait whose `wakeAt` has passed is woken with the reason, so it can start in this tick. A waiting task with a watch event and no live run is woken too. The tick drops the watches of tasks that are Done, closed, in Backlog or gone.
 3. **Plan and start.** The tick skips a task this machine cannot serve (see [Two machines](#two-machines)), a proposal you have not started, a task it cannot decrypt, a delayed task that is not due, and a task the board marks `held` because its schedule's [limit](usage.md#limiting-a-schedule) is used up or another task of its [group](usage.md#groups) is under way (the board refuses its claim too, and the next tick looks again). While a [usage limit](#usage-limits) is reached, it also leaves out tasks below the limit's priority. It plans the rest into [lanes](#lanes), own work first (the lane a task names, else the default one), then borrowing. It claims each start, writes its lane to the run directory and starts the worker. On Linux that is `systemd-run --user --collect --unit agent-board-<task>`. On macOS it is a detached `board internal worker <task>` process with its output in the task log. A start note names the machine, lane and PID. A lost claim hands its slot to the next task. The first failed start ends the tick's starting.
-4. **Pause.** Lanes whose own work still waits ask one borrowed run each to pause.
-5. **Poll.** When the watch unit is not running, the tick polls the due watches (see [Without the watch unit](#without-the-watch-unit)). It also runs the checks that an older `board wait --check` stored in `<state dir>/waits/`, side by side, 45 seconds each at most. A check that exits 0 wakes its task with the end of its output.
-6. **Next.** The tick works out when this machine next has something to do that no event announces (see [The next tick](#the-next-tick)).
-7. **PR state.** Last, at most every 10 minutes and only where `gh` is installed, the tick refreshes the [PR state](#pr-state) of the open tasks. It never fails the tick. A problem is one `WARN PR states not refreshed` line.
+4. **Hand-over.** With the `handover` setting on, the tick starts the [hand-over runs](#hand-over-before-the-cache-expires) that are due, in the slots the starts left free.
+5. **Pause.** Lanes whose own work still waits ask one borrowed run each to pause. A hand-over run is never paused.
+6. **Poll.** When the watch unit is not running, the tick polls the due watches (see [Without the watch unit](#without-the-watch-unit)). It also runs the checks that an older `board wait --check` stored in `<state dir>/waits/`, side by side, 45 seconds each at most. A check that exits 0 wakes its task with the end of its output.
+7. **Next.** The tick works out when this machine next has something to do that no event announces (see [The next tick](#the-next-tick)).
+8. **PR state.** Last, at most every 10 minutes and only where `gh` is installed, the tick refreshes the [PR state](#pr-state) of the open tasks. It never fails the tick. A problem is one `WARN PR states not refreshed` line.
 
 The dispatcher makes no tasks from GitHub. The github-reviews intake script does (see [Scripts](usage.md#scripts)).
 
@@ -745,7 +791,8 @@ The tick writes the time to `dispatch.next` in the run directory, next to `dispa
 - the `wakeAt` of a wait here,
 - the next attempt of each stored check here,
 - the moment a borrowed run reaches `pauseAfterMinutes` in a full lane whose own work waits,
-- the earliest reset of the windows that held a task back for [usage](#usage-limits).
+- the earliest reset of the windows that held a task back for [usage](#usage-limits),
+- the moment a parked task's [hand-over](#hand-over-before-the-cache-expires) comes due.
 
 With nothing due, the tick removes the file. The start of every tick removes it too, so a tick that stops early leaves no stale time behind.
 
@@ -762,7 +809,7 @@ The 2-minute timer unit stays as the fallback for a listener that is down.
 
 Before anything starts, a directory that does not exist, or that a `dirs` list does not allow, ends the task in `needs-me` with the reason (see [Where a task runs](#where-a-task-runs)).
 
-**Resume.** A task resumes its session when it has `next: resume`, a session, and a user reply, a pause or a wake since the agent last spoke. The prompt is the reply, with "you were paused" or "your wait is over: <why>" where that applies. When the reply answers none of the agent's last questions because you dismissed them, the lead line says so: "The user dismissed your questions on board task <id> without answering them, and replied:". The worker resumes only a session this machine started for the task. For any other session it refuses the run with the reason.
+**Resume.** A task resumes its session when it has `next: resume`, a session, and a user reply, a pause or a wake since the agent last spoke. When the session left a [hand-over](#hand-over-before-the-cache-expires) and its cache has expired, or you chose it, the run starts a fresh session from the hand-over instead, with the same reply. The prompt is the reply, with "you were paused" or "your wait is over: <why>" where that applies. When the reply answers none of the agent's last questions because you dismissed them, the lead line says so: "The user dismissed your questions on board task <id> without answering them, and replied:". The worker resumes only a session this machine started for the task. For any other session it refuses the run with the reason.
 
 **Fresh.** Anything else starts a new session. The worker records the id on this machine and stores it on the task once the run is about to start. It clears the id again if the process cannot be spawned. The prompt is the task's prompt. When the thread already holds notes by you or the agent, the prompt is followed by what you wrote since the previous run started and a line that tells the agent to read the thread with `board show <task>`.
 

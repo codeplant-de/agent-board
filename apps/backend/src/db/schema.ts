@@ -1,4 +1,4 @@
-import type { KeySlot } from '@agent-board/shared';
+import type { ContinueFrom, KeySlot } from '@agent-board/shared';
 import { sql } from 'drizzle-orm';
 import {
   bigint,
@@ -126,6 +126,8 @@ export const tasks = pgTable(
     requestedLane: text('requested_lane'),
     /** The agent may move the task to Done itself, when it judges every acceptance criterion met (a clear setting, not content). */
     autoDone: boolean('auto_done').notNull().default(false),
+    /** The user's choice of how the next run continues the task's session (`session` or `handover`); null for the board's default. Cleared by every claim and whenever the session is dropped. */
+    continueFrom: text('continue_from').$type<ContinueFrom>(),
     /** Who made the last status change; null for a task that has not changed status since it was created. */
     movedBy: taskActor('moved_by'),
     /** Order within a status and priority: lower is higher up. */
@@ -218,6 +220,7 @@ export const tasks = pgTable(
     check('task_agent_sealed', isEnvelope(t.agent)),
     check('task_watches_sealed', isEnvelope(t.watches)),
     check('task_dedupe_key_blind', isBlindIndex(t.dedupeKey)),
+    check('task_continue_from_known', sql`${t.continueFrom} in ('session', 'handover')`),
     check('task_head_blind', isBlindIndex(t.head)),
     check('task_group_index_blind', isBlindIndex(t.groupIndex)),
     index('task_group_index_idx').on(t.owner, t.groupIndex),

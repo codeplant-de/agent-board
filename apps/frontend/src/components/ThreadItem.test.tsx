@@ -1,6 +1,7 @@
 import { UNREADABLE_TEXT } from '@agent-board/shared';
 import { MantineProvider } from '@mantine/core';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { ThreadNote } from '../lib/trpc';
 import { ThreadItem } from './ThreadItem';
@@ -36,6 +37,24 @@ describe('ThreadItem', () => {
     expect(event).toHaveTextContent('Board');
     expect(event).toHaveTextContent('Marked done.');
     expect(event.querySelector('[title]')?.getAttribute('title')).toMatch(/board server itself/);
+  });
+
+  it('shows a hand-over as its own item with its summary folded away', async () => {
+    renderNote(note({ text: 'agent-board: hand-over\n\n**Goal:** ship the thing.' }));
+    const item = screen.getByTestId('handover-note');
+    expect(item).toHaveTextContent('Hand-over');
+    expect(item).toHaveTextContent("before the session's prompt cache expired");
+    expect(item).not.toHaveTextContent('agent-board: hand-over');
+    expect(within(item).queryByText('Goal:')).not.toBeInTheDocument();
+    await userEvent.click(within(item).getByRole('button', { name: 'Show' }));
+    expect(within(item).getByText('Goal:')).toBeInTheDocument();
+    await userEvent.click(within(item).getByRole('button', { name: 'Hide' }));
+    expect(within(item).queryByText('Goal:')).not.toBeInTheDocument();
+  });
+
+  it('shows a comment that only quotes the marker later in its text as a normal comment', () => {
+    renderNote(note({ text: 'See agent-board: hand-over below.' }));
+    expect(screen.queryByTestId('handover-note')).not.toBeInTheDocument();
   });
 
   it('shows the reply the agent suggested under its comment', () => {

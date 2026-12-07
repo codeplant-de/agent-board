@@ -13,6 +13,7 @@ import {
   isSafeDirLabel,
   MACHINE_DEFAULTS,
   MAX_DIRS,
+  parseBoardHandover,
   parseBoardLanes,
   parseBoardUsageLimits,
   parseMachineSettings,
@@ -127,6 +128,8 @@ export function settingsFromConfig(raw: Record<string, unknown>): FromConfig {
               : rawUsage,
           ),
         );
+  const rawHandover = raw['handover'];
+  const handover = rawHandover === undefined ? undefined : checked(() => parseBoardHandover(rawHandover));
   const labels: Record<string, string> = {};
   const rawDirs = raw['dirs'];
   if (isRecord(rawDirs))
@@ -142,7 +145,13 @@ export function settingsFromConfig(raw: Record<string, unknown>): FromConfig {
       labels[path] = text;
     }
   const settings = checked(() =>
-    parseMachineSettings({ lanes, ...times, ...(usageLimits === undefined ? {} : { usageLimits }), labels }),
+    parseMachineSettings({
+      lanes,
+      ...times,
+      ...(usageLimits === undefined ? {} : { usageLimits }),
+      ...(handover === undefined ? {} : { handover }),
+      labels,
+    }),
   );
   return { settings, cwds };
 }

@@ -20,6 +20,7 @@ const create = vi.hoisted(() => vi.fn(async (_: unknown) => null));
 const wakeNow = vi.hoisted(() => vi.fn(async (_: unknown) => null));
 const send = vi.hoisted(() => vi.fn(async (_: unknown) => null));
 const stop = vi.hoisted(() => vi.fn(async (_: unknown) => null));
+const setContinueFrom = vi.hoisted(() => vi.fn(async (_: unknown) => null));
 
 vi.mock('../lib/trpc', () => {
   const procedure = (mutationFn: (variables: unknown) => Promise<unknown>) => ({
@@ -42,6 +43,7 @@ vi.mock('../lib/trpc', () => {
         takeBack: procedure(takeBack),
         setNotBefore: procedure(setNotBefore),
         wakeNow: procedure(wakeNow),
+        setContinueFrom: procedure(setContinueFrom),
       },
     }),
   };
@@ -573,6 +575,14 @@ describe('ActionPanel with a suggested reply', () => {
     expect(screen.queryByTestId('suggested-reply')).not.toBeInTheDocument();
   });
 
+  it('is still offered when a hand-over came after the comment', () => {
+    renderPanel(waiting(), [
+      suggested,
+      note({ id: 'n3', text: 'agent-board: hand-over\n\nGoal: ship it.', createdAt: new Date().toISOString() }),
+    ]);
+    expect(within(screen.getByTestId('suggested-reply')).getByText('Yes, open the PR.')).toBeInTheDocument();
+  });
+
   it('is not offered on a done task, whose last agent comment is stale', () => {
     renderPanel(running({ status: 'done' }), [suggested]);
     expect(screen.queryByTestId('suggested-reply')).not.toBeInTheDocument();
@@ -747,5 +757,87 @@ describe('ActionPanel skill completion', () => {
     renderWith(running({}));
     await userEvent.type(screen.getByRole('textbox'), '/re');
     expect(screen.getByRole('textbox')).not.toHaveAttribute('data-expanded');
+  });
+});
+
+describe('ActionPanel: how the next run continues', () => {
+  const handoverNote = (minutes: number): ThreadNote =>
+    ({
+      id: 'h1',
+      kind: 'comment',
+      author: 'agent',
+      text: 'agent-board: hand-over\n\nGoal: ship it.',
+      createdAt: minutesAgo(minutes),
+      by: 'laptop',
+      unreadable: false,
+    }) as ThreadNote;
+  const parked = (overrides: Partial<BoardTask> = {}) => running({ status: 'needs-me', ...overrides });
+
+  it('says the session resumes, with the time its cache is warm until, before the cache expires', () => {
+    renderPanel(parked(), [handoverNote(10)]);
+    const line = screen.getByTestId('next-run');
+    expect(line).toHaveTextContent(/^Next run resumes its session — cache warm until \d\d:\d\d/);
+    expect(line).not.toHaveTextContent('your choice');
+    expect(within(line).getByRole('button', { name: 'Start fresh from hand-over' })).toBeInTheDocument();
+    expect(within(line).queryByRole('button', { name: 'Back to automatic' })).not.toBeInTheDocument();
+  });
+
+  it('says the next run starts fresh from the hand-over once the cache has expired', () => {
+    renderPanel(parked(), [handoverNote(70)]);
+    const line = screen.getByTestId('next-run');
+    expect(line).toHaveTextContent(/^Next run starts fresh from the hand-over — the session's cache expired at /);
+    expect(within(line).getByRole('button', { name: 'Resume session instead' })).toBeInTheDocument();
+  });
+
+  it('shows the same line for a task queued in Todo', () => {
+    renderPanel(parked({ status: 'todo', next: 'resume' }), [handoverNote(10)]);
+    expect(screen.getByTestId('next-run')).toHaveTextContent('Next run resumes its session');
+  });
+
+  it('sets the other way, and goes back to automatic when it was chosen', async () => {
+    setContinueFrom.mockClear();
+    const { unmount } = renderPanel(parked(), [handoverNote(10)]);
+    await userEvent.click(screen.getByRole('button', { name: 'Start fresh from hand-over' }));
+    await waitFor(() => expect(setContinueFrom).toHaveBeenCalled());
+    expect(setContinueFrom.mock.calls[0]?.[0]).toEqual({ id: 'abc12345', continueFrom: 'handover' });
+    unmount();
+
+    setContinueFrom.mockClear();
+    renderPanel(parked({ continueFrom: 'handover' }), [handoverNote(10)]);
+    const line = screen.getByTestId('next-run');
+    expect(line).toHaveTextContent(
+      /^Next run starts fresh from the hand-over — the session's cache expires at .*\(your choice\)/,
+    );
+    await userEvent.click(within(line).getByRole('button', { name: 'Resume session instead' }));
+    await waitFor(() => expect(setContinueFrom).toHaveBeenCalledTimes(1));
+    expect(setContinueFrom.mock.calls[0]?.[0]).toEqual({ id: 'abc12345', continueFrom: 'session' });
+    await userEvent.click(within(line).getByRole('button', { name: 'Back to automatic' }));
+    await waitFor(() => expect(setContinueFrom).toHaveBeenCalledTimes(2));
+    expect(setContinueFrom.mock.calls[1]?.[0]).toEqual({ id: 'abc12345', continueFrom: null });
+  });
+
+  it('shows nothing without a hand-over, without a session, or on a done or closed task', () => {
+    renderPanel(parked(), [handoverNote(10)].slice(1));
+    expect(screen.queryByTestId('next-run')).not.toBeInTheDocument();
+    renderPanel(parked({ sessionId: null }), [handoverNote(10)]);
+    expect(screen.queryByTestId('next-run')).not.toBeInTheDocument();
+    renderPanel(parked({ status: 'done' }), [handoverNote(10)]);
+    expect(screen.queryByTestId('next-run')).not.toBeInTheDocument();
+    renderPanel(parked({ closed: true }), [handoverNote(10)]);
+    expect(screen.queryByTestId('next-run')).not.toBeInTheDocument();
+  });
+
+  it('does not offer a hand-over from before the last run started', () => {
+    const started = {
+      id: 's1',
+      kind: 'event',
+      author: 'system',
+      text: 'agent-board: started 2026-01-01T00:00:00Z (general, laptop, unit x)',
+      createdAt: minutesAgo(5),
+      by: null,
+      unreadable: false,
+    } as ThreadNote;
+    renderPanel(parked(), [handoverNote(10), started]);
+    expect(screen.queryByTestId('next-run')).not.toBeInTheDocument();
   });
 });

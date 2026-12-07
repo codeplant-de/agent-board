@@ -1,6 +1,7 @@
 import {
   formatServerEvent,
   isEffort,
+  type ContinueFrom,
   isRecentFirst,
   MAX_TASK_PRS,
   MAX_TASK_WATCHES,
@@ -95,6 +96,7 @@ export function toTask(
     ...(row.agent === null ? {} : { agent: row.agent }),
     ...(row.forkOf === null ? {} : { forkOf: row.forkOf }),
     ...(row.movedBy === null ? {} : { movedBy: row.movedBy }),
+    ...(row.continueFrom === null ? {} : { continueFrom: row.continueFrom }),
     pr: newest?.pr ?? null,
     prState: newest === undefined ? row.prState : newest.state,
     prs: prs.map(({ id, pr, state }) => ({ id, pr, state })),
@@ -568,7 +570,9 @@ export async function claimTask(db: DbOrTx, id: string, machine: string): Promis
       (task.next === 'fresh' || task.sessionId === null || task.machine === null || task.machine === machine) &&
       !(await isGroupBusy(tx, task)) &&
       (task.scheduleId === null || !(await isScheduleFull(tx, task.scheduleId, task.id)));
-    return free ? transition(tx, task, { to: 'running', by: 'machine', set: { machine } }) : undefined;
+    return free
+      ? transition(tx, task, { to: 'running', by: 'machine', set: { machine, continueFrom: null } })
+      : undefined;
   });
 }
 
@@ -924,6 +928,7 @@ export async function rerunFresh(db: DbOrTx, taskId: string, by: string): Promis
       set: {
         next: 'fresh',
         sessionId: null,
+        continueFrom: null,
         workdir: task.homeWorkdir,
         closed: false,
         closedAt: null,
@@ -932,6 +937,16 @@ export async function rerunFresh(db: DbOrTx, taskId: string, by: string): Promis
         watchStops: [],
       },
     });
+  });
+}
+
+/** The user's choice of how the next run continues the session; null goes back to the board's default. */
+export async function setContinueFrom(db: DbOrTx, taskId: string, continueFrom: ContinueFrom | null): Promise<TaskRow> {
+  return db.transaction(async (tx) => {
+    const task = await lockTask(tx, taskId);
+    if (task.closed) throw new AppError('BAD_REQUEST', 'The task is closed.');
+    if (task.sessionId === null) throw new AppError('BAD_REQUEST', 'The task has no session to continue.');
+    return transition(tx, task, { by: 'user', set: { continueFrom } });
   });
 }
 
@@ -1262,6 +1277,7 @@ export async function configureTask(db: DbOrTx, taskId: string, config: TaskConf
         workdir,
         homeWorkdir: workdir,
         sessionId: null,
+        continueFrom: null,
         next: 'fresh',
         pausedAt: null,
         wokenAt: null,

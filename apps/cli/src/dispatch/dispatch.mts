@@ -33,6 +33,10 @@ import type { Config } from '../config/config.mts';
 import type { CatalogSyncDeps } from '../catalog/catalog.mts';
 import { createCatalogStore } from '../catalog/cache.mts';
 import { EXIT_GRACE_MS, PROBE_TIMEOUT_MS, probeClaude } from '../catalog/probe.mts';
+import { createHandoverStore } from '../worker/handover.mts';
+import type { HandoverStore } from '../worker/handover.mts';
+import { createSessionStore } from '../worker/sessions.mts';
+import type { SessionStore } from '../worker/sessions.mts';
 import { createRunFiles } from '../worker/runtime.mts';
 import type { RunFiles } from '../worker/runtime.mts';
 import { EXEC_PATH, isCompiledBinary } from '../self/self.mts';
@@ -55,6 +59,7 @@ import { createGitHub } from './github.mts';
 import type { GitHub } from './github.mts';
 import { createPrRefreshState, prRefreshFile, refreshPrStatesIfDue } from './pr-states.mts';
 import type { PrRefreshState } from './pr-states.mts';
+import { isLingering, startHandovers } from './handover.mts';
 import { TICK_LIMIT_S } from './tick.mts';
 import {
   buildMachineUsage,
@@ -108,6 +113,8 @@ export interface DispatchDeps extends Context {
   prRefresh: { github: GitHub | undefined; state: PrRefreshState };
   // Where the machine catalogue of skills and models is kept and asked for; undefined: the tick leaves it alone.
   catalog?: Pick<CatalogSyncDeps, 'store' | 'probe' | 'fingerprintDeps'>;
+  // This machine's records of its sessions, and which sessions it started: what a hand-over run needs. Undefined: none starts.
+  handover?: { records: HandoverStore; sessions: SessionStore };
   // The subscription usage this machine's runs reported; undefined: nothing is held back for usage.
   usage?: Pick<UsageStore, 'read'>;
   // Where the board's agent definitions are applied, and how the tick reads its agents again after an apply; undefined: the
@@ -625,9 +632,11 @@ export async function runDispatch(given: DispatchDeps): Promise<void> {
         borrowed: record?.borrowed ?? false,
         startedAt: record?.startedAt ?? (await system.startedAt(unitName(taskId))),
         pauseRequested: files.pauseRequestedAt(taskId) !== undefined,
+        ...(record?.kind === 'handover' ? { handover: true } : {}),
       };
     }),
   );
+  const handoverWorkers = new Set(runs.filter((run) => run.handover === true).map((run) => run.taskId));
 
   const eligible: Task[] = [];
   // When the delayed Todo tasks this machine could serve come due.
@@ -733,6 +742,12 @@ export async function runDispatch(given: DispatchDeps): Promise<void> {
       });
   }
 
+  // After the regular starts: a hand-over only takes a slot that no task waiting in Todo wants.
+  const handovers =
+    deps.handover === undefined
+      ? { nextDue: [], started: 0 }
+      : await startHandovers({ ...deps, handover: deps.handover }, { tasks, runs, activeWorkers, isHeld, ownLaneOf });
+
   // Lanes whose own work still waits take their slots back from borrowed runs.
   const waitingOwn = new Map<string, number>();
   for (const task of candidates) {
@@ -780,10 +795,13 @@ export async function runDispatch(given: DispatchDeps): Promise<void> {
   });
   const usageReset = held.length > 0 ? earliestReset(reached) : undefined;
   // A worker that outlives its task's run (it still writes a title) holds its slot and blocks a quick restart: look again soon.
-  const lingering = activeWorkers.some((id) => listed.find((task) => task.id === id)?.status !== 'running');
+  const lingering = activeWorkers.some((id) =>
+    isLingering({ handover: handoverWorkers.has(id), status: listed.find((task) => task.id === id)?.status }),
+  );
   const next = earliest([
     ...delayed,
     ...nextWaitDue(deps, tasks),
+    ...handovers.nextDue,
     ...(polled ? nextWatchDue(deps.watches.all()) : []),
     ...(pauseAt === undefined ? [] : [pauseAt]),
     ...(usageReset === undefined ? [] : [usageReset]),
@@ -791,7 +809,7 @@ export async function runDispatch(given: DispatchDeps): Promise<void> {
   ]);
   if (!deps.dryRun) files.writeNextDue(next);
   log(
-    `TICK started=${started.size} ${summary}${checks.length > 0 ? ` checks=${checks.length}` : ''}${held.length > 0 ? ` held=${held.length}` : ''}${next === undefined ? '' : ` next=${next.toISOString()}`}`,
+    `TICK started=${started.size} ${summary}${handovers.started > 0 ? ` handovers=${handovers.started}` : ''}${checks.length > 0 ? ` checks=${checks.length}` : ''}${held.length > 0 ? ` held=${held.length}` : ''}${next === undefined ? '' : ` next=${next.toISOString()}`}`,
   );
   await sendUsage(
     deps,
@@ -860,6 +878,7 @@ export async function dispatchMain({ dryRun }: { dryRun: boolean }): Promise<voi
           probe: (dir) => probeClaude(dir),
           fingerprintDeps: () => realFingerprintDeps(),
         },
+        handover: { records: createHandoverStore(), sessions: createSessionStore() },
         usage: createUsageStore(usageFile(getPaths().stateDir)),
         sharedAgents: { configFile: getPaths().configFile, reload: () => loadConfig(getPaths().configFile) },
         settings: { configFile: getPaths().configFile, reload: () => loadConfig(getPaths().configFile) },

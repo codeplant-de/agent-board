@@ -315,7 +315,7 @@ test('a misspelt key at any level is a warning naming the nearest known key, not
 
 test('an unknown key close to no known one lists the keys of its level', () => {
   assert.deepEqual(configWarnings({ backend: { command: ['/x'] } }), [
-    'unknown key "backend", ignored; known here: machine, lanes, defaultCwd, pauseAfterMinutes, inactivityMinutes, maxRunHours, autoUpdate, agents, repos, dirs, usageLimits, titlePrompt, intakeScripts',
+    'unknown key "backend", ignored; known here: machine, lanes, defaultCwd, pauseAfterMinutes, inactivityMinutes, maxRunHours, autoUpdate, agents, repos, dirs, usageLimits, handover, titlePrompt, intakeScripts',
   ]);
 });
 
@@ -478,6 +478,12 @@ test('the tuning of the board is what the config applies: lanes, limits and usag
   });
 });
 
+test('the hand-over setting of the board is on the config, and absent means off', () => {
+  assert.equal('handover' in parseConfig(valid), false);
+  const config = parseConfig(valid, board({ handover: { afterMinutes: 45, minContextTokens: 1000 } }));
+  assert.deepEqual(config.handover, { afterMinutes: 45, minContextTokens: 1000 });
+});
+
 test('without a lane marked default the first lane is the default', () => {
   const marks = (lanes: MachineSettings['lanes']) => parseConfig({}, board({ lanes })).lanes.map(({ default: d }) => d);
   assert.deepEqual(marks({ general: { slots: 2 } }), [true]);
@@ -497,12 +503,14 @@ test('a tuning key left in config.json is ignored with a warning, and so is a la
     pauseAfterMinutes: 1,
     inactivityMinutes: 1,
     usageLimits: { fiveHour: 1 },
+    handover: { afterMinutes: 10 },
     dirs: { '/srv/a': { label: 'A' } },
   };
   const config = parseConfig(raw);
   assert.deepEqual(config.lanes, [{ name: 'general', slots: 3, default: true }]);
   assert.equal(config.maxRunHours, 6);
   assert.equal(config.usageLimits, undefined);
+  assert.equal(config.handover, undefined);
   assert.equal(config.dirs?.[0]?.label, undefined);
   const warnings = configWarnings(raw);
   assert.deepEqual(warnings, [
@@ -511,6 +519,7 @@ test('a tuning key left in config.json is ignored with a warning, and so is a la
     IGNORED_BOARD_KEY('inactivityMinutes'),
     IGNORED_BOARD_KEY('maxRunHours'),
     IGNORED_BOARD_KEY('usageLimits'),
+    IGNORED_BOARD_KEY('handover'),
     IGNORED_DIR_LABEL('/srv/a'),
   ]);
   assert.ok(warnings.every((warning) => isIgnoredBoardKeyWarning(warning)));

@@ -7,6 +7,7 @@ import {
   machineSettingsBinding,
   machineSettingsProblem,
   openMachineSettings,
+  parseBoardHandover,
   parseBoardLabels,
   parseBoardLanes,
   parseBoardUsageLimits,
@@ -171,4 +172,36 @@ test('a first save may carry any version from 1, a later one only the next', () 
   assert.equal(parseWireSetMachineSettings({ document, version: 6, expectedVersion: 0 }).version, 6);
   assert.throws(() => parseWireSetMachineSettings({ document, version: 0, expectedVersion: 0 }), ContractError);
   assert.throws(() => parseWireSetMachineSettings({ document, version: 6, expectedVersion: 3 }), ContractError);
+});
+
+test('the hand-over setting takes the defaults of the keys it leaves out, and refuses what is out of its range', () => {
+  assert.deepEqual(parseBoardHandover({}), { afterMinutes: 50, minContextTokens: 40_000 });
+  assert.deepEqual(parseBoardHandover({ afterMinutes: 5, minContextTokens: 0 }), {
+    afterMinutes: 5,
+    minContextTokens: 0,
+  });
+  assert.deepEqual(parseBoardHandover({ afterMinutes: 54, minContextTokens: 2_000_000 }), {
+    afterMinutes: 54,
+    minContextTokens: 2_000_000,
+  });
+  for (const bad of [{ afterMinutes: 4 }, { afterMinutes: 55 }, { afterMinutes: 50.5 }, { afterMinutes: '50' }])
+    assert.throws(() => parseBoardHandover(bad), /handover\.afterMinutes/);
+  for (const bad of [{ minContextTokens: -1 }, { minContextTokens: 2_000_001 }])
+    assert.throws(() => parseBoardHandover(bad), /handover\.minContextTokens/);
+  assert.throws(() => parseBoardHandover('on'), /must be an object/);
+  const ignored: string[] = [];
+  assert.deepEqual(parseBoardHandover({ afterMinutes: 30, later: 1 }, ignored), {
+    afterMinutes: 30,
+    minContextTokens: 40_000,
+  });
+  assert.equal(ignored.length, 1);
+  assert.match(ignored[0] ?? '', /later/);
+});
+
+test('a document without the handover key has none, and one with it keeps it', () => {
+  assert.equal('handover' in parseMachineSettings({ lanes: { general: { slots: 1, default: true } } }), false);
+  assert.deepEqual(parseMachineSettings({ lanes: { general: { slots: 1, default: true } }, handover: {} }).handover, {
+    afterMinutes: 50,
+    minContextTokens: 40_000,
+  });
 });
