@@ -163,6 +163,9 @@ export interface FakeBackend extends Backend {
     conflicts: number;
     failure: Error | undefined;
   };
+  // What the server does with `settleWait`: without the feature `hasServerFeature` says no; `refuse` answers `applied: false`;
+  // `failure` is thrown by the call, as if the board were unreachable.
+  settle: { supported: boolean; refuse: boolean; failure: Error | undefined };
 }
 
 function parseFirstLine(input: string): string {
@@ -197,6 +200,26 @@ export function fakeBackend(tasks: Task[]): FakeBackend {
     boardUsage: { supported: true, held: undefined, failure: undefined },
     boardAgents: { supported: true, held: null, conflicts: 0 },
     boardSettings: { supported: true, held: null, conflicts: 0, failure: undefined },
+    settle: { supported: true, refuse: false, failure: undefined },
+    async hasServerFeature(feature) {
+      return feature === 'wait.settle' ? state.settle.supported : true;
+    },
+    async settleWait(id, { text, suggestion }, status) {
+      const suggested = suggestion === undefined ? '' : ` [suggest: ${suggestion}]`;
+      state.writes.push(`settle ${id} ${status}: ${text}${suggested}`);
+      if (state.settle.failure !== undefined) throw state.settle.failure;
+      const found = state.tasks.find((t) => t.id === id);
+      if (!found) throw new Error(`no task ${id}`);
+      const applied = !state.settle.refuse && found.status === 'waiting' && !found.closed;
+      if (applied)
+        Object.assign(found, {
+          status: status === 'done' && found.autoDone ? 'done' : 'needs-me',
+          next: found.sessionId ? 'resume' : 'fresh',
+          wakeAt: null,
+          waitCheck: false,
+        });
+      return { applied, task: { ...found } };
+    },
     async machineSettingsVersion() {
       const { supported, held, reported, failure } = state.boardSettings;
       if (failure !== undefined) throw failure;

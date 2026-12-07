@@ -2,6 +2,7 @@
 import type { MachineCatalog } from './catalog.mts';
 import { envelopeLength, isBlindIndex, isEnvelope } from './crypto.mts';
 import type { Field } from './crypto.mts';
+import type { ServerFeature } from './features.mts';
 import { isRecord } from './guards.mts';
 import type { SharedAgentsDocument } from './sharedAgents.mts';
 import type { MachineUsage } from './machineUsage.mts';
@@ -509,6 +510,16 @@ export interface WakeResult {
   task: Task;
 }
 
+// What the agent leaves for a passing watch to post (`settleWait`): the comment and, optionally, the reply it expects next.
+export interface SettleNote {
+  text: string;
+  suggestion?: string;
+}
+
+// Where `settleWait` may leave the task: Needs me, or Done (which the server grants only to a task set to `autoDone`).
+export const SETTLE_STATUSES = ['needs-me', 'done'] as const;
+export type SettleStatus = (typeof SETTLE_STATUSES)[number];
+
 export interface FailResult {
   // False when the task was no longer running (or was closed): nothing changed.
   applied: boolean;
@@ -566,6 +577,12 @@ export interface Backend {
   // A wait ended: if the task is still waiting (and not closed), adds the text as a system event and moves it to the top of
   // Todo, resumed next in its session, in one step.
   wake(id: string, text: string): Promise<WakeResult>;
+  // A passing watch ends the wait of a task that nobody runs: the note goes into the thread as the agent's comment and the task
+  // moves to the top of Needs me, or of Done when `status` is `done` and the task is set to `autoDone`, keeping its session, in
+  // one step. The result's task shows where it landed. Nothing changes (`applied` false) unless the task waits on this machine,
+  // is not closed and has no message of the user's waiting to be read. Against a server without `wait.settle` it throws an error
+  // that names the feature.
+  settleWait(id: string, note: SettleNote, status: SettleStatus): Promise<WakeResult>;
   // The user's stop request and pending messages for a running task of this machine; the server refuses with 409 when the
   // task is not running and 403 for another machine's task.
   runInbox(id: string): Promise<RunInbox>;
@@ -618,6 +635,8 @@ export interface Backend {
   // The version of the agent definitions the board holds (`agents.shared`), as the `version` answer said: null when it holds
   // none, 'unsupported' for a server without the feature. Costs no call of its own.
   sharedAgentsVersion(): Promise<number | null | 'unsupported'>;
+  // Whether the server lists the feature, for a command that has to refuse before it stores anything. Costs no call of its own.
+  hasServerFeature(feature: ServerFeature): Promise<boolean>;
   // The board's agent definitions, opened under the version the board names for them; null when it holds none.
   getSharedAgents(): Promise<SharedAgentsOnBoard>;
   // Stores `document` (whose version must be `expectedVersion + 1`) while the board's version is still `expectedVersion`, 0 for
@@ -1015,6 +1034,12 @@ export interface WireWakeResult {
   task: WireTask;
 }
 
+// Body of settle-wait: the sealed comment (with its suggestion) and the status the watch asks for.
+export interface WireSettle {
+  note: WireNoteInput;
+  status: SettleStatus;
+}
+
 export interface WireFailResult {
   applied: boolean;
   task: WireTask;
@@ -1051,6 +1076,7 @@ export interface WireBackend {
   fail(id: string, note: WireNoteInput): Promise<WireFailResult>;
   wait(id: string, wait: WireWait): Promise<WireTask>;
   wake(id: string, note: WireNoteInput): Promise<WireWakeResult>;
+  settleWait(id: string, settle: WireSettle): Promise<WireWakeResult>;
   runInbox(id: string): Promise<WireRunInbox>;
   ackMessages(id: string, ack: AckMessages): Promise<void>;
   stopped(id: string, note: WireNoteInput): Promise<WireTask>;
@@ -1077,6 +1103,8 @@ export interface WireBackend {
   getSettings(): Promise<WireMachineSettings | null>;
   setSettings(body: WireSetMachineSettings): Promise<void>;
   settingsState(): Promise<WireSettingsState>;
+  // Whether the server lists the feature in its `version` answer. Costs no call of its own.
+  hasFeature(feature: ServerFeature): Promise<boolean>;
 }
 
 // The characters of a suggested reply the board takes.
@@ -1539,6 +1567,16 @@ export function parseWireAddTaskResult(value: unknown): WireAddTaskResult {
 export function parseWireWakeResult(value: unknown): WireWakeResult {
   const obj = record(value, 'wake result');
   return { applied: boolean(obj, 'applied', 'wake result'), task: parseWireTask(obj['task']) };
+}
+
+// Body of settle-wait.
+export function parseWireSettle(value: unknown): WireSettle {
+  const obj = record(value, 'settle-wait');
+  rejectUnknownKeys(obj, ['note', 'status'], 'settle-wait');
+  const status = obj['status'];
+  if (status !== 'needs-me' && status !== 'done')
+    throw new ContractError('settle-wait.status must be needs-me or done');
+  return { note: parseWireNoteInput(obj['note'], 'settle-wait.note', { allowSuggestion: true }), status };
 }
 
 export function parseWireFailResult(value: unknown): WireFailResult {

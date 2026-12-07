@@ -45,6 +45,7 @@ import {
   parseWireTaskPatch,
   parseWireTasks,
   parseWireWait,
+  parseWireSettle,
   parseWireWakeResult,
   promptSkill,
   SEALED_LIMITS,
@@ -124,6 +125,21 @@ test('a waiting task carries the end of its wait; a wait body is a sealed commen
     /unknown key "command"/,
   );
   assert.deepEqual(parseWireWakeResult({ applied: false, task }), { applied: false, task: parseWireTask(task) });
+});
+
+test('settle-wait takes a sealed note, with its suggestion, and a status of Needs me or Done', () => {
+  const body = `abe1.${'A'.repeat(40)}`;
+  const suggestion = `abe1.${'B'.repeat(40)}`;
+  assert.deepEqual(parseWireSettle({ note: { body, suggestion }, status: 'done' }), {
+    note: { body, suggestion },
+    status: 'done',
+  });
+  assert.deepEqual(parseWireSettle({ note: { body }, status: 'needs-me' }), { note: { body }, status: 'needs-me' });
+  assert.throws(() => parseWireSettle({ note: { body }, status: 'todo' }), /status must be needs-me or done/);
+  assert.throws(() => parseWireSettle({ note: { body } }), /status must be needs-me or done/);
+  assert.throws(() => parseWireSettle({ note: { body: 'plain' }, status: 'done' }), /encrypted/);
+  assert.throws(() => parseWireSettle({ status: 'done' }), /note/);
+  assert.throws(() => parseWireSettle({ note: { body }, status: 'done', run: 'x' }), /unknown key "run"/);
 });
 
 test('a task needs every field', () => {

@@ -1200,6 +1200,7 @@ An agent that has to wait for something outside the run, such as CI, a deploy or
 board watch <task> --ci                                  # the newest open PR the task reported with board pr
 board watch <task> --ci https://github.com/o/r/pull/7 --required
 board watch <task> --ci --ignore 'policy-bot*'           # leave an approval gate out of the count
+board watch <task> --ci --on-pass 'PR is ready.'         # settle a green build without resuming the agent
 board watch <task> --pr-review                           # the first review or comment someone else leaves on that PR
 board watch <task> --pr-merged                           # once that PR is merged or closed
 board watch <task> --name health --every 30s -- 'curl -fsS https://staging.example.com/health'
@@ -1290,6 +1291,16 @@ The watch ends with its event. The text is written by someone else: it is a repo
 - It needs the watch unit. `board watch --stream` is refused on a machine where the unit does not run.
 
 **A timer** (`--in <dur>` or `--at <time>`, in the forms of [Delays](#delays)). One event when the time is up.
+
+### A pass that needs no resume
+
+When an agent has nothing left to do after CI, it starts the watch with its final summary: `board watch <task> --ci --on-pass "<summary>"`, optionally with `--on-pass-suggest "<reply>"` and `--on-pass-move done`. If the checks pass and nothing else is going on for the task, no run starts to read a green build:
+
+- The thread gets one agent comment, the summary, with the last line `— posted by watch "ci" when CI passed at 3f9c2ab (7 checks).` A suggested reply shows as the usual chip.
+- The card moves to the top of **Needs me**, or **Done** when the agent asked for it and the task is set to finish by itself (auto-done is on at that moment). There is no "Watch reported" row.
+- Before that, the watch's label on the card and task page reads `CI #116 · then Needs me` (or `· then Done`).
+
+If a run is live, another watch or event of the task is open, the task no longer waits, or you wrote a message meanwhile, the watch ends as any other and the agent resumes with the event. A failed build, a timeout, a merged or closed PR or no checks do the same. The summary stays on the machine until the pass. When the agent resumes later, its prompt says that CI passed while it was away and that the board posted its summary.
 
 ### Timeouts and the first attempt
 

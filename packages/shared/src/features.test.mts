@@ -62,6 +62,12 @@ test('the schedule capabilities of the server are named and labelled', () => {
   }
 });
 
+test('settling a wait is a named feature of the server', () => {
+  assert.ok(SERVER_FEATURES.includes('wait.settle'));
+  assert.ok(!BASELINE_SERVER_FEATURES.includes('wait.settle' as never));
+  assert.equal(SERVER_FEATURE_LABELS['wait.settle'], 'settling a wait without a resume');
+});
+
 test('the lane feature is named and labelled', () => {
   assert.ok(SERVER_FEATURES.includes('task.lane'));
   assert.equal(SERVER_FEATURE_LABELS['task.lane'], 'choosing the lane a task runs in');

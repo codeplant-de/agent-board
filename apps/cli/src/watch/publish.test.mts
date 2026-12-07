@@ -190,3 +190,37 @@ test('a timer close to its end is published to the second', () => {
   store.write(timerDef({ deadline: '2026-01-01T12:01:40.000Z' }));
   assert.match(taskWatchesOf(store, TASK, NOW)[0]?.status ?? '', /^fires at \d\d:\d\d:40$/);
 });
+
+test('a ci watch with a summary says where the task goes, and never what the summary says', () => {
+  const { store } = setup();
+  const source = (move: 'done' | 'needs-me', required: boolean) => ({
+    kind: 'ci' as const,
+    pr: PR,
+    required,
+    cwd: '/work',
+    onPass: { text: 'SECRET-SUMMARY', suggest: 'SECRET-REPLY', move },
+  });
+  store.write(watchDef({ name: 'a', id: '1111111111111111', source: source('needs-me', false) }));
+  store.write(watchDef({ name: 'b', id: '2222222222222222', source: source('done', true) }));
+  const watches = taskWatchesOf(store, TASK, NOW);
+  const by = Object.fromEntries(watches.map((watch) => [watch.name, watch.label]));
+  assert.equal(by['a'], 'CI #7 · then Needs me');
+  assert.equal(by['b'], 'CI #7 · required · then Done');
+  assert.ok(!JSON.stringify(watches).includes('SECRET'));
+});
+
+test('a settled event is not counted as waiting for the agent', async () => {
+  const { store, deps, counts } = setup();
+  store.write(watchDef());
+  store.writeEvent({
+    id: newWatchId(),
+    task: TASK,
+    name: 'old',
+    at: NOW.toISOString(),
+    kind: 'event',
+    text: 'passed',
+    settled: { status: 'needs-me' },
+  });
+  await publishWatches(deps, TASK);
+  assert.deepEqual(counts.at(-1), 0);
+});

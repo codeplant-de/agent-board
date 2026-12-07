@@ -1237,3 +1237,31 @@ test('close-task is sent only to a server that names task.close', async () => {
   await having.backend.closeTask('abc', { expect: 'todo' });
   assert.deepEqual(having.seen, ['version', 'close-task']);
 });
+
+test('settling a wait needs the wait.settle feature, and hasFeature says whether the server has it without a call of its own', async () => {
+  const without = boardWith(['wait'], {});
+  assert.equal(await without.backend.hasFeature('wait.settle'), false);
+  await assert.rejects(
+    without.backend.settleWait('abc', { note: noteInput, status: 'needs-me' }),
+    (error: unknown) =>
+      error instanceof BackendError &&
+      error.missingFeature === 'wait.settle' &&
+      error.message ===
+        'the board server does not support settling a wait without a resume yet; update the board server',
+  );
+  assert.deepEqual(
+    without.seen.map((request) => request.command),
+    ['version'],
+  );
+  const withIt = boardWith(['wait', 'wait.settle'], {
+    'settle-wait': {
+      body: { result: { applied: true, task: serializeTask(await wireTask({ id: 'abc', status: 'needs-me' })) } },
+    },
+  });
+  assert.equal(await withIt.backend.hasFeature('wait.settle'), true);
+  const settle = { note: { ...noteInput, suggestion: 'abe1.yes' }, status: 'done' } as const;
+  const result = await withIt.backend.settleWait('abc', settle);
+  assert.equal(result.applied, true);
+  assert.equal(result.task.status, 'needs-me');
+  assert.deepEqual(withIt.seen.at(-1)?.body, { id: 'abc', body: settle });
+});
