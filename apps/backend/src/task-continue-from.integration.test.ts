@@ -85,14 +85,15 @@ describe('the continueFrom override of a task', () => {
     expect(listed.continueFrom).toBe('handover');
   });
 
-  it('is cleared by a claim', async () => {
+  it('survives the claim, so the worker reads it, and is cleared when the worker sets next back to fresh', async () => {
     const id = await parked();
     await ctx.rawUi.tasks.setContinueFrom({ id, continueFrom: 'session' });
     await ctx.rawUi.tasks.move({ id, status: 'todo' });
-    expect((await row(id)).continueFrom).toBe('session');
     const claimed = await ctx.call('claim-task', { id, machine: 'laptop' });
     expect(claimed.status).toBe(200);
-    expect(claimed.json.result).not.toHaveProperty('continueFrom');
+    expect(claimed.json.result.continueFrom).toBe('session');
+    expect((await ctx.call('get-task', { id })).json.result.continueFrom).toBe('session');
+    await ctx.call('update-task', { id, body: { next: 'fresh' } });
     expect((await row(id)).continueFrom).toBeNull();
   });
 

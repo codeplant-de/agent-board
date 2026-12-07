@@ -608,6 +608,50 @@ test('a resume whose worktree is gone continues the session in the checkout that
   assert.ok(!backend.writes.some((w) => w.startsWith('fail ')));
 });
 
+test('a run from a hand-over whose worktree is gone starts a new session in the checkout above, and says so', async () => {
+  const { deps, backend, runs } = goneWorktree();
+  deps.handovers.write('w1', {
+    sessionId: SESSION,
+    lastRequestAt: new Date('2026-01-01T00:00:00Z'),
+    contextTokens: 90_000,
+    handover: { at: new Date('2026-01-01T00:00:00Z'), summary: 'the summary' },
+  });
+  await runWorker(deps, 'w1');
+  const { invocation } = runs[0]!;
+  assert.equal(invocation.cwd, '/repo');
+  assert.ok(invocation.args.some((arg) => arg.startsWith('--session-id=')));
+  assert.ok(
+    invocation.prompt.startsWith('The directory the previous session last worked in, /repo/.claude/worktrees/feat-x,'),
+  );
+  assert.ok(invocation.prompt.includes('This new session starts in /repo,'));
+  assert.ok(invocation.prompt.includes('the summary') && invocation.prompt.includes('go on'));
+  assert.ok(
+    backend.writes.some(
+      (w) => w.startsWith('note w1 (system):') && w.includes('The new session from the hand-over starts in /repo'),
+    ),
+  );
+  assert.ok(!backend.writes.some((w) => w.startsWith('fail ')));
+});
+
+test("the user's choice to continue in the session survives the claim: the run resumes although the cache expired", async () => {
+  const { deps, backend, runs } = goneWorktree({ continueFrom: 'session', workdir: '/tmp' });
+  deps.dirExists = () => true;
+  deps.handovers.write('w1', {
+    sessionId: SESSION,
+    lastRequestAt: new Date('2026-01-01T00:00:00Z'),
+    contextTokens: 90_000,
+    handover: { at: new Date('2026-01-01T00:00:00Z'), summary: 'the summary' },
+  });
+  await runWorker(deps, 'w1');
+  assert.ok(runs[0]!.invocation.args.includes(`--resume=${SESSION}`));
+  assert.ok(!runs[0]!.invocation.prompt.includes('the summary'));
+  const writes = backend.writes;
+  assert.ok(
+    writes.some((w) => w.startsWith('next w1')),
+    'the resume is used up after planning',
+  );
+});
+
 test('a gone worktree whose checkout is not a listed directory is refused, naming the checkout', async () => {
   const { deps, backend, runs } = goneWorktree();
   withDirs(deps, '/srv/app');
@@ -2649,4 +2693,13 @@ test('a hand-over run of an agent task builds the same restrictions as a resume'
   assert.ok(args.includes('--agent=reviewer') && args.includes('dontAsk') && args.includes('Bash(git log:*)'));
   assert.equal(backend.writes.length, 1);
   assert.equal(ran[0]?.env['AGENT_BOARD_RESTRICTED'], '1');
+});
+
+test('a hand-over run in a directory that is gone marks the record skipped, so it is not started again', async () => {
+  const { deps, ran } = setupHandover();
+  deps.dirExists = () => false;
+  await runWorker(deps, 'w1');
+  assert.equal(ran.length, 0);
+  assert.ok(deps.handovers.read('w1')?.skipped !== undefined);
+  assert.equal(deps.handovers.read('w1')?.handover, undefined);
 });

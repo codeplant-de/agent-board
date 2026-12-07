@@ -494,6 +494,9 @@ export async function updateTask(
     if (patch.sessionId !== undefined) set.sessionId = patch.sessionId;
     if (patch.workdir !== undefined) set.workdir = patch.workdir;
     if (patch.next !== undefined) set.next = patch.next;
+    // The worker sets `next` back to fresh once it has planned the run, so the user's choice of how to continue served that run.
+    // A claim must not clear it: the worker reads the task after the claim.
+    if (patch.next === 'fresh') set.continueFrom = null;
     if (patch.head !== undefined) set.head = patch.head;
     if (patch.group !== undefined && patch.group !== current.groupIndex) {
       if (holdsGroup(current))
@@ -570,9 +573,7 @@ export async function claimTask(db: DbOrTx, id: string, machine: string): Promis
       (task.next === 'fresh' || task.sessionId === null || task.machine === null || task.machine === machine) &&
       !(await isGroupBusy(tx, task)) &&
       (task.scheduleId === null || !(await isScheduleFull(tx, task.scheduleId, task.id)));
-    return free
-      ? transition(tx, task, { to: 'running', by: 'machine', set: { machine, continueFrom: null } })
-      : undefined;
+    return free ? transition(tx, task, { to: 'running', by: 'machine', set: { machine } }) : undefined;
   });
 }
 

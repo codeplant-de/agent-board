@@ -811,8 +811,9 @@ Other tasks have no Stop.
 
 Claude Code keeps a session's prompt cache for an hour after its last request. A reply that comes later resumes the session at the full price of writing its context to the cache again, often a dollar or more on a long session. With the `handover` setting on for the machine (see [handover](setup.md#handover)), the agent of a task that waits in Needs me or Waiting writes a hand-over shortly before that hour is up, by default 50 minutes after it last worked.
 
+- **On the card** a **Hand-over** badge shows while the hand-over is the task's latest note.
 - **In the thread** it shows as **Hand-over**, collapsed: the goal, the state of the work (branch, worktree, PR, what is done and left), decisions, open questions and traps. The task's status does not change, and a suggested reply on the agent's last summary stays.
-- **After the cache expired** your next reply, answer or the end of a wait starts a fresh session. It gets the task's prompt, the hand-over and what you wrote, and reads the thread with `board show`. It works in the same worktree.
+- **After the cache expired** your next reply, answer or the end of a wait starts a fresh session. It gets the task's prompt, the hand-over and what you wrote, and reads the thread with `board show`. It works in the same worktree, or in the checkout that held it when the worktree is gone, as a resume does.
 - **Before that** the run resumes the session as always.
 
 While the last run left a hand-over, the task page says which way the next run goes: **Next run resumes its session** with the time the cache stays warm, or **Next run starts fresh from the hand-over** with the time it expired. A button picks the other way: **Start fresh from hand-over** or **Resume session instead**. Your choice shows as "(your choice)" with **Back to automatic**, and holds for the next run only. Resuming after expiry still works; it costs what it did before. `board show <task>` prints the same as a `next run:` line.

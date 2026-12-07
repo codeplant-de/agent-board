@@ -265,8 +265,8 @@ async function runTask(
     if (task.workdir !== gone) return fail(`The working directory does not exist: ${gone}`);
     const fresh =
       'use Re-run fresh to start over in the directory it was created with, or the default one when it had none';
-    // A resume keeps its session in another checkout; a fresh run has nothing worth saving.
-    if (run.kind !== 'resume')
+    // A resume keeps its session in another checkout, and a run from a hand-over its work; a fresh run has nothing worth saving.
+    if (run.kind !== 'resume' && run.kind !== 'handover')
       return fail(`This task's directory is gone: ${gone}. Recreate it to run there, or ${fresh}.`);
     const fallback = checkoutAbove(gone, deps.pathExists);
     if (fallback === undefined || !deps.dirExists(fallback))
@@ -279,12 +279,12 @@ async function runTask(
       );
     const [oldDir, newDir] = [plainLine(gone), plainLine(fallback)];
     plan.invocation.cwd = fallback;
-    plan.invocation.prompt = `${goneDirNotice(oldDir, newDir)}\n\n${plan.invocation.prompt}`;
+    plan.invocation.prompt = `${goneDirNotice(oldDir, newDir, { fromHandover: run.kind === 'handover' })}\n\n${plan.invocation.prompt}`;
     deps.appendLog(taskId, `directory ${oldDir} is gone; continuing the session in ${newDir}`);
     await backend
       .addNote(
         task.id,
-        `This task's directory is gone: ${oldDir}. Its session continues in ${newDir}, the git checkout that held it; the agent was told to recreate its worktree there. Changes in ${oldDir} that were not committed and pushed are lost.`,
+        `This task's directory is gone: ${oldDir}. ${run.kind === 'handover' ? 'The new session from the hand-over starts' : 'Its session continues'} in ${newDir}, the git checkout that held it; the agent was told to recreate its worktree there. Changes in ${oldDir} that were not committed and pushed are lost.`,
         { author: 'system' },
       )
       .catch((error: unknown) => {

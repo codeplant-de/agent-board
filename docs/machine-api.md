@@ -484,7 +484,7 @@ The CLI sends `autoDone` only to a server that lists `task.auto-done`, and refus
 
 ### Continue from
 
-`continueFrom` is `session` or `handover`: the user's choice of how the next run continues a session that left a hand-over (see [Hand-over before the cache expires](workers.md#hand-over-before-the-cache-expires)). It is clear, absent when the user made no choice, and absent from a server without `task.continue-from`. Only the browser sets it. The server clears it on every `claim-task`, on Re-run fresh and when the task's directory changes, since the last two drop the session. A client reads a value it does not know as absent.
+`continueFrom` is `session` or `handover`: the user's choice of how the next run continues a session that left a hand-over (see [Hand-over before the cache expires](workers.md#hand-over-before-the-cache-expires)). It is clear, absent when the user made no choice, and absent from a server without `task.continue-from`. Only the browser sets it. A claim keeps it, so the worker reads it after the claim. The server clears it when an `update-task` sets `next` to `fresh`, which the worker sends once it has planned the run, on Re-run fresh and when the task's directory changes, since the last two drop the session. A client reads a value it does not know as absent.
 
 A worker reads it only for a run that would resume: `session` resumes the session even after its cache expired, and `handover` starts a fresh session from the hand-over the worker keeps for that session, even before. Without a hand-over on the machine, either value resumes.
 

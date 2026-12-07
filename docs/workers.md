@@ -170,7 +170,7 @@ The worker records for each task, in `<state dir>/handover/<task>.json`, the ses
 - once the cache has expired, 60 minutes after the session's last request (the hand-over run is the last one), or
 - whenever you chose **Start fresh from hand-over** on the task page.
 
-**Resume session instead** on the task page keeps the old session, also after the cache expired. Without a hand-over, before the cache expired, and on a machine without the setting, the run resumes as it always did. The choice applies to the next run only: the claim clears it.
+**Resume session instead** on the task page keeps the old session, also after the cache expired. Without a hand-over, before the cache expired, and on a machine without the setting, the run resumes as it always did. The choice applies to the next run only: the board clears it once the worker has planned that run.
 
 A fresh run from the hand-over gets, on stdin:
 
@@ -180,7 +180,7 @@ A fresh run from the hand-over gets, on stdin:
 4. what the resume would have carried: your reply or answers, the end of the wait, the watch events and the open watches,
 5. the pointer to `board show <task>` for the rest of the thread.
 
-It starts with `--session-id=<new uuid>` in the task's `workdir`, the worktree the old session left, and the new id replaces the old one on the task and in the machine's session record. So the old session cannot be resumed after this run. The task keeps its watches. A fork starts from the hand-over too and is not forked again.
+It starts with `--session-id=<new uuid>` in the task's `workdir`, the worktree the old session left (when that is gone, in the checkout that held it, as a resume does), and the new id replaces the old one on the task and in the machine's session record. So the old session cannot be resumed after this run. The task keeps its watches. A fork starts from the hand-over too and is not forked again.
 
 ## Watches
 

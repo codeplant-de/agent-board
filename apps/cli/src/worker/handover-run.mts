@@ -53,10 +53,7 @@ export async function runHandover(deps: WorkerDeps, taskId: string): Promise<voi
       removedIntakeProblem(task) ??
       (agent.kind === 'missing' ? agent.reason : undefined) ??
       (unreadableForRun(task).length > 0 ? 'its prompt or directory could not be decrypted' : undefined);
-    if (refused !== undefined) {
-      log(`hand-over not written: ${refused}`);
-      return;
-    }
+    if (refused !== undefined) return giveUp(record, refused);
     const restricted = agent.kind === 'found' ? agent.agent : undefined;
     const roots = pluginRootsOf(deps, restricted);
     if (!roots.ok) return giveUp(record, roots.reason);
@@ -66,10 +63,8 @@ export async function runHandover(deps: WorkerDeps, taskId: string): Promise<voi
     const plan = invocationOf(deps, { task, run, pluginRoots: roots.roots });
     if (!plan.ok) return giveUp(record, plan.reason);
     const { invocation } = plan;
-    if (!deps.dirExists(invocation.cwd) || !isAllowedDir(config.dirs, invocation.cwd, deps.realpath)) {
-      log(`hand-over not written: the working directory ${invocation.cwd} is gone or not a listed directory`);
-      return;
-    }
+    if (!deps.dirExists(invocation.cwd) || !isAllowedDir(config.dirs, invocation.cwd, deps.realpath))
+      return giveUp(record, `the working directory ${invocation.cwd} is gone or not a listed directory`);
     addMcpServers(deps, { taskId, invocation, restricted });
     if (plan.agents !== undefined) files.writeAgents(taskId, plan.agents.content);
     const env = envOf(deps, { taskId, runId: undefined, restricted, cwd: invocation.cwd });
