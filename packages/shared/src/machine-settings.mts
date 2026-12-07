@@ -64,6 +64,8 @@ export const MACHINE_DEFAULTS = {
   intakeTimeout: '5m',
   intakeClose: 'todo',
   defaultLane: { name: 'general', slots: 3, default: true },
+  handoverAfterMinutes: 50,
+  handoverMinContextTokens: 40_000,
 } as const;
 
 // What closing a key does to its task: `todo` moves one that waits in Todo for a fresh start to Done, `open` closes whatever it
@@ -78,6 +80,12 @@ export type AutoUpdate = (typeof AUTO_UPDATES)[number];
 
 // `low` is the lowest priority, so holding everything below it would hold nothing.
 export const USAGE_HOLD_PRIORITIES: readonly Priority[] = PRIORITIES.filter((priority) => priority !== 'low');
+
+// A hand-over run starts at the earliest this long after the session's last request, and at the latest before
+// HANDOVER_LATEST_MINUTES (55, handover.mts), so the window is never empty.
+export const MIN_HANDOVER_AFTER_MINUTES = 5;
+export const MAX_HANDOVER_AFTER_MINUTES = 54;
+export const MAX_HANDOVER_CONTEXT_TOKENS = 2_000_000;
 
 export const MIN_USAGE_PERCENT = 1;
 export const MAX_USAGE_PERCENT = 100;
@@ -110,6 +118,7 @@ type Entry = Omit<MachineSetting, 'scope'>;
 const SETUP = 'setup.md';
 const LANES = { href: 'workers.md#lanes', label: 'Lanes' };
 const USAGE = { href: 'workers.md#usage-limits', label: 'Usage limits' };
+const HANDOVER = { href: 'workers.md#hand-over-before-the-cache-expires', label: 'Hand-over' };
 const AGENTS = { href: 'workers.md#agents', label: 'Agents' };
 const DIRS = { href: `${SETUP}#dirs`, label: 'dirs' };
 const INTAKE = { href: 'usage.md#intake-scripts', label: 'Intake scripts' };
@@ -465,6 +474,33 @@ const settings: readonly Entry[] = [
     docs: USAGE,
   },
   {
+    path: 'handover',
+    type: 'object',
+    unknownKeys: 'ignored',
+    description:
+      "Writes a hand-over of a parked task's Claude session shortly before its prompt cache expires, and starts the next run fresh from it once the cache has expired. Present (even `{}`): on.",
+    docs: { href: `${SETUP}#handover`, label: 'handover' },
+  },
+  {
+    path: 'handover.afterMinutes',
+    type: 'integer',
+    minimum: MIN_HANDOVER_AFTER_MINUTES,
+    maximum: MAX_HANDOVER_AFTER_MINUTES,
+    default: MACHINE_DEFAULTS.handoverAfterMinutes,
+    description:
+      "How many minutes after the session's last request the hand-over run may start. It is skipped when no slot is free before minute 55.",
+    docs: HANDOVER,
+  },
+  {
+    path: 'handover.minContextTokens',
+    type: 'integer',
+    minimum: 0,
+    maximum: MAX_HANDOVER_CONTEXT_TOKENS,
+    default: MACHINE_DEFAULTS.handoverMinContextTokens,
+    description: 'A session whose context was smaller than this many tokens at its last request gets no hand-over.',
+    docs: HANDOVER,
+  },
+  {
     path: 'titlePrompt',
     type: 'string',
     minLength: 1,
@@ -496,7 +532,14 @@ const settings: readonly Entry[] = [
  * The tuning keys that live on the board, as paths. Everything below one (and the label of a directory) is the board's too.
  * Everything else stays in config.json: `repo` and `ciIgnore` never leave the machine.
  */
-export const BOARD_KEYS = ['lanes', 'pauseAfterMinutes', 'inactivityMinutes', 'maxRunHours', 'usageLimits'] as const;
+export const BOARD_KEYS = [
+  'lanes',
+  'pauseAfterMinutes',
+  'inactivityMinutes',
+  'maxRunHours',
+  'usageLimits',
+  'handover',
+] as const;
 export type BoardKey = (typeof BOARD_KEYS)[number];
 
 const BOARD_PATHS: readonly string[] = [...BOARD_KEYS, 'dirs.<path>.label'];

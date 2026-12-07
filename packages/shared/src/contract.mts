@@ -38,6 +38,11 @@ export const isRecentFirst = (status: Status): boolean => (RECENT_FIRST_STATUSES
 export const NEXT_RUNS = ['fresh', 'resume'] as const;
 export type NextRun = (typeof NEXT_RUNS)[number];
 
+// How a task that is to resume its session continues, when the user chose it over the board's default (see handover.mts):
+// in its Claude session, or in a fresh session that starts from the session's hand-over. The next claim clears it.
+export const CONTINUE_FROM = ['session', 'handover'] as const;
+export type ContinueFrom = (typeof CONTINUE_FROM)[number];
+
 export const PR_STATES = ['open', 'merged', 'closed'] as const;
 export type PrState = (typeof PR_STATES)[number];
 
@@ -245,6 +250,9 @@ export interface Task {
   // Who made the last status change; absent before the first change and from a server without `task.moved-by`. A client
   // skips a value it does not know.
   movedBy?: TaskActor;
+  // The user's choice of how the next run continues the session (see `CONTINUE_FROM`); absent for the board's default, and from a
+  // server without `task.continue-from`. A client skips a value it does not know.
+  continueFrom?: ContinueFrom;
   unreadable: UnreadableField[];
 }
 
@@ -1321,6 +1329,12 @@ function movedByOf(obj: Record<string, unknown>): { movedBy?: TaskActor } {
   return movedBy === undefined ? {} : { movedBy };
 }
 
+/** The `continueFrom` of a task: left out when the server does not send it or names a value this client does not know. */
+function continueFromOf(obj: Record<string, unknown>): { continueFrom?: ContinueFrom } {
+  const continueFrom = CONTINUE_FROM.find((value) => value === obj['continueFrom']);
+  return continueFrom === undefined ? {} : { continueFrom };
+}
+
 function modelName(obj: Record<string, unknown>, what: string): string {
   const value = obj['model'];
   if (typeof value !== 'string' || !isModelName(value)) throw new ContractError(`${what}.model is not a model name`);
@@ -1518,6 +1532,7 @@ export function parseWireTask(value: unknown): WireTask {
     ...(obj['stopRequested'] === undefined ? {} : { stopRequested: boolean(obj, 'stopRequested', 'task') }),
     ...(obj['noteCount'] === undefined ? {} : { noteCount: count(obj, 'noteCount', 'task') }),
     ...movedByOf(obj),
+    ...continueFromOf(obj),
   };
 }
 
