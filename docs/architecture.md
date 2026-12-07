@@ -19,6 +19,8 @@ PR review was the first use. A task is any prompt you would type into Claude Cod
                     │                                   ▼
  worker machine:  board internal listen ──▶ dispatch tick ──▶ systemd-run (macOS: detached process) ──▶ worker ──▶ claude -p
                   timer: dispatch (2 min)                                     agent ──▶ board comment / ask / watch
+
+ backend ──▶ push service of the browser (Google FCM, Apple, Mozilla, Microsoft) ──▶ phone or browser   (Web Push, when VAPID keys are set)
 ```
 
 | Component | Code                     | Role                                                                                                      |
@@ -29,7 +31,7 @@ PR review was the first use. A task is any prompt you would type into Claude Cod
 | Shared    | `packages/shared`        | The contract, the sealing rules and the crypto, with no dependencies, consumed as source.                 |
 | Infra     | `infra/`, `*/Dockerfile` | Postgres init for compose. The cluster lives in the private `codeplant-de/cloud-infra` repo.              |
 
-- **Backend.** Workers call `POST /api/machine/<command>` and read `GET /api/machine/events` (SSE). It signs users in itself with passkeys, OIDC or SAML and keeps their sessions in Postgres. Migrations run on start.
+- **Backend.** Workers call `POST /api/machine/<command>` and read `GET /api/machine/events` (SSE). It signs users in itself with passkeys, OIDC or SAML and keeps their sessions in Postgres. Migrations run on start. With VAPID keys set it also sends Web Push: the one place where the backend itself calls out to hosts outside the cluster, and only to the push services of the browsers (see [Push notifications](encryption.md#push-notifications)).
 - **Frontend.** It derives the keys from the passphrase with Argon2id and polls every 5 s. Caddy serves it, proxies the backend and strips every response header the backend sets, except `Set-Cookie` on `/trpc`. The app has a login page that shows a button for each method the backend offers.
 - **CLI.** It runs from source on Node 24 or as a Bun-compiled binary. Its `internal` subcommands `dispatch`, `listen`, `watch`, `intake-scripts` and `worker` run from systemd user units, or launchd agents on macOS. `internal hook` is the PreToolUse hook Claude Code calls during a run.
 - **Shared.** It holds the contract (`contract.mts`), the sealing rules (`sealing.mts`), crypto, key slots, the fixed server event texts, and the question and transcript shapes.
@@ -94,6 +96,8 @@ The server can still decide when and where a task runs, reorder or withhold note
 [operations.md](operations.md#sign-in) has the setups.
 
 **Multi-tenancy.** Each signed-in user has a private board, named by the user name the sign-in gave. Requests run as the unprivileged `board_app` role with row-level security on `app.owner`, set per request transaction (`apps/backend/src/db/scope.ts`). The privileged `DATABASE_URL` is used only at start, for role setup and migrations. There is deliberately no fallback to it, because a superuser or table owner bypasses RLS.
+
+**Web Push is an outward data flow.** A user's browser registers an endpoint at its push service, and the backend posts to it. That is the only request the backend makes to an address a client chose, so the backend posts only to the push services of Chrome, Safari, Firefox and Edge (https, default port, no credentials, a host on the allowlist), checked when the browser subscribes and again before each send, and its HTTP client does not follow redirects. The payload is a task id and a kind, encrypted to the browser; the service worker shows fixed text, and the task a click opens is opened and checked in the browser as always. [encryption.md](encryption.md#push-notifications) has what each party sees.
 
 **No sandbox.** A worker runs as you. A sandbox per command could not support implementation work (worktrees, installs, pushes). Once an agent may push, the boundary that matters is the machine and its credentials. Permission rules are not a security boundary. A dedicated OS user for workers is the planned way to get one.
 
@@ -164,6 +168,7 @@ The server deploys on every merge to `main`. The CLI updates only through a `cli
 **The agent's move to Done.** Only you give a task the setting (`autoDone`): the CLI refuses `board task set auto-done` and `board schedule --auto-done` inside a run, as it does `board schedule`, and that refusal binds only an agent that runs `board` as its run set it up. A call without the run's environment reaches the server as the machine's, like your own terminal, and moves the task wherever it names. The server reads the setting when a run's move to Done arrives, not when the run started, so switching it off takes effect during the run. It writes no event text of its own: the move uses the existing `Moved from running to done.` event, which older clients accept. Who made a status change is a clear column (`moved_by`: `user`, `agent` or `machine`), which `board events` reports as the actor of a move.
 | Export is the stored ciphertext, moved by the browser, and sealed again there for another username | The server cannot open anything, so it cannot convert a board. The browser holds the key and can open each value with the old username and seal it again under the same binding. Nothing new is sealed, so rule 2 holds | A plaintext export; a server-side dump |
 | Account deletion removes the `app_user` row and everything cascades. A query no longer creates the row | Nothing of the user is left, and a browser that still polls does not bring the user back. Only a sign-in, or a write on a board without login, creates the row again | A soft delete flag |
+| Web Push carries a task id and a kind (`question` or `needs-me`), and the service worker shows fixed text. `transition()` writes an outbox row (`push_outbox`) in the transaction of an agent's or machine's move into Needs me (a run that asks, fails, goes stale or finishes there; not the user's own move), and the backend sends it after each committed mutation, plus a sweep every minute | The server cannot read a task's title, and a title in the payload would be text the server chose anyway. Writing the row in `transition()` makes the push commit or roll back with the move, and the sweep sends what a crash before the drain left | Polling only (a phone pauses the installed app, so nothing arrives); a title in the payload (the server cannot read it); the service worker fetching and decrypting the title (more service worker surface, possible later); an in-memory after-commit hook (`tasks.ts` opens its own transactions, and a crash loses the push) |
 
 **Changing a task's directory.** The next run starts fresh in the new directory and reads the thread. The new directory also becomes `home_workdir`, so Re-run fresh keeps it. An agent must not move a task or pick its model. The refusal is the CLI's, like `board schedule`'s, so it has the limit stated in rule 2: an agent that reads the data key and the machine token can call `configure-task` itself.
 
@@ -209,6 +214,7 @@ Break one of these only with a decision recorded here.
 
 - Change events live in the backend process, so the server runs one replica. Postgres `LISTEN/NOTIFY` would lift that.
 - Workers have no OS-level isolation.
+- Web Push is best effort and not retried. A push that the push service refuses or that times out is lost, and so is one whose drain a crash cut short; a push that arrives after 12 hours is not sent. The in-tab polling notifications are the fallback.
 - On macOS a run is not a cgroup. When it ends, what stayed in the agent's process group is killed, but a process that started its own session (a daemon, `setsid`) survives it. A stop from the dispatcher's sweep has the same gap.
 - A Mac worker runs only while its user is logged in and awake. The worker holds `caffeinate -i` during a run.
 - A raised `MIN_CLIENT` is a coordinated rollout.

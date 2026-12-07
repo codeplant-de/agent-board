@@ -1008,22 +1008,26 @@ The rules are sealed with your key and only your browser reads them (see [The li
 
 **Settings › Notifications** has a **Desktop notifications** switch, off by default. Turning it on asks the browser for permission.
 
-Once granted, the browser shows an OS notification for each task that newly enters Needs me. It reads "Asked you a question" when an agent asked one and "Needs you" otherwise. Clicking it opens the task.
+Once granted, the browser shows an OS notification for each task that newly enters Needs me, except a task you moved there yourself (dragging it, taking it back, stopping it, holding a new one). Those are your own moves. Clicking it opens the task.
 
+The server sends the notification as a web push, so it arrives while the board is closed, as long as the browser itself is running. The server cannot read your task titles, so a push has fixed text: "A task needs you", or "An agent asked you a question" when an agent asked one. The title is not in it. Open the task and the board decrypts and shows it. A push shows even while a board tab is focused.
+
+- **Send test notification** appears next to the switch while push is available. It sends a push to every browser subscribed on your board and says how many devices it reached. It reads "Test notification".
 - Tasks already waiting when you open the board do not notify.
-- Nothing shows while you are looking at a focused board tab.
-- It works while a board tab is open, a background tab included. Browsers may slow a hidden tab's timers to about once a minute.
-- Your browser decrypts the title, so there is no server push.
+- Turning the switch off stops the pushes to this browser. So does signing out. Other browsers keep theirs until you do the same there.
+- A browser that has not opened the board for 60 days stops getting pushes: the board drops its subscription, and it comes back when you open the app again. A different user who signs in on the same browser gets a new subscription of their own.
 - The browser needs https or localhost.
+
+Without push the board falls back to notifying from the open board. That happens when the server has no push keys (the page says so) or the browser has no push. The notification then shows the task title and reads "Asked you a question" or "Needs you". Nothing shows while you are looking at a focused board tab. It works while a board tab is open, a background tab included, and browsers may slow a hidden tab's timers to about once a minute. A browser whose push subscription the board took in this session does not also get these, so a task notifies once. If the board refused the subscription, these notifications keep working.
 
 ### On a phone
 
 Phone browsers show notifications only through a service worker, which the board registers when you turn the switch on. Install the board as an app first:
 
-- **iPhone and iPad:** open the board in Safari, tap Share, then **Add to Home Screen**. iOS offers notifications only to an app added this way. If the icon opens the board with Safari's address bar, it was added as a bookmark: remove it and add it again.
+- **iPhone and iPad:** open the board in Safari, tap Share, then **Add to Home Screen**. iOS offers notifications and push only to an app added this way. If the icon opens the board with Safari's address bar, it was added as a bookmark: remove it and add it again.
 - **Android:** use the browser's **Install app** or **Add to Home screen** entry.
 
-Open the installed app and turn the switch on there. A phone pauses an app soon after you leave it, and there is no server push, so notifications arrive while the app is open or was left a moment ago.
+Open the installed app and turn the switch on there. With push, notifications arrive while the app is closed. Use **Send test notification** to check it. If the server has no push keys, a phone pauses the app soon after you leave it, so notifications arrive only while the app is open or was left a moment ago.
 
 ## Your data
 

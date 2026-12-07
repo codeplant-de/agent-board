@@ -8,12 +8,15 @@ import type { AuthLog } from '../services/auth/env';
 import type { OidcClient } from '../services/auth/oidc';
 import type { Changes } from '../services/changes';
 import { AppError } from '../services/errors';
+import type { Pusher } from '../services/push/pusher';
 
 export interface Context {
   /** The pool handle; procedures use `ctx.db`, the request's transaction. */
   root: Db;
   config: Config;
   changes: Changes;
+  /** Null when the VAPID keys are not configured. */
+  push: Pusher | null;
   log: AuthLog;
   oidc: OidcClient;
   /** Who is using the UI: the no-login user or the owner of the session token; null when nobody is signed in. */
@@ -81,7 +84,10 @@ const scoped = t.middleware(async ({ ctx, next, path, type }) => {
       if (!result.ok) throw new Rollback(result);
       return result;
     });
-    if (type === 'mutation' && changesDispatch(path)) ctx.changes.notify(username);
+    if (type === 'mutation' && changesDispatch(path)) {
+      ctx.changes.notify(username);
+      ctx.push?.notify(username);
+    }
     if (type === 'mutation' && path === 'account.delete') ctx.changes.endStreams(username);
     return result;
   } catch (error) {

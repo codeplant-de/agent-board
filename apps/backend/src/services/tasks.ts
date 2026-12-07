@@ -31,6 +31,7 @@ import type { DbOrTx } from '../db/client';
 import { notes, taskPrs, tasks, type NoteRow, type TaskPrRow, type TaskRow } from '../db/schema';
 import { AppError } from './errors';
 import { holdsGroup, isGroupBusy, type Hold } from './groups';
+import { enqueuePush } from './push/pusher';
 import { requireSealed } from './sealed';
 import { DONE_ARCHIVE_DAYS, daysBefore } from './retention';
 import { completeOccurrence, isScheduleFull, occurrenceFinished } from './schedules';
@@ -407,6 +408,9 @@ async function transition(tx: DbOrTx, task: TaskRow, change: Transition): Promis
   // A schedule's pending occurrence that leaves Todo, or is closed there, makes room for the next one.
   const leftTodo = task.status === 'todo' && (to !== 'todo' || (row!.closed && !task.closed));
   if (leftTodo && task.scheduleId !== null) await completeOccurrence(tx, task.id, task.scheduleId, now);
+  const movedByUser = change.by === 'user' || change.userStop === true;
+  if (row!.status === 'needs-me' && task.status !== 'needs-me' && !row!.closed && !movedByUser)
+    await enqueuePush(tx, task.id, row!.openQuestionNoteId === null ? 'needs-me' : 'question');
   return row!;
 }
 

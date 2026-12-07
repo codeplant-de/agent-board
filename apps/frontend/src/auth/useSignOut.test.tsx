@@ -7,6 +7,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_MARKER_KEY } from '../lib/session';
 import { useSignOut } from './useSignOut';
 
+const unsubscribePush = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('../lib/webPush', () => ({ createPushApi: () => ({}), unsubscribePush }));
+
 const logout = vi.hoisted(() => vi.fn());
 const lock = vi.hoisted(() => vi.fn(async () => undefined));
 
@@ -43,6 +46,16 @@ describe('useSignOut', () => {
     expect(lock).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem(SESSION_MARKER_KEY)).not.toBeNull();
     expect(resetQueries).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops the pushes first, and signs out even when that fails', async () => {
+    logout.mockResolvedValue(undefined);
+    unsubscribePush.mockRejectedValueOnce(new Error('no worker'));
+    const { signOut } = setup();
+    await signOut?.();
+    expect(unsubscribePush).toHaveBeenCalledTimes(1);
+    expect(logout).toHaveBeenCalledTimes(1);
+    expect(lock).toHaveBeenCalledTimes(1);
   });
 
   it('counts an answer of UNAUTHORIZED as signed out already', async () => {

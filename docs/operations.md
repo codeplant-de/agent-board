@@ -26,7 +26,7 @@ Cross-Origin-Resource-Policy: same-origin
 
 An error Caddy makes itself on a backend path, such as a 502 when the backend is down, gets the same headers through `handle_errors`.
 
-The result is that a hostile backend cannot serve a page under `/api` or `/trpc` that runs script with the app's access to the keys in IndexedDB. The browser treats whatever comes from those paths as JSON. The app's own CSP has `worker-src 'self'`, but the only worker it registers is its own `/sw.js` from the static image, which handles notification clicks and no requests. A backend answer cannot become a worker: it is JSON with `sandbox`. The app itself is served with `Cross-Origin-Opener-Policy: same-origin`.
+The result is that a hostile backend cannot serve a page under `/api` or `/trpc` that runs script with the app's access to the keys in IndexedDB. The browser treats whatever comes from those paths as JSON. The app's own CSP has `worker-src 'self'`, but the only worker it registers is its own `/sw.js` from the static image, which shows pushes and handles notification clicks, and still has no `fetch` handler, so it handles no requests. A backend answer cannot become a worker: it is JSON with `sandbox`. The app itself is served with `Cross-Origin-Opener-Policy: same-origin`.
 
 Two answers are not dropped entirely, because signing in needs them:
 
@@ -50,6 +50,7 @@ The cluster side lives in the separate, private `codeplant-de/cloud-infra` repos
 | `CLI_VERSION`      | The newest CLI release, `x.y.z`. See below.                                                                                                 |
 | `GIT_SHA`          | The commit the image was built from. See below.                                                                                             |
 | `PORT`             | Default 4000.                                                                                                                               |
+| `VAPID_*`          | Web Push. All three or none. See below.                                                                                                     |
 | `BACKFILL_OWNER`   | Only for the first start on a database from before boards were separated per user: the username that owns the existing tasks.               |
 
 **`APP_DATABASE_URL`.** The role must be `board_app`, with no superuser and no BYPASSRLS. On start the backend creates it with this URL's password, or resets the password. It refuses to start if the role is privileged.
@@ -57,6 +58,15 @@ The cluster side lives in the separate, private `codeplant-de/cloud-infra` repos
 **`CLI_VERSION`.** The machine API advertises it as `cli` in its `version` answer. The backend image sets it from `apps/cli/package.json` at build time. Unset, or not `x.y.z`, means unknown: the server advertises nothing and shows no machine as outdated.
 
 **`GIT_SHA`.** The settings page shows it at the bottom as the server's revision. CI builds both images with the commit it built (`--build-arg GIT_SHA`): the backend image sets the variable, the web image bakes the commit into the bundle as its own revision. The two images roll out separately, so the page shows both. Unset, or not a hex commit, shows as unknown.
+
+**Web Push (`VAPID_*`).** Set all three to let the board push a notification to a phone or browser when a task needs you, also while the app is closed. Setting some but not all is a start error. Unset, the board only notifies from an open tab, and the browser is not offered push.
+
+- `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`: a P-256 key pair in base64url. `pnpm --filter @agent-board/backend run vapid-keys` prints a fresh pair as environment lines, with a placeholder `VAPID_SUBJECT`.
+- `VAPID_SUBJECT`: `mailto:you@example.com` or an `https:` URL. The push services show it to you if the board misbehaves.
+- The backend must reach the push services over https: `fcm.googleapis.com`, `*.push.apple.com`, `*.push.services.mozilla.com` and `*.notify.windows.com`. It posts to no other address a browser names, and it ignores any proxy setting. Allow them in the cluster's egress rules.
+- **Rotation.** A subscription belongs to the public key it was made with. After a key change every browser resubscribes the next time the app opens, and until then no push reaches it. Old subscriptions are not deleted at once: a push service may answer a key mismatch with 403, which does not count as gone. They go when a service reports them gone, or in the hourly cleanup once they were neither sent to nor registered again by their browser for 60 days. A browser registers again on every app open.
+- The hourly cleanup deletes subscriptions that neither took a push nor were registered again for 60 days, so a browser not opened for that long gets pushes again only after the app is opened.
+- A push is best effort. [What the push service learns](encryption.md#push-notifications) is the endpoint and when a task entered Needs me.
 
 **`BACKFILL_OWNER`.** The migration stops with an error naming this variable when rows exist and it is unset. A fresh database does not need it, and it is ignored afterwards.
 

@@ -17,6 +17,7 @@ export const testConfig: Config = {
   appDatabaseUrl: testAppDatabaseUrl(),
   backfillOwner: null,
   auth: { login: false, user: 'jascha' },
+  push: null,
   cliVersion: null,
   revision: null,
 };
@@ -65,6 +66,7 @@ export function testContext(root: Db, username: string | null = 'jascha', overri
     root,
     config: testConfig,
     changes: new Changes(),
+    push: null,
     log: { warn: () => undefined },
     oidc: new OidcClient(null),
     username,

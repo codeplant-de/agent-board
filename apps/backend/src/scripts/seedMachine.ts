@@ -31,6 +31,7 @@ const board = appRouter.createCaller({
   root: db,
   config,
   changes: new Changes(),
+  push: null,
   log: console,
   oidc: new OidcClient(null),
   username: owner,

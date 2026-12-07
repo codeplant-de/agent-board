@@ -15,3 +15,7 @@ export const parsedBy = <S extends z.ZodType, T>(source: S, parse: (value: z.out
 
 /** A sealed value (an envelope within the field's size limit): the server checks nothing else about it. */
 export const sealed = (field: Field, what: string) => parsedBy(z.string(), (value) => parseSealed(value, field, what));
+
+/** A push endpoint as the browser reports it; whether the server will post to it is decided in `subscribePush`. */
+export const pushEndpoint = z.string().min(1).max(1024);
+export const pushKeys = z.object({ p256dh: z.string().min(1).max(128), auth: z.string().min(1).max(64) });
