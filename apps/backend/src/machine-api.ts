@@ -26,6 +26,7 @@ import {
   parseWireCatalog,
   parseWireDirs,
   parseWireNoteInput,
+  parseWireSettle,
   parseWirePr,
   parseWirePrRemoval,
   parseWirePrState,
@@ -110,6 +111,7 @@ import {
   setPrState,
   setPrStates,
   setWatches,
+  settleWait,
   stopped,
   closeTask,
   supersedeTask,
@@ -435,6 +437,11 @@ async function handleMachineCall(
       const { applied, row } = await wake(db, idOf(body, 'task'), note, machine);
       return { applied, task: await task(row) };
     }
+    case 'settle-wait': {
+      const settle = parsed(() => parseWireSettle(body['body']));
+      const { applied, row } = await settleWait(db, idOf(body, 'task'), settle, machine);
+      return { applied, task: await task(row) };
+    }
     case 'run-inbox': {
       const inbox = await runInbox(db, idOf(body, 'task'), machine, runOf(body));
       return {
@@ -525,6 +532,7 @@ const DISPATCH_WRITES = new Set([
   'fail',
   'wait',
   'wake',
+  'settle-wait',
   'add-schedule',
   'update-schedule',
   'edit-schedule',

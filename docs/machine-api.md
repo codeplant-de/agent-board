@@ -151,6 +151,7 @@ Capabilities and vocabulary have names. An additive change then needs no version
 | `run-inbox.superseded`    | The `superseded` field of `run-inbox`.                                                                                                          |          |
 | `task.group`              | The `group` key of `add-task` and `update-task`, and the `group` and `heldBy` fields of a task, see [Concurrency groups](#concurrency-groups).  |          |
 | `task.close`              | The `close-task` command and the `closing` field of `run-inbox`, see [`close-task`](#close-task).                                               |          |
+| `wait.settle`             | The `settle-wait` command.                                                                                                                      |          |
 
 - The baseline (`BASELINE_SERVER_FEATURES`) is what the server of contract 9 has. A server that answers no `features` key is taken to have exactly the baseline.
 - A new server capability appends its name to `ADDED_SERVER_FEATURES` in the same commit that implements it.
@@ -230,7 +231,7 @@ The stream says "look at the board again" and carries no data. The CLI then read
 
 **What sends an event.** `event: tasks` with an empty `data:` follows a committed change to a task or a schedule:
 
-- these commands: `add-task`, `update-task`, `configure-task`, `claim-task`, `add-note`, `add-pr`, `remove-pr`, `set-pr`, `ask`, `pause`, `stopped`, `fail`, `wait`, `wake`, `edit-prompt`, `rename-task`, `set-title`, `add-schedule`, `update-schedule`, `edit-schedule` and `remove-schedule`;
+- these commands: `add-task`, `update-task`, `configure-task`, `claim-task`, `add-note`, `add-pr`, `remove-pr`, `set-pr`, `ask`, `pause`, `stopped`, `fail`, `wait`, `wake`, `settle-wait`, `edit-prompt`, `rename-task`, `set-title`, `add-schedule`, `update-schedule`, `edit-schedule` and `remove-schedule`;
 - `set-agents` and `set-settings`, so that every machine's listener ticks and applies the new version at once (and the browser's save of a machine's settings, which sends the same event);
 - any change to a task or schedule from the UI.
 
@@ -476,7 +477,7 @@ The CLI sends `autoDone` only to a server that lists `task.auto-done`, and refus
 | Actor     | Set by                                                                                                                                                                                |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `user`    | Everything in the browser: a drag, Done, a reply or an answer that resumes the task, Stop, Take back, Wake now and Re-run.                                                            |
-| `agent`   | `update-task` with a `run` that changes the status, `ask` and `wait`.                                                                                                                 |
+| `agent`   | `update-task` with a `run` that changes the status, `ask`, `wait` and `settle-wait`.                                                                                                  |
 | `machine` | `claim-task`, `wake`, `fail`, `pause` and `stopped`, and `update-task` without `run`, which covers a script's `board move`, a keyed requeue of `board schedule --key` and a terminal. |
 
 `board events` prints it as the `actor` of a `moved` event.
@@ -713,9 +714,9 @@ Every body is strict. An unknown key, a missing required key or a value of the w
 
 ### Fences and shared rules
 
-**The machine fence.** `heartbeat`, `pause`, `fail`, `wait` and `wake` act only for the token's machine, the one whose claim holds the task (`machine`). A call from another machine gets the answer it would get had the task left `running` or `waiting`. A worker whose run was taken back and claimed elsewhere cannot touch the new run. `ask`, `stopped`, `run-inbox` and `ack-messages` are bound to the token's machine too, with the errors their sections name.
+**The machine fence.** `heartbeat`, `pause`, `fail`, `wait`, `wake` and `settle-wait` act only for the token's machine, the one whose claim holds the task (`machine`). A call from another machine gets the answer it would get had the task left `running` or `waiting`. A worker whose run was taken back and claimed elsewhere cannot touch the new run. `ask`, `stopped`, `run-inbox` and `ack-messages` are bound to the token's machine too, with the errors their sections name.
 
-**The run fence.** With `run`, the same commands except `wake`, and `update-task`, also act only for that run. An earlier run on the same machine gets the answer another machine would get. See [Runs](#runs).
+**The run fence.** With `run`, the same commands except `wake` and `settle-wait`, and `update-task`, also act only for that run. An earlier run on the same machine gets the answer another machine would get. See [Runs](#runs).
 
 **The fences are not a boundary between machines.** They keep workers from tripping over each other. Every token of an owner can act on that owner's whole board:
 
@@ -1244,7 +1245,7 @@ Same rule as `run-inbox`.
 
 ### Waiting
 
-Both commands need the `wait` feature.
+`wait` and `wake` need the `wait` feature, `settle-wait` the `wait.settle` feature.
 
 #### `wait`
 
@@ -1259,6 +1260,20 @@ Adds the sealed note as the agent's `comment`, sealed for author `agent` and kin
 In one step, if the task is still `waiting` on the token's machine and not closed, it adds the sealed note as a `system` event and moves the task to the top of Todo, with `woken: true` and `next: resume`, or `fresh` without a session. It answers `applied: true`. Otherwise it changes nothing and answers `applied: false`.
 
 The note starts with `agent-board: wait over:`. The worker hands the rest of the newest such note since the agent last spoke to the resumed agent.
+
+#### `settle-wait`
+
+Ends a wait that a passing CI watch finished, with no resume. Body: `{"note": <note>, "status": "needs-me" | "done"}`. The note is a sealed note as for `add-note`, with the `suggestion` key allowed. Any other `status`, or an unknown key, is a 400.
+
+In one step, if the task is still `waiting` on the token's machine, not closed, and has no pending message of the user's, it:
+
+- adds the note as the agent's `comment` (sealed for author `agent` and kind `comment`, so a suggestion shows as a chip),
+- moves the task to the top of the status, with `movedBy: agent`. The status is Done only when `status` is `done` and `autoDone` is on at that moment, otherwise Needs me,
+- keeps `sessionId` and sets `next` to `resume`, or `fresh` without a session. It does not set `woken`.
+
+It answers `applied: true` and the task. Otherwise it changes nothing and answers `applied: false`, and the watch falls back to `add-note` and `wake`.
+
+Its note is the agent's own summary, written ahead of the wait. The server cannot read it, and the machine holds the text in the watch file until the pass. See [Watches](workers.md#watches).
 
 ### `transcript`
 

@@ -88,6 +88,18 @@ test('all checks passing ends the watch on the second look that finds the same c
     ]),
   });
   assert.equal(one.kind === 'event' && one.text, `CI on ${PR} at aaaaaaa passed: 1 check passed, 1 skipped.`);
+  // Only a pass says so, by its head and the checks that passed: skipped ones are not among them.
+  assert.deepEqual(passed.kind === 'event' && passed.passed, { sha: 'aaaaaaa', checks: 2 });
+  assert.deepEqual(one.kind === 'event' && one.passed, { sha: 'aaaaaaa', checks: 1 });
+});
+
+test('a failure, a merge and a run of skipped checks are not a pass', () => {
+  const failed = decide({ checks: checks([{ name: 'a', bucket: 'fail' }]) });
+  assert.equal(failed.kind === 'event' && failed.passed, undefined);
+  const merged = decide({ view: view('MERGED') });
+  assert.equal(merged.kind === 'event' && merged.passed, undefined);
+  const skipped = settle({ checks: checks([{ name: 'a', bucket: 'skipping' }]) });
+  assert.equal(skipped.kind === 'event' && skipped.passed, undefined);
 });
 
 test('only skipped checks end the watch with their own text, on the second look too', () => {

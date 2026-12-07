@@ -7,6 +7,8 @@ import type { Backend } from '@agent-board/shared';
 import { attempt, deadlineReport, isPolled, nextAttemptAt, TICK_ATTEMPT_LIMIT_MS } from './attempt.mts';
 import type { WatchRunner } from './attempt.mts';
 import { finishWatch } from './finish.mts';
+import { finishWatchSettling } from './settle.mts';
+import { undeliveredEvents } from './store.mts';
 import type { WatchDef, WatchEvent, WatchStore } from './store.mts';
 
 // The unit touches the heartbeat every 2 s; this is long enough for a busy machine and short enough for a tick every 2 minutes.
@@ -16,10 +18,11 @@ const DUE_SLACK_MS = 20_000;
 
 export interface TickWatchDeps {
   store: WatchStore;
-  backend: Pick<Backend, 'addNote'>;
+  backend: Pick<Backend, 'addNote' | 'settleWait' | 'setWatches'>;
   run: WatchRunner;
   now: () => Date;
   log: (line: string) => void;
+  isAlive: (pid: number) => boolean;
   // Print what would be done and change nothing.
   dryRun?: boolean;
 }
@@ -92,7 +95,14 @@ export async function pollWatches(
       }
       const result = await attempt(def, deps.now(), { run: deps.run, timeLimitMs: TICK_ATTEMPT_LIMIT_MS });
       if (result.kind === 'event') {
-        if ((await finishWatch(deps, def, { kind: 'event', text: result.text })) !== undefined) woken.add(def.task);
+        const report = {
+          kind: 'event',
+          text: result.text,
+          ...(result.passed === undefined ? {} : { passed: result.passed }),
+        } as const;
+        const finished = await finishWatchSettling(deps, def, report);
+        // A settled task needs no wake: the board moved it, and has the list already.
+        if (finished !== undefined && !finished.settled) woken.add(def.task);
         return;
       }
       const summary = result.kind === 'pending' ? result.summary : result.reason;
@@ -114,9 +124,9 @@ export function nextWatchDue(defs: WatchDef[]): Date[] {
   });
 }
 
-/** The name of the oldest event of the task that no worker has been handed yet, or undefined. */
+/** The name of the oldest event of the task that no worker has been handed yet (one the board settled is not), or undefined. */
 export function undeliveredEvent(store: WatchStore, task: string): string | undefined {
-  return store.events(task)[0]?.event.name;
+  return undeliveredEvents(store, task)[0]?.event.name;
 }
 
 export type DropReason = 'done' | 'closed' | 'in Backlog' | 'gone';

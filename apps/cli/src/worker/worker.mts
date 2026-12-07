@@ -59,7 +59,7 @@ import { runProcess } from './process.mts';
 import type { RunChannel, RunResult, Watch } from './process.mts';
 import { clockTime, eventsMessage } from '../watch/fence.mts';
 import { publishWatches } from '../watch/publish.mts';
-import { createWatchStore } from '../watch/store.mts';
+import { createWatchStore, undeliveredEvents } from '../watch/store.mts';
 import type { StoredEvent, WatchDef, WatchStore } from '../watch/store.mts';
 
 // How long a run may take to end its turn by itself after a pause was asked for.
@@ -571,7 +571,8 @@ async function runTask(
   };
   const unprompted = (): StoredEvent[] => {
     const prompted = new Set(inPrompt.map(({ file }) => file));
-    return watches.events(task.id).filter(({ file }) => !prompted.has(file));
+    // A settled event only exists for the resume prompt: a run that is already going has no use for it.
+    return undeliveredEvents(watches, task.id).filter(({ file }) => !prompted.has(file));
   };
   const eventsText = (stored: StoredEvent[]): string =>
     eventsMessage(

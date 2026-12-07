@@ -78,6 +78,7 @@ const COMMAND_FEATURES: Partial<Record<string, ServerFeature>> = {
   'attach-session': 'attach-session',
   wait: 'wait',
   wake: 'wait',
+  'settle-wait': 'wait.settle',
   'set-pr': 'task.pr',
   'set-pr-state': 'task.pr-state',
   'add-pr': 'task.prs',
@@ -360,6 +361,7 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
       const { features, agentsVersion } = await connect();
       return { supported: features.has('agents.shared'), version: agentsVersion };
     },
+    hasFeature: async (feature) => (await connect()).features.has(feature),
     getSettings: async () => call('get-settings', {}, parseWireMachineSettings),
     setSettings: async (body) => send('set-settings', { body }),
     settingsState: async () => {
@@ -370,6 +372,7 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
     fail: async (id, note) => call('fail', { id: taskId(id), body: note }, parseWireFailResult),
     wait: async (id, wait) => call('wait', { id: taskId(id), body: wait }, parseWireTask),
     wake: async (id, note) => call('wake', { id: taskId(id), body: note }, parseWireWakeResult),
+    settleWait: async (id, settle) => call('settle-wait', { id: taskId(id), body: settle }, parseWireWakeResult),
     runInbox: async (id) => call('run-inbox', { id: taskId(id) }, parseWireRunInbox),
     ackMessages: async (id, ack) => send('ack-messages', { id: taskId(id), body: ack }),
     stopped: async (id, note) => call('stopped', { id: taskId(id), body: note }, parseWireTask),

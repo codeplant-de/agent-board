@@ -1,5 +1,13 @@
 // `board watch`, `board watches` and `board unwatch`: the commands over the watches of a task on this machine (see watch/store.mts).
-import { ContractError, formatDuration, isRecord, MAX_WAIT_MS, parseDuration } from '@agent-board/shared';
+import {
+  ContractError,
+  formatDuration,
+  isRecord,
+  MAX_WAIT_MS,
+  parseDuration,
+  SERVER_FEATURE_LABELS,
+  SETTLE_STATUSES,
+} from '@agent-board/shared';
 import type { Task, TaskPr } from '@agent-board/shared';
 import { UsageError } from '../cli.mts';
 import type { Context } from '../cli.mts';
@@ -10,13 +18,16 @@ import { deadlineTime, describeEvery, eventsMessage, sanitizeEventText } from '.
 import {
   CI_EVERY_MS,
   MAX_COMMAND_CHARS,
+  MAX_ON_PASS_CHARS,
+  MAX_ON_PASS_SUGGESTION_CHARS,
   MIN_COMMAND_EVERY_MS,
   newWatchId,
   PR_MERGED_EVERY_MS,
   PR_REVIEW_EVERY_MS,
   PR_REVIEW_TIMEOUT_MS,
+  undeliveredEvents,
 } from '../watch/store.mts';
-import type { WatchDef, WatchStore } from '../watch/store.mts';
+import type { OnPass, WatchDef, WatchStore } from '../watch/store.mts';
 import { publishWatches } from '../watch/publish.mts';
 import {
   isGhLogin,
@@ -41,6 +52,11 @@ export interface WatchFlags {
   required?: boolean;
   // `--ignore`, repeated.
   ignore?: string[];
+  // With --ci: the summary the board posts as the agent's comment when the checks pass, the reply it suggests with it, and where
+  // the task goes then (needs-me, or done).
+  onPass?: string;
+  onPassSuggest?: string;
+  onPassMove?: string;
   name?: string;
   // With a command: keep it running and report its output lines.
   stream?: boolean;
@@ -65,7 +81,7 @@ export type WatchPlan = {
   name: string;
   deadline: Date;
 } & (
-  | { kind: 'ci'; pr: string | undefined; required: boolean; ignore: string[] }
+  | { kind: 'ci'; pr: string | undefined; required: boolean; ignore: string[]; onPass?: OnPass }
   | { kind: 'pr-review'; pr: string | undefined }
   | { kind: 'pr-merged'; pr: string | undefined }
   | { kind: 'command'; command: string; everyMs: number }
@@ -103,6 +119,28 @@ export function mergedIgnore(flags: string[], configured: string[]): { ignore: s
   return { ignore, fromConfig: configured.filter((pattern) => !flags.includes(pattern)) };
 }
 
+const ON_PASS_FLAGS = '--on-pass-suggest and --on-pass-move go with --on-pass';
+
+/** The summary a passing ci watch posts, from `--on-pass`, `--on-pass-suggest` and `--on-pass-move`; undefined without `--on-pass`. */
+function checkedOnPass(flags: Pick<WatchFlags, 'onPass' | 'onPassSuggest' | 'onPassMove'>): OnPass | undefined {
+  const { onPass, onPassSuggest, onPassMove } = flags;
+  if (onPass === undefined) {
+    if (onPassSuggest !== undefined || onPassMove !== undefined) throw new UsageError(ON_PASS_FLAGS);
+    return undefined;
+  }
+  if (onPass.trim() === '') throw new UsageError('--on-pass needs the text to post: your final summary');
+  if (Array.from(onPass).length > MAX_ON_PASS_CHARS)
+    throw new UsageError(`--on-pass may be at most ${MAX_ON_PASS_CHARS} characters`);
+  if (onPassSuggest !== undefined) {
+    if (onPassSuggest.trim() === '') throw new UsageError('--on-pass-suggest needs the reply to suggest');
+    if (Array.from(onPassSuggest).length > MAX_ON_PASS_SUGGESTION_CHARS)
+      throw new UsageError(`--on-pass-suggest may be at most ${MAX_ON_PASS_SUGGESTION_CHARS} characters`);
+  }
+  const move = SETTLE_STATUSES.find((status) => status === (onPassMove ?? 'needs-me'));
+  if (move === undefined) throw new UsageError('--on-pass-move takes needs-me or done');
+  return { text: onPass, ...(onPassSuggest === undefined ? {} : { suggest: onPassSuggest }), move };
+}
+
 function checkedIgnore(patterns: string[]): string[] {
   if (patterns.length > MAX_IGNORE_PATTERNS)
     throw new UsageError(`--ignore may be given at most ${MAX_IGNORE_PATTERNS} times`);
@@ -120,6 +158,7 @@ function checkedIgnore(patterns: string[]): string[] {
  */
 export function parseWatchFlags(flags: WatchFlags, words: string[], now: Date = new Date()): WatchPlan {
   const { ci, prReview, prMerged, required, ignore, name, stream, every, timeout, in: inText, at } = flags;
+  const onPass = checkedOnPass(flags);
   if (inText !== undefined && at !== undefined) throw new UsageError('give --in or --at, not both');
   if (stream === true && words.length === 0) throw new UsageError('--stream goes with a command after --');
   if (stream === true && every !== undefined)
@@ -139,6 +178,7 @@ export function parseWatchFlags(flags: WatchFlags, words: string[], now: Date = 
     );
   if (required === true && ci === undefined) throw new UsageError('--required goes with --ci');
   if (ignore !== undefined && ci === undefined) throw new UsageError('--ignore goes with --ci');
+  if (onPass !== undefined && ci === undefined) throw new UsageError('--on-pass goes with --ci');
   const timeoutMs = (fallback: string = DEFAULT_WATCH_TIMEOUT): number => {
     const ms = duration(timeout ?? fallback, '--timeout');
     if (ms > MAX_WAIT_MS) throw new UsageError(`--timeout may be at most ${formatDuration(MAX_WAIT_MS)}`);
@@ -153,6 +193,7 @@ export function parseWatchFlags(flags: WatchFlags, words: string[], now: Date = 
       pr: ci === true ? undefined : ci,
       required: required === true,
       ignore: checkedIgnore(ignore ?? []),
+      ...(onPass === undefined ? {} : { onPass }),
       deadline: new Date(now.getTime() + timeoutMs()),
     };
   }
@@ -311,6 +352,18 @@ async function ghLogin(deps: WatchDeps): Promise<string | undefined> {
   return result.exitCode === 0 && isGhLogin(login) ? login : undefined;
 }
 
+// A summary for the pass needs a server that can settle the wait, and Done needs a task that may finish by itself.
+async function requireSettling(context: Context, task: Task, onPass: OnPass): Promise<void> {
+  if (!(await context.backend.hasServerFeature('wait.settle')))
+    throw new UsageError(
+      `the board server does not support ${SERVER_FEATURE_LABELS['wait.settle']} yet; update the board server, or watch without --on-pass`,
+    );
+  if (onPass.move === 'done' && !task.autoDone)
+    throw new UsageError(
+      `${task.id} is not set to finish by itself, so --on-pass-move done is refused: leave it out to move the task to Needs me`,
+    );
+}
+
 /**
  * Starts a watch on a task of this machine. A stream is stored for the watch unit, which starts its command. A ci, pr-review, pr-merged or command watch is looked at once first, in the environment the watch unit uses:
  * a command that cannot run here fails the call, and one that already has its event reports it and stores nothing. A ci watch
@@ -353,6 +406,7 @@ export async function watch(
   // The ignore patterns of a ci watch that came from the dirs config and not from --ignore.
   let fromConfig: string[] = [];
   if (plan.kind === 'ci') {
+    if (plan.onPass !== undefined) await requireSettling(context, task, plan.onPass);
     const { url, head } = await resolvePr(id, '--ci', plan.pr, reportedPr(task.prs), deps);
     const merged = mergedIgnore(plan.ignore, dirCiIgnore(context.config.dirs, cwd));
     fromConfig = merged.fromConfig;
@@ -363,6 +417,7 @@ export async function watch(
         pr: url,
         required: plan.required,
         ...(merged.ignore.length > 0 ? { ignore: merged.ignore } : {}),
+        ...(plan.onPass === undefined ? {} : { onPass: plan.onPass }),
         head,
         headSince: now.toISOString(),
         cwd,
@@ -448,6 +503,11 @@ export async function watch(
           : ` (${fromConfig.map((pattern) => `"${pattern}"`).join(', ')} from the dirs config)`;
     confirm(context, `ignoring ${patterns}${origin}`);
   }
+  if (def.source.kind === 'ci' && def.source.onPass !== undefined)
+    confirm(
+      context,
+      `when the checks pass, the board posts your summary and moves the task to ${def.source.onPass.move === 'done' ? 'Done' : 'Needs me'} without resuming you; any other end resumes you as usual`,
+    );
   if (replaced) confirm(context, `it replaced the open watch "${def.name}"`);
   confirm(context, KEEP_WORKING);
 }
@@ -462,7 +522,7 @@ function describeSource(def: WatchDef): string {
   const { source } = def;
   if (source.kind === 'timer') return 'timer';
   if (source.kind === 'ci')
-    return `ci ${source.pr}${source.required ? ' (required checks)' : ''}${describeIgnore(source.ignore)}`;
+    return `ci ${source.pr}${source.required ? ' (required checks)' : ''}${describeIgnore(source.ignore)}${source.onPass === undefined ? '' : ` (on pass: ${source.onPass.move === 'done' ? 'Done' : 'Needs me'})`}`;
   if (source.kind === 'stream') return `stream: ${oneLine(source.command, 80)}`;
   if (source.kind === 'pr-review') return `reviews and comments of ${source.pr}`;
   if (source.kind === 'pr-merged') return `merge of ${source.pr}`;
@@ -509,7 +569,7 @@ export async function readWatches(
   requireOwnTask(id, ownTask);
   await openTask(context, id, 'its watches live');
   const { defs, unreadable } = store.list(id);
-  return { defs, undelivered: store.events(id).length, unreadable: unreadable.length };
+  return { defs, undelivered: undeliveredEvents(store, id).length, unreadable: unreadable.length };
 }
 
 export function watchesJson({ defs }: OpenWatches): Record<string, unknown>[] {

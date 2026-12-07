@@ -14,7 +14,7 @@ export interface FinishDeps {
   log: (line: string) => void;
 }
 
-async function note(deps: FinishDeps, event: WatchEvent): Promise<void> {
+export async function note(deps: FinishDeps, event: WatchEvent): Promise<void> {
   deps.log(`EVENT ${event.task} ${event.name} ${event.kind} at=${event.at}`);
   try {
     await deps.backend.addNote(event.task, `${WATCH_MARKER} "${event.name}" reported.\n\n${fence(event.text)}`);
@@ -44,12 +44,14 @@ export async function reportEvent(deps: FinishDeps, def: WatchDef, text: string)
 /**
  * Ends `def` with an event or a timeout: claims the watch, writes the event into the spool, and leaves a note in the task's thread.
  * Undefined when someone else finished or removed the watch first; then nothing was written. A note that fails is logged and not
- * retried: the event is in the spool either way.
+ * retried: the event is in the spool either way. With `settled` the event is marked as one the board settles (see settle.mts), and
+ * no note is left: the caller posts the agent's summary instead.
  */
 export async function finishWatch(
   deps: FinishDeps,
   def: WatchDef,
   report: { kind: WatchEvent['kind']; text: string },
+  settled?: NonNullable<WatchEvent['settled']>,
 ): Promise<WatchEvent | undefined> {
   const claim = deps.store.claim(def.task, def.name, def.id);
   if (claim === undefined) return undefined;
@@ -60,12 +62,13 @@ export async function finishWatch(
     at: deps.now().toISOString(),
     kind: report.kind,
     text: sanitizeEventText(report.text),
+    ...(settled === undefined ? {} : { settled }),
   };
   try {
     deps.store.writeEvent(event);
   } finally {
     claim.done();
   }
-  await note(deps, event);
+  if (settled === undefined) await note(deps, event);
   return event;
 }

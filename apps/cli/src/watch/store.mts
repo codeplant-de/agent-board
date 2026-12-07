@@ -24,7 +24,8 @@ import {
 } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { isRecord, isSafeTaskId, isSafeWorkdir } from '@agent-board/shared';
+import { isRecord, isSafeTaskId, isSafeWorkdir, NOTE_SUGGESTION_CHARS, SETTLE_STATUSES } from '@agent-board/shared';
+import type { SettleStatus } from '@agent-board/shared';
 import { getPaths } from '../config/config.mts';
 import { requireTaskId } from '../task-id.mts';
 import { sanitizeEventText } from './fence.mts';
@@ -50,6 +51,18 @@ export const PR_REVIEW_EVERY_MS = 60_000;
 export const PR_MERGED_EVERY_MS = 60_000;
 export const PR_REVIEW_TIMEOUT_MS = 24 * 60 * 60_000;
 export const MIN_COMMAND_EVERY_MS = 15_000;
+// The agent's summary a passing CI watch posts for it; the board takes a note of 100000 characters, and the watch adds a line.
+export const MAX_ON_PASS_CHARS = 20_000;
+export const MAX_ON_PASS_SUGGESTION_CHARS = NOTE_SUGGESTION_CHARS;
+
+// What a CI watch does when it passes while nobody runs the task: post `text` as the agent's comment (with `suggest` as the
+// reply it expects) and move the task to `move`, without a resume. The text stays on this machine; the board only gets it as the
+// comment, once the watch passed.
+export interface OnPass {
+  text: string;
+  suggest?: string;
+  move: SettleStatus;
+}
 
 export type WatchSource =
   | {
@@ -65,6 +78,8 @@ export type WatchSource =
       // A digest of the checks the last look found all passed or skipped on this head; the next look reports only when it
       // finds the same (see decideCi).
       settled?: string;
+      // The summary to post when the checks pass; absent: the task is woken with the event as for any other watch.
+      onPass?: OnPass;
       cwd: string;
       settingsDir?: string;
     }
@@ -138,6 +153,9 @@ export interface WatchEvent {
   text: string;
   // ISO time of the last wake the unit tried for this event.
   wakeTriedAt?: string;
+  // The board posted the agent's summary for this event and moved the task to `status` (see settle.mts): it wakes nothing, and the
+  // next resume prompt tells the agent.
+  settled?: { status: SettleStatus };
 }
 
 export interface StoredEvent {
@@ -205,6 +223,19 @@ function optionalSettingsDir(raw: Record<string, unknown>): { settingsDir?: stri
   return typeof settingsDir === 'string' && isSafeWorkdir(settingsDir) ? { settingsDir } : {};
 }
 
+/** The `onPass` of a ci watch as stored, or undefined when it is not the shape `board watch` writes. */
+export function parseOnPass(raw: unknown): OnPass | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { text, suggest, move } = raw;
+  if (typeof text !== 'string' || text.trim() === '' || Array.from(text).length > MAX_ON_PASS_CHARS) return undefined;
+  if (!isSettleStatus(move)) return undefined;
+  if (suggest !== undefined) {
+    if (typeof suggest !== 'string' || suggest.trim() === '') return undefined;
+    if (Array.from(suggest).length > MAX_ON_PASS_SUGGESTION_CHARS) return undefined;
+  }
+  return { text, ...(suggest === undefined ? {} : { suggest }), move };
+}
+
 function parseSource(raw: unknown): WatchSource | undefined {
   if (!isRecord(raw)) return undefined;
   const { kind, cwd } = raw;
@@ -222,15 +253,18 @@ function parseSource(raw: unknown): WatchSource | undefined {
     return { kind, command, cwd, starts, events, ...optionalSettingsDir(raw) };
   }
   if (kind === 'ci') {
-    const { pr, required, ignore, head, headSince, settled } = raw;
+    const { pr, required, ignore, head, headSince, settled, onPass } = raw;
     if (typeof pr !== 'string' || !isPrUrl(pr) || typeof required !== 'boolean') return undefined;
     const patterns = ignore === undefined ? [] : parseIgnorePatterns(ignore);
     if (patterns === undefined) return undefined;
+    // A summary that cannot be read leaves a plain ci watch: the agent is woken with the event, and nothing is posted for it.
+    const parsedOnPass = onPass === undefined ? undefined : parseOnPass(onPass);
     return {
       kind,
       pr,
       required,
       ...(patterns.length > 0 ? { ignore: patterns } : {}),
+      ...(parsedOnPass === undefined ? {} : { onPass: parsedOnPass }),
       cwd,
       ...(typeof head === 'string' && COMMIT.test(head) ? { head } : {}),
       ...(isIso(headSince) ? { headSince } : {}),
@@ -285,7 +319,7 @@ export function parseWatchDef(raw: unknown): WatchDef | undefined {
 /** An event as stored, with its text sanitized again, or undefined when anything about it is not the shape this CLI writes. */
 export function parseWatchEvent(raw: unknown): WatchEvent | undefined {
   if (!isRecord(raw)) return undefined;
-  const { id, task, name, at, kind, text, wakeTriedAt } = raw;
+  const { id, task, name, at, kind, text, wakeTriedAt, settled } = raw;
   if (typeof id !== 'string' || !WATCH_ID.test(id)) return undefined;
   if (typeof task !== 'string' || !isSafeTaskId(task)) return undefined;
   if (typeof name !== 'string' || !isWatchName(name)) return undefined;
@@ -299,7 +333,17 @@ export function parseWatchEvent(raw: unknown): WatchEvent | undefined {
     kind,
     text: sanitizeEventText(text),
     ...(isIso(wakeTriedAt) ? { wakeTriedAt } : {}),
+    ...(isRecord(settled) && isSettleStatus(settled['status']) ? { settled: { status: settled['status'] } } : {}),
   };
+}
+
+function isSettleStatus(value: unknown): value is SettleStatus {
+  return SETTLE_STATUSES.some((status) => status === value);
+}
+
+/** The events of the task a worker or a wake still has to deliver: those the board settled without a resume are not. */
+export function undeliveredEvents(store: Pick<WatchStore, 'events'>, task: string): StoredEvent[] {
+  return store.events(task).filter(({ event }) => event.settled === undefined);
 }
 
 export function newWatchId(): string {

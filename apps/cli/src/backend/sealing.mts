@@ -461,6 +461,7 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
       const sealed = await checked('set-usage', () => sealMachineUsage(sealer, machine, usage));
       await inner.setUsage({ usage: sealed, index: await machineUsageIndex(await getKeys(), machine, usage) });
     },
+    hasServerFeature: (feature) => inner.hasFeature(feature),
     async sharedAgentsVersion() {
       const { supported, version } = await inner.agentsState();
       return supported ? version : 'unsupported';
@@ -512,6 +513,19 @@ export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<K
     },
     async wake(id, text) {
       const { applied, task } = await inner.wake(id, await noteInput('wake', id, 'system', text.trim()));
+      return { applied, task: await opened(task, openTask) };
+    },
+    async settleWait(id, { text, suggestion }, status) {
+      // The agent's own comment, never the user's: the summary was written ahead by the run's agent.
+      const note = await noteInput(
+        'settle-wait',
+        id,
+        'agent',
+        text.trim(),
+        'comment',
+        suggestion === undefined ? {} : { suggestion },
+      );
+      const { applied, task } = await inner.settleWait(id, { note, status });
       return { applied, task: await opened(task, openTask) };
     },
     async runInbox(id) {

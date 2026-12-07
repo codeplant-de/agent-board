@@ -3,6 +3,7 @@
 import type { Backend } from '@agent-board/shared';
 import { errorText } from '../output/text.mts';
 import { WAKE_MARKER } from '../task-rules.mts';
+import { undeliveredEvents } from './store.mts';
 import type { WatchStore } from './store.mts';
 
 export interface WakeDeps {
@@ -37,7 +38,7 @@ export type WakeOutcome =
  * ask again, and an event that fires between a worker's decision to park and its exit is not tried until the worker is gone.
  */
 export async function tryWake(deps: WakeDeps, task: string): Promise<WakeOutcome> {
-  const untried = deps.store.events(task).filter(({ event }) => event.wakeTriedAt === undefined);
+  const untried = undeliveredEvents(deps.store, task).filter(({ event }) => event.wakeTriedAt === undefined);
   const oldest = untried[0];
   if (oldest === undefined) return 'none';
   if (isRunLive(deps.store, task, deps.isAlive)) return 'live';

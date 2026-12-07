@@ -19,6 +19,7 @@ import {
   type TaskActor,
   type WireNote,
   type WireNoteInput,
+  type WireSettle,
   type WireTask,
   type WireTaskDraft,
   type WireTaskPatch,
@@ -1535,6 +1536,43 @@ export async function wake(
     if (notHeldBy(task, by, 'waiting')) return { applied: false, row: task };
     await clientEvent(tx, taskId, note, by);
     return { applied: true, row: await transition(tx, task, { to: 'todo', place: 'top', by: 'machine' }) };
+  });
+}
+
+/**
+ * A watch passed while nobody runs the task: the agent's summary, written ahead of the wait, goes into the thread and the task
+ * leaves Waiting for Needs me, or for Done when it asks for that and the task is set to `autoDone`, without a resume. Nothing
+ * changes unless the task waits on `by`, is not closed and has no message of the user's waiting to be read.
+ */
+export async function settleWait(
+  db: DbOrTx,
+  taskId: string,
+  settle: WireSettle,
+  by: string,
+): Promise<{ applied: boolean; row: TaskRow }> {
+  return db.transaction(async (tx) => {
+    const task = await lockTask(tx, taskId);
+    if (notHeldBy(task, by, 'waiting')) return { applied: false, row: task };
+    if ((await tx.$count(notes, and(eq(notes.taskId, taskId), eq(notes.pending, true)))) > 0)
+      return { applied: false, row: task };
+    await addNote(tx, taskId, {
+      author: 'agent',
+      kind: 'comment',
+      body: settle.note.body,
+      preview: settle.note.preview ?? null,
+      ...(settle.note.suggestion === undefined ? {} : { suggestion: settle.note.suggestion }),
+      by,
+    });
+    const to = settle.status === 'done' && task.autoDone ? 'done' : 'needs-me';
+    const row = await transition(tx, task, {
+      to,
+      place: 'top',
+      by: 'agent',
+      set: { next: task.sessionId ? 'resume' : 'fresh' },
+    });
+    if (to === 'done') await systemEvent(tx, taskId, { type: 'moved', from: 'waiting', to: 'done' }, by);
+    await occurrenceFinished(tx, task, row.updatedAt);
+    return { applied: true, row };
   });
 }
 
