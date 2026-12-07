@@ -26,6 +26,7 @@ import {
   parseWireCatalog,
   parseWireDirs,
   parseWireNoteInput,
+  parseWireSettle,
   parseWirePr,
   parseWirePrRemoval,
   parseWirePrState,
@@ -57,6 +58,7 @@ import type { Config } from './config';
 import type { Db, DbOrTx } from './db/client';
 import { withOwner } from './db/scope';
 import type { Changes } from './services/changes';
+import type { Pusher } from './services/push/pusher';
 import { AppError } from './services/errors';
 import { getKeys } from './services/keys';
 import {
@@ -110,6 +112,7 @@ import {
   setPrState,
   setPrStates,
   setWatches,
+  settleWait,
   stopped,
   closeTask,
   supersedeTask,
@@ -435,6 +438,11 @@ async function handleMachineCall(
       const { applied, row } = await wake(db, idOf(body, 'task'), note, machine);
       return { applied, task: await task(row) };
     }
+    case 'settle-wait': {
+      const settle = parsed(() => parseWireSettle(body['body']));
+      const { applied, row } = await settleWait(db, idOf(body, 'task'), settle, machine);
+      return { applied, task: await task(row) };
+    }
     case 'run-inbox': {
       const inbox = await runInbox(db, idOf(body, 'task'), machine, runOf(body));
       return {
@@ -525,6 +533,7 @@ const DISPATCH_WRITES = new Set([
   'fail',
   'wait',
   'wake',
+  'settle-wait',
   'add-schedule',
   'update-schedule',
   'edit-schedule',
@@ -538,6 +547,8 @@ const DISPATCH_WRITES = new Set([
 export interface MachineApiOptions {
   /** How often an open event stream gets a ping and has its token checked again. */
   pingMs: number;
+  /** Null when the VAPID keys are not configured. */
+  push: Pusher | null;
   /** Which client feature each enum value needs; tests hand in a table with a value added after the baseline. */
   vocabulary?: VocabularyFeatures;
 }
@@ -571,7 +582,7 @@ export function registerMachineApi(
   db: Db,
   config: Config,
   changes: Changes,
-  { pingMs, vocabulary }: MachineApiOptions,
+  { pingMs, push, vocabulary }: MachineApiOptions,
 ): void {
   const streams = new Set<() => void>();
   // The server waits for open connections to end before it closes; these never would.
@@ -650,7 +661,10 @@ export function registerMachineApi(
           ...(vocabulary === undefined ? {} : { vocabulary }),
         });
       });
-      if (DISPATCH_WRITES.has(command)) changes.notify(machine.owner);
+      if (DISPATCH_WRITES.has(command)) {
+        changes.notify(machine.owner);
+        push?.notify(machine.owner);
+      }
       return { result };
     }
 

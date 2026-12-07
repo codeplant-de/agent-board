@@ -4,7 +4,7 @@ import { formatDuration } from '@agent-board/shared';
 import { localTime } from '../commands/schedule.mts';
 import type { CommandResult } from '../dispatch/waits.mts';
 import { ciChecksCommand, ciViewCommand, decideCi, isViewOpen } from './ci.mts';
-import type { CiSource } from './ci.mts';
+import type { CiPass, CiSource } from './ci.mts';
 import { deadlineTime } from './fence.mts';
 import { decideMerged, mergedViewCommand } from './merged.mts';
 import type { MergedSource } from './merged.mts';
@@ -39,8 +39,8 @@ export interface AttemptDeps {
 }
 
 export type AttemptResult =
-  // The watch is over; the text is the report.
-  | { kind: 'event'; text: string }
+  // The watch is over; the text is the report. `passed` says a ci watch ended because its checks passed.
+  | { kind: 'event'; text: string; passed?: CiPass }
   // Still going. `def` is the watch as the attempt leaves it, when that differs (a ci watch that moved to a new head, a
   // pr-review watch that saw more).
   | { kind: 'pending'; summary: string; def?: WatchDef }
@@ -107,7 +107,12 @@ async function attemptCi(def: WatchDef & { source: CiSource }, now: Date, deps: 
   const view = await deps.run(job(ciViewCommand(source.pr)));
   const checks = isViewOpen(view) ? await deps.run(job(ciChecksCommand(source.pr, source.required))) : undefined;
   const decision = decideCi({ source, now, view, ...(checks === undefined ? {} : { checks }) });
-  if (decision.kind === 'event') return { kind: 'event', text: decision.text };
+  if (decision.kind === 'event')
+    return {
+      kind: 'event',
+      text: decision.text,
+      ...(decision.passed === undefined ? {} : { passed: decision.passed }),
+    };
   if (decision.kind === 'pending')
     return { kind: 'pending', summary: decision.summary, def: sourceOf(def, decision.source) };
   if (deps.registration === true) return { kind: 'broken', reason: decision.reason };

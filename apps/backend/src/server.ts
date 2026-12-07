@@ -10,6 +10,8 @@ import { SAML_ACS_PATH } from './services/auth/saml';
 import { cookieValue, hashToken, sessionCookie, sessionOwner, tokenShaped } from './services/auth/sessions';
 import { Changes, CHANGES_DEBOUNCE_MS } from './services/changes';
 import { AppError, type AppErrorCode } from './services/errors';
+import { createPusher } from './services/push/pusher';
+import { createWebPushSender, type PushSender } from './services/push/sender';
 import { appRouter, type AppRouter } from './trpc/router';
 
 declare module 'fastify' {
@@ -20,6 +22,8 @@ declare module 'fastify' {
     sessionHash: string | null;
   }
 }
+
+const PUSH_SWEEP_MS = 60_000;
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -32,7 +36,11 @@ const STATUS: Record<AppErrorCode, number> = {
   UNPROCESSABLE: 422,
 };
 
-export interface ServerOptions extends Partial<MachineApiOptions> {
+export interface ServerOptions extends Partial<Omit<MachineApiOptions, 'push'>> {
+  /** Replaces the call to the push services, so that a test does not reach the network. */
+  pushSender?: PushSender;
+  /** How often every owner's push outbox is drained, for pushes whose own drain never ran. */
+  pushSweepMs?: number;
   /** How long writes of one owner are held back to give one event; tests shorten it. */
   debounceMs?: number;
   /** Tests hand in their own to look at it. */
@@ -98,8 +106,20 @@ export async function buildServer(config: Config, root: Db, options: ServerOptio
     if (sent !== null && req.username === null) reply.header('set-cookie', sessionCookie(config.auth, null));
   });
 
+  const push = config.push
+    ? createPusher(root, config.push.publicKey, options.pushSender ?? createWebPushSender(config.push), app.log)
+    : null;
+  if (push) {
+    const sweep = setInterval(
+      () => push.sweep().catch((err: unknown) => app.log.error({ err }, 'sweeping the push outbox failed')),
+      options.pushSweepMs ?? PUSH_SWEEP_MS,
+    ).unref();
+    app.addHook('onClose', async () => clearInterval(sweep));
+  }
+
   registerMachineApi(app, root, config, changes, {
     pingMs: options.pingMs ?? 25_000,
+    push,
     ...(options.vocabulary === undefined ? {} : { vocabulary: options.vocabulary }),
   });
 
@@ -116,6 +136,7 @@ export async function buildServer(config: Config, root: Db, options: ServerOptio
         root,
         config,
         changes,
+        push,
         log: app.log,
         oidc,
         username: req.username,

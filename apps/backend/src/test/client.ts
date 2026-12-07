@@ -282,6 +282,21 @@ async function sealRequest(command: string, request: Json, sealing: Sealing, raw
           check: body.check ?? false,
         },
       };
+    case 'settle-wait':
+      // `body.text` and `body.suggestion` are the agent's comment, sealed; the status goes as it is.
+      if (typeof body?.text !== 'string') return request;
+      return {
+        ...request,
+        body: {
+          note: await sealNote(
+            sealing.seal,
+            { taskId: id, author: 'agent', kind: 'comment' },
+            body.text,
+            typeof body.suggestion === 'string' ? { suggestion: body.suggestion } : {},
+          ),
+          status: body.status,
+        },
+      };
     case 'pause':
     case 'stopped':
     case 'fail':

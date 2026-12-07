@@ -3,7 +3,7 @@ import { mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { commandDef, PR, streamDef, tempDir, timerDef, watchDef, mergedDef } from '../__tests__/helpers/watch.mts';
-import { createWatchStore, isWatchName, parseWatchDef, parseWatchEvent } from './store.mts';
+import { createWatchStore, isWatchName, parseWatchDef, parseWatchEvent, undeliveredEvents } from './store.mts';
 import type { WatchEvent } from './store.mts';
 
 const TASK = 'Ab3dEf9x';
@@ -268,4 +268,57 @@ test('the heartbeat is the mtime of one file, and the live marker holds a pid', 
   store.dropTask(TASK);
   assert.deepEqual(store.tasks(), []);
   assert.equal(store.livePid(TASK), undefined);
+});
+
+const ciWith = (onPass: unknown) => {
+  const def = watchDef();
+  return { ...def, source: { ...def.source, onPass } };
+};
+
+test('the summary of a ci watch is kept with it, mode 600, and read back whole', () => {
+  const dir = join(tempDir(), 'watches');
+  const store = createWatchStore(dir);
+  const def = watchDef();
+  const withSummary = {
+    ...def,
+    source: { ...def.source, onPass: { text: 'Ready.\nAll green.', suggest: 'Merge it.', move: 'done' as const } },
+  };
+  store.write(withSummary);
+  assert.deepEqual(store.read(TASK, 'ci'), withSummary);
+  assert.equal(statSync(join(dir, TASK, 'watch-ci.json')).mode & 0o777, 0o600);
+});
+
+test('a summary that is not the shape the CLI writes leaves a plain ci watch, not an unreadable one', () => {
+  for (const bad of [
+    'text',
+    { text: '', move: 'needs-me' },
+    { text: '  ', move: 'needs-me' },
+    { text: 'x', move: 'todo' },
+    { text: 'x' },
+    { text: 'x'.repeat(20_001), move: 'needs-me' },
+    { text: 'x', move: 'needs-me', suggest: '' },
+    { text: 'x', move: 'needs-me', suggest: 3 },
+    { text: 'x', move: 'needs-me', suggest: 'y'.repeat(2001) },
+  ]) {
+    const parsed = parseWatchDef(ciWith(bad));
+    assert.equal(parsed?.source.kind, 'ci', JSON.stringify(bad).slice(0, 60));
+    assert.equal(parsed?.source.kind === 'ci' ? parsed.source.onPass : 'wrong', undefined);
+  }
+});
+
+test('an event keeps its settled mark, and a mark it cannot read is dropped', () => {
+  assert.deepEqual(parseWatchEvent(event({ settled: { status: 'done' } }))?.settled, { status: 'done' });
+  assert.equal(parseWatchEvent({ ...event(), settled: { status: 'todo' } })?.settled, undefined);
+  assert.equal(parseWatchEvent({ ...event(), settled: true })?.settled, undefined);
+});
+
+test('settled events are in the spool but not among the undelivered ones', () => {
+  const store = newStore();
+  store.writeEvent(event({ name: 'a', settled: { status: 'needs-me' } }));
+  store.writeEvent(event({ name: 'b', id: 'f1f2f3f4f5f6f7f8' }));
+  assert.equal(store.events(TASK).length, 2);
+  assert.deepEqual(
+    undeliveredEvents(store, TASK).map(({ event: found }) => found.name),
+    ['b'],
+  );
 });

@@ -10,11 +10,13 @@ import { runCommand } from '../dispatch/waits.mts';
 import type { Backend } from '@agent-board/shared';
 import { attempt, deadlineReport, isPolled, nextAttemptAt, UNIT_ATTEMPT_LIMIT_MS } from './attempt.mts';
 import type { WatchRunner } from './attempt.mts';
-import { finishWatch, reportEvent } from './finish.mts';
+import { reportEvent } from './finish.mts';
+import { finishWatchSettling } from './settle.mts';
+import type { WatchReport } from './settle.mts';
 import { createStreamSession, startStream } from './stream.mts';
 import type { StreamSession, StreamStarter } from './stream.mts';
-import { createWatchStore } from './store.mts';
-import type { WatchDef, WatchEvent, WatchStore } from './store.mts';
+import { createWatchStore, undeliveredEvents } from './store.mts';
+import type { WatchDef, WatchStore } from './store.mts';
 import { publishWatches, PUBLISH_EVERY_MS, REFRESH_MS } from './publish.mts';
 import { forgetWakeTries, isRunLive, tryWake } from './wake.mts';
 
@@ -22,7 +24,7 @@ export const SCAN_MS = 2000;
 
 export interface UnitDeps {
   store: WatchStore;
-  backend: Pick<Backend, 'addNote' | 'wake' | 'setWatches'>;
+  backend: Pick<Backend, 'addNote' | 'wake' | 'setWatches' | 'settleWait'>;
   run: WatchRunner;
   // Starts the command of a stream watch.
   stream: StreamStarter;
@@ -74,8 +76,11 @@ export function createWatchUnit(deps: UnitDeps): WatchUnit {
   const wake = (task: string): Promise<void> =>
     tryWake({ store, backend, now, log, isAlive }, task).then(() => undefined);
 
-  const finish = async (def: WatchDef, report: { kind: WatchEvent['kind']; text: string }): Promise<void> => {
-    if ((await finishWatch({ store, backend, now, log }, def, report)) === undefined) return;
+  const finish = async (def: WatchDef, report: WatchReport): Promise<void> => {
+    const finished = await finishWatchSettling({ store, backend, now, log, isAlive }, def, report);
+    if (finished === undefined) return;
+    // A settled event is published before the board is asked, and wakes nothing.
+    if (finished.settled) return;
     await publish(def.task);
     await wake(def.task);
   };
@@ -87,7 +92,12 @@ export function createWatchUnit(deps: UnitDeps): WatchUnit {
       signal: abort.signal,
     });
     if (abort.signal.aborted) return;
-    if (result.kind === 'event') return finish(def, { kind: 'event', text: result.text });
+    if (result.kind === 'event')
+      return finish(def, {
+        kind: 'event',
+        text: result.text,
+        ...(result.passed === undefined ? {} : { passed: result.passed }),
+      });
     const summary = result.kind === 'pending' ? result.summary : result.reason;
     if (summary !== def.last?.summary || now().getTime() - (publishedAt.get(def.task) ?? 0) >= REFRESH_MS)
       stale.add(def.task);
@@ -185,7 +195,7 @@ export function createWatchUnit(deps: UnitDeps): WatchUnit {
     }
     // The worker went away with events pending: a wake tried while it ran did not count.
     if (wasLive.delete(task)) forgetWakeTries(store, task);
-    if (store.events(task).some(({ event }) => event.wakeTriedAt === undefined))
+    if (undeliveredEvents(store, task).some(({ event }) => event.wakeTriedAt === undefined))
       launch(`${task}/wake`, () => wake(task));
   };
 

@@ -25,9 +25,17 @@ export interface CiInput {
   checks?: GhOutput;
 }
 
+// A pass: every check passed (or was skipped) on this head, two looks in a row.
+export interface CiPass {
+  // The first 7 characters of the head commit.
+  sha: string;
+  // How many checks passed, not counting the skipped and ignored ones.
+  checks: number;
+}
+
 export type CiDecision =
-  // The watch ends with this text.
-  | { kind: 'event'; text: string; source: CiSource }
+  // The watch ends with this text; `passed` only when the checks passed.
+  | { kind: 'event'; text: string; source: CiSource; passed?: CiPass }
   | { kind: 'pending'; summary: string; source: CiSource }
   // gh could not tell (auth, an unknown PR, the network).
   | { kind: 'error'; reason: string };
@@ -211,5 +219,6 @@ export function decideCi({ source, now, view, checks }: CiInput): CiDecision {
     kind: 'event',
     text: `${base} passed: ${plural(passed, 'check')} passed${skippedNote}${ignoredNote}.`,
     source: watched,
+    passed: { sha, checks: passed },
   };
 }

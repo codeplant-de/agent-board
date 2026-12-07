@@ -1,5 +1,5 @@
 {
-  "id": "5b3e54fe-0b7b-434d-b171-e39a2c6885d8",
+  "id": "721675bc-c82c-404e-aa29-f5469cbe87e1",
   "prevId": "d1d6610d-23cc-4ac9-8209-d6eb72bc91d1",
   "version": "7",
   "dialect": "postgresql",
@@ -821,6 +821,211 @@
       },
       "isRLSEnabled": true
     },
+    "public.push_outbox": {
+      "name": "push_outbox",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "owner": {
+          "name": "owner",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "current_setting('app.owner', true)"
+        },
+        "task_id": {
+          "name": "task_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "clock_timestamp()"
+        }
+      },
+      "indexes": {
+        "push_outbox_owner_idx": {
+          "name": "push_outbox_owner_idx",
+          "columns": [
+            {
+              "expression": "owner",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "push_outbox_owner_app_user_username_fk": {
+          "name": "push_outbox_owner_app_user_username_fk",
+          "tableFrom": "push_outbox",
+          "tableTo": "app_user",
+          "columnsFrom": [
+            "owner"
+          ],
+          "columnsTo": [
+            "username"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "push_outbox_task_fk": {
+          "name": "push_outbox_task_fk",
+          "tableFrom": "push_outbox",
+          "tableTo": "task",
+          "columnsFrom": [
+            "owner",
+            "task_id"
+          ],
+          "columnsTo": [
+            "owner",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {
+        "tenant": {
+          "name": "tenant",
+          "as": "PERMISSIVE",
+          "for": "ALL",
+          "to": [
+            "board_app"
+          ],
+          "using": "owner = (select current_setting('app.owner', true))",
+          "withCheck": "owner = (select current_setting('app.owner', true))"
+        }
+      },
+      "checkConstraints": {
+        "push_outbox_kind": {
+          "name": "push_outbox_kind",
+          "value": "\"push_outbox\".\"kind\" in ('question', 'needs-me')"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.push_subscription": {
+      "name": "push_subscription",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "owner": {
+          "name": "owner",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "current_setting('app.owner', true)"
+        },
+        "endpoint": {
+          "name": "endpoint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "p256dh": {
+          "name": "p256dh",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "auth": {
+          "name": "auth",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "last_sent_at": {
+          "name": "last_sent_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "push_subscription_owner_app_user_username_fk": {
+          "name": "push_subscription_owner_app_user_username_fk",
+          "tableFrom": "push_subscription",
+          "tableTo": "app_user",
+          "columnsFrom": [
+            "owner"
+          ],
+          "columnsTo": [
+            "username"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "push_subscription_endpoint_unique": {
+          "name": "push_subscription_endpoint_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "owner",
+            "endpoint"
+          ]
+        }
+      },
+      "policies": {
+        "tenant": {
+          "name": "tenant",
+          "as": "PERMISSIVE",
+          "for": "ALL",
+          "to": [
+            "board_app"
+          ],
+          "using": "owner = (select current_setting('app.owner', true))",
+          "withCheck": "owner = (select current_setting('app.owner', true))"
+        }
+      },
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
     "public.schedule": {
       "name": "schedule",
       "schema": "",
@@ -1475,12 +1680,6 @@
           "notNull": true,
           "default": false
         },
-        "continue_from": {
-          "name": "continue_from",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "moved_by": {
           "name": "moved_by",
           "type": "task_actor",
@@ -1893,10 +2092,6 @@
         "task_dedupe_key_blind": {
           "name": "task_dedupe_key_blind",
           "value": "\"task\".\"dedupe_key\" ~ '^abh1[.][A-Za-z0-9_-]{43}$'"
-        },
-        "task_continue_from_known": {
-          "name": "task_continue_from_known",
-          "value": "\"task\".\"continue_from\" in ('session', 'handover')"
         },
         "task_head_blind": {
           "name": "task_head_blind",

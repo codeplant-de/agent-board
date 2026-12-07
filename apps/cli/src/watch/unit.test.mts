@@ -7,6 +7,8 @@ import {
   commandDef,
   commandResult,
   fakeStreams,
+  HEAD,
+  PR,
   streamDef,
   tempDir,
   timerDef,
@@ -15,8 +17,10 @@ import {
 import { task as makeTask } from '../__tests__/helpers/fakes.mts';
 import { WAKE_MARKER, WATCH_MARKER } from '../task-rules.mts';
 import type { RunJob } from './attempt.mts';
+import { ciChecksCommand, ciViewCommand } from './ci.mts';
 import { REFRESH_MS } from './publish.mts';
 import { createWatchStore } from './store.mts';
+import type { OnPass, WatchDef } from './store.mts';
 import { createWatchUnit, runWatchUnit } from './unit.mts';
 import type { UnitDeps } from './unit.mts';
 
@@ -32,7 +36,7 @@ function setup({ wakeApplies = true }: { wakeApplies?: boolean } = {}) {
   const published: (TaskWatch[] | null)[] = [];
   const alive = new Set<number>();
   const answers = new Map<string, (job: RunJob) => ReturnType<typeof commandResult>>();
-  const state = { wakeApplies, failWake: false, failNote: false };
+  const state = { wakeApplies, failWake: false, failNote: false, settleApplies: true, failSettle: false };
   const streams = fakeStreams();
   const deps: UnitDeps = {
     store,
@@ -48,6 +52,16 @@ function setup({ wakeApplies = true }: { wakeApplies?: boolean } = {}) {
       },
       async setWatches(_id, watches) {
         published.push(watches === null ? null : [...watches]);
+      },
+      async settleWait(id, note, status) {
+        calls.push(
+          `settle ${id} ${status}: ${note.text}${note.suggestion === undefined ? '' : ` [suggest: ${note.suggestion}]`}`,
+        );
+        if (state.failSettle) throw new Error('board down');
+        return {
+          applied: state.settleApplies,
+          task: makeTask({ id, status: state.settleApplies ? status : 'waiting' }) as Task,
+        };
       },
     },
     run: async (job) => (answers.get(job.command) ?? (() => commandResult(1, 'down')))(job),
@@ -655,4 +669,123 @@ test('a stream: lines wait while the event before them is still on its way to th
   unit.scan();
   await unit.settled();
   assert.deepEqual(eventTexts(store), ['event: one', 'event: two\nthree']);
+});
+
+// Two looks 30 s apart that find the same checks all passed end a ci watch (see decideCi).
+function answerPassingCi(answers: ReturnType<typeof setup>['answers']): void {
+  answers.set(ciViewCommand(PR), () => commandResult(0, JSON.stringify({ url: PR, headRefOid: HEAD, state: 'OPEN' })));
+  answers.set(ciChecksCommand(PR, false), () =>
+    commandResult(
+      0,
+      JSON.stringify([
+        { name: 'build', bucket: 'pass', link: '' },
+        { name: 'lint', bucket: 'pass', link: '' },
+      ]),
+    ),
+  );
+}
+
+function ciWithSummary(onPass: OnPass = { text: 'PR 7 is ready.', suggest: 'Merge it.', move: 'needs-me' }): WatchDef {
+  return watchDef({
+    source: {
+      kind: 'ci',
+      pr: PR,
+      required: false,
+      cwd: '/work',
+      head: HEAD,
+      headSince: new Date(START).toISOString(),
+      onPass,
+    },
+  });
+}
+
+test('a ci watch with a summary that passes settles the task: no thread note of the watch, no wake, and the resume prompt gets the event', async () => {
+  const { store, pass, advance, answers, calls, logs, published } = setup();
+  store.write(ciWithSummary());
+  answerPassingCi(answers);
+  advance(30_000);
+  await pass();
+  assert.deepEqual(calls, []);
+  advance(30_000);
+  await pass();
+  assert.deepEqual(calls, [
+    `settle ${TASK} needs-me: PR 7 is ready.\n\n— posted by watch "ci" when CI passed at aaaaaaa (2 checks). [suggest: Merge it.]`,
+  ]);
+  assert.deepEqual(store.list(TASK).defs, []);
+  assert.equal(published.at(-1), null);
+  assert.deepEqual(store.events(TASK)[0]?.event.settled, { status: 'needs-me' });
+  assert.ok(logs.some((line) => line.startsWith(`SETTLE ${TASK} ci applied=true status=needs-me`)));
+  // Later scans do not try to wake the task for it.
+  advance(10_000);
+  await pass();
+  advance(10_000);
+  await pass();
+  assert.deepEqual(wakes(calls), []);
+  assert.equal(store.events(TASK).length, 1);
+});
+
+test('a ci watch whose summary the board does not apply falls back to the usual note and wake, in the same pass', async () => {
+  const { store, pass, advance, answers, calls, state } = setup();
+  state.settleApplies = false;
+  store.write(ciWithSummary());
+  answerPassingCi(answers);
+  advance(30_000);
+  await pass();
+  advance(30_000);
+  await pass();
+  assert.equal(calls.length, 3);
+  assert.ok(calls[0]?.startsWith(`settle ${TASK}`));
+  assert.ok(calls[1]?.startsWith(`note ${TASK}: ${WATCH_MARKER} "ci" reported.`));
+  assert.equal(calls[2], `wake ${TASK}: ${WAKE_MARKER} watch "ci" reported.`);
+  assert.equal(store.events(TASK)[0]?.event.settled, undefined);
+});
+
+test('a ci watch whose settling throws falls back to the usual note and wake', async () => {
+  const { store, pass, advance, answers, calls, state } = setup();
+  state.failSettle = true;
+  store.write(ciWithSummary());
+  answerPassingCi(answers);
+  advance(30_000);
+  await pass();
+  advance(30_000);
+  await pass();
+  assert.deepEqual(
+    calls.map((call) => call.split(' ')[0]),
+    ['settle', 'note', 'wake'],
+  );
+});
+
+test('a ci watch with a summary whose checks fail reports and wakes as always', async () => {
+  const { store, pass, advance, answers, calls } = setup();
+  store.write(ciWithSummary());
+  answers.set(ciViewCommand(PR), () => commandResult(0, JSON.stringify({ url: PR, headRefOid: HEAD, state: 'OPEN' })));
+  answers.set(ciChecksCommand(PR, false), () =>
+    commandResult(0, JSON.stringify([{ name: 'build', bucket: 'fail', link: '' }])),
+  );
+  advance(30_000);
+  await pass();
+  assert.deepEqual(
+    calls.map((call) => call.split(' ')[0]),
+    ['note', 'wake'],
+  );
+  assert.equal(store.events(TASK)[0]?.event.settled, undefined);
+});
+
+test('a settled event left in the spool never wakes the task, also when its run is gone', async () => {
+  const { store, pass, calls, alive } = setup();
+  store.writeEvent({
+    id: 'e1b2c3d4e5f60718',
+    task: TASK,
+    name: 'ci',
+    at: new Date(START).toISOString(),
+    kind: 'event',
+    text: 'passed',
+    settled: { status: 'needs-me' },
+  });
+  store.markLive(TASK, 99);
+  alive.add(99);
+  await pass();
+  alive.clear();
+  await pass();
+  assert.deepEqual(calls, []);
 });

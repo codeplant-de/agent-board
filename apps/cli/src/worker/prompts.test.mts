@@ -281,3 +281,29 @@ test('the hand-over request tells the agent to answer from memory in a fixed out
   assert.match(prompt, /do not call any tools and do not run any board command/);
   assert.match(prompt, /Goal; State of the work.*Decisions and why; Open questions.*Traps/s);
 });
+
+test('a settled event alone makes a resume prompt: CI passed, and what the board did for the agent', () => {
+  const settled = { ...EVENT, settled: { status: 'needs-me' as const } };
+  const prompt = buildResumePrompt(resumable(), [], { events: [settled], open: [] });
+  assert.match(prompt ?? '', /^CI passed while you were away: watch "ci" on board task p reported the block below/);
+  assert.match(prompt ?? '', /<watch-event name="ci" at="2026-11-13T10:30:00.000Z">/);
+  assert.match(prompt ?? '', /The board posted your summary and moved the task to Needs me\./);
+  assert.doesNotMatch(prompt ?? '', /Your wait on board task p is over/);
+  const done = buildResumePrompt(resumable(), [], { events: [{ ...EVENT, settled: { status: 'done' } }], open: [] });
+  assert.match(done ?? '', /moved the task to Done\./);
+});
+
+test('the run rules say when to give a passing CI watch a summary, and offer Done only on an auto-done task', () => {
+  for (const options of [{}, { asAgent: true }]) {
+    const rules = boardRules(task({ id: 'r' }), options);
+    assert.match(rules, /--on-pass "<final summary>"` to `board watch r --ci` only when the summary is final/);
+    assert.match(rules, /posts it as your comment and moves the task to Needs me without resuming you/);
+    assert.match(rules, /A failed CI, a timeout or any other event still resumes you/);
+    assert.match(rules, /--on-pass-suggest "<reply>"` attaches the suggested reply/);
+    assert.doesNotMatch(rules, /--on-pass-move/);
+    assert.match(
+      boardRules(task({ id: 'r', autoDone: true }), options),
+      /--on-pass-move done` moves the task to Done instead, only when every acceptance criterion of the task is met except green CI/,
+    );
+  }
+});

@@ -73,7 +73,7 @@ import {
 import type { UsageStore } from '../usage/usage.mts';
 import type { WatchRunner } from '../watch/attempt.mts';
 import type { WatchStore } from '../watch/store.mts';
-import { createWatchStore } from '../watch/store.mts';
+import { createWatchStore, undeliveredEvents } from '../watch/store.mts';
 import {
   dropReason,
   finishDeadlines,
@@ -161,6 +161,7 @@ const watchDepsOf = (deps: DispatchDeps): TickWatchDeps => ({
   run: deps.runWatch,
   now: deps.now,
   log: deps.print,
+  isAlive: deps.isAlive,
   dryRun: deps.dryRun,
 });
 
@@ -261,7 +262,7 @@ async function wakeDue(deps: DispatchDeps, tasks: Task[]): Promise<{ tasks: Task
   const checks: Task[] = [];
   const replaced = new Map<string, Task>();
   for (const task of waiting) {
-    const held = deps.watches.list(task.id).defs.length > 0 || deps.watches.events(task.id).length > 0;
+    const held = deps.watches.list(task.id).defs.length > 0 || undeliveredEvents(deps.watches, task.id).length > 0;
     // A timeout is an event the resume prompt carries, so a task whose time ran out gets it before it is woken.
     if (held && task.wakeAt !== null && task.wakeAt.getTime() <= deps.now().getTime()) {
       const ended = await finishDeadlines(watchDepsOf(deps), task.id);

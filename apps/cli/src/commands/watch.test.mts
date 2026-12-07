@@ -867,3 +867,87 @@ test('a ci watch without a PR argument takes the newest open reported PR', async
   await go(['watch', ID, '--ci']);
   assert.equal(run.runner.calls[0], `gh pr view '${PR}' --json url,headRefOid`);
 });
+
+test('flags: --on-pass goes with --ci, and --on-pass-suggest and --on-pass-move go with --on-pass', () => {
+  const plan = parseWatchFlags({ ci: true, onPass: 'Ready.', onPassSuggest: 'Merge it.', onPassMove: 'done' }, [], NOW);
+  assert.deepEqual(plan.kind === 'ci' && plan.onPass, { text: 'Ready.', suggest: 'Merge it.', move: 'done' });
+  const plain = parseWatchFlags({ ci: true, onPass: 'Ready.' }, [], NOW);
+  assert.deepEqual(plain.kind === 'ci' && plain.onPass, { text: 'Ready.', move: 'needs-me' });
+  assert.equal(
+    parseWatchFlags({ ci: true }, [], NOW).kind === 'ci' && 'onPass' in parseWatchFlags({ ci: true }, [], NOW),
+    false,
+  );
+  for (const flags of [{ prReview: true as const }, { prMerged: true as const }, { in: '5m' }])
+    assert.throws(() => parseWatchFlags({ ...flags, onPass: 'x' }, [], NOW), /--on-pass goes with --ci/);
+  assert.throws(() => parseWatchFlags({ name: 'x', onPass: 'x' }, ['true'], NOW), /--on-pass goes with --ci/);
+  assert.throws(
+    () => parseWatchFlags({ ci: true, onPassSuggest: 'x' }, [], NOW),
+    /--on-pass-suggest and --on-pass-move go with --on-pass/,
+  );
+  assert.throws(
+    () => parseWatchFlags({ ci: true, onPassMove: 'done' }, [], NOW),
+    /--on-pass-suggest and --on-pass-move go with --on-pass/,
+  );
+});
+
+test('flags: the summary, the suggestion and the move are checked before anything is stored', () => {
+  assert.throws(() => parseWatchFlags({ ci: true, onPass: '  ' }, [], NOW), /--on-pass needs the text/);
+  assert.throws(() => parseWatchFlags({ ci: true, onPass: 'x'.repeat(20_001) }, [], NOW), /at most 20000 characters/);
+  assert.equal(parseWatchFlags({ ci: true, onPass: 'x'.repeat(20_000) }, [], NOW).kind, 'ci');
+  assert.throws(() => parseWatchFlags({ ci: true, onPass: 'x', onPassSuggest: ' ' }, [], NOW), /needs the reply/);
+  assert.throws(
+    () => parseWatchFlags({ ci: true, onPass: 'x', onPassSuggest: 'y'.repeat(2001) }, [], NOW),
+    /--on-pass-suggest may be at most 2000 characters/,
+  );
+  assert.throws(
+    () => parseWatchFlags({ ci: true, onPass: 'x', onPassMove: 'todo' }, [], NOW),
+    /--on-pass-move takes needs-me or done/,
+  );
+});
+
+test('a ci watch with a summary stores it with the watch, tells the agent what happens on a pass, and lists where the task goes', async () => {
+  const { go, watches, printed, out } = setup({ prs: [taskPr(PR)] });
+  await go(['watch', ID, '--ci', '--on-pass', 'PR 7 is ready.', '--on-pass-suggest', 'Merge it.']);
+  const [def] = watches.list(ID).defs;
+  assert.deepEqual(def?.source.kind === 'ci' && def.source.onPass, {
+    text: 'PR 7 is ready.',
+    suggest: 'Merge it.',
+    move: 'needs-me',
+  });
+  assert.ok(
+    printed.some((line) =>
+      /when the checks pass, the board posts your summary and moves the task to Needs me/.test(line),
+    ),
+  );
+  await go(['watches', ID]);
+  assert.ok(out.join('').includes('(on pass: Needs me)') || printed.join('\n').includes('(on pass: Needs me)'));
+});
+
+test('a summary is refused for a server without wait.settle, and the watch is not stored', async () => {
+  const { go, watches, backend } = setup({ prs: [taskPr(PR)] });
+  backend.settle.supported = false;
+  await assert.rejects(
+    go(['watch', ID, '--ci', '--on-pass', 'Ready.']),
+    /the board server does not support settling a wait without a resume yet/,
+  );
+  assert.deepEqual(watches.list(ID).defs, []);
+});
+
+test('--on-pass-move done is refused for a task that is not set to auto-done, and accepted for one that is', async () => {
+  const plain = setup({ prs: [taskPr(PR)] });
+  await assert.rejects(
+    plain.go(['watch', ID, '--ci', '--on-pass', 'Ready.', '--on-pass-move', 'done']),
+    /not set to finish by itself/,
+  );
+  assert.deepEqual(plain.watches.list(ID).defs, []);
+  const auto = setup({ prs: [taskPr(PR)], autoDone: true });
+  await auto.go(['watch', ID, '--ci', '--on-pass', 'Ready.', '--on-pass-move', 'done']);
+  const [def] = auto.watches.list(ID).defs;
+  assert.equal(def?.source.kind === 'ci' && def.source.onPass?.move, 'done');
+});
+
+test('an agent run may start a ci watch with a summary', async () => {
+  const { go, watches } = setup({ prs: [taskPr(PR)] });
+  await go(['watch', ID, '--ci', '--on-pass', 'Ready.'], { env: { AGENT_BOARD_RESTRICTED: '1' } });
+  assert.equal(watches.list(ID).defs.length, 1);
+});

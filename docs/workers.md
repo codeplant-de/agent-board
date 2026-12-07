@@ -196,6 +196,20 @@ A watch (`board watch`, see [Waiting](usage.md#waiting)) is a file on the task's
 - It keeps all state on disk. `board self-update` restarts it as it restarts the listener, and a reboot loses nothing but the output of running [streams](#streams).
 - Finishing a watch is a rename of its file. Whichever process renames it first (the unit, the dispatch tick or `board unwatch`) writes the event, so no event is written twice.
 
+### Settling a passing CI watch
+
+A `--ci` watch with `--on-pass "<summary>"` ends a green build without a resume. The text is the agent's final summary, written ahead of the wait. `--on-pass-suggest "<reply>"` adds the suggested reply, and `--on-pass-move done` (refused unless the task's auto-done is on) sends the task to Done instead of Needs me.
+
+- **The text stays on the machine.** It lives in the watch file (mode 600) and is never published. The board's list shows only the label, `CI #116 · then Needs me` or `CI #116 · then Done`, and `board watches` shows `(on pass: Needs me)`.
+- **When it settles.** On a pass, the watch unit (or the dispatch tick when the unit is down) settles only if no run of the task is live, no other watch of the task is open and no other event of the task waits in the spool. It then claims the watch, writes the event to the spool marked as settled, and calls `settle-wait` (see [Machine API](machine-api.md#settle-wait)). The comment is the summary and a last line, `— posted by watch "<name>" when CI passed at <sha7> (<n> checks).` It skips the usual `agent-board: watch … reported` note.
+- **A settled event wakes nothing.** It is not undelivered: it does not count in the published number of waiting events, and no wake follows.
+- **The fallback.** If any condition fails, the board answers `applied: false` (the task no longer waits here, is closed, or has a message of the user's pending) or the call fails, the watch ends as it does without `--on-pass`: the usual note, the event and a wake. Every other end of a CI watch (failed or cancelled checks, no checks, only skipped ones, a merged or closed PR, a timeout) is as without `--on-pass`.
+- **The next resume.** The prompt of a later resume carries the settled event, led by "CI passed while you were away", and says the board posted the summary and moved the task. The worker then deletes the file.
+- **Registration.** `board watch` refuses `--on-pass` when the server lacks the `wait.settle` feature, and `--on-pass-move done` when the task's auto-done is off.
+- **Upgrade.** The watch unit and the listener keep their old code until `systemctl --user restart agent-board-watch agent-board-listen`. A watch started by a CLI that knows `--on-pass`, ended by a unit that does not, only resumes the task.
+
+The board's rules tell the agent to use `--on-pass` only when the summary is final and nothing is left to do after the wait, and `--on-pass-move done` only on an auto-done task whose acceptance criteria are all met except green CI.
+
 ### The worker's side
 
 - Every 2 seconds the worker looks for events of its task. It hands them to the agent on stdin as one user message and deletes the files it handed over.

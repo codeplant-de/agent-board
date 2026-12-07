@@ -23,11 +23,13 @@ import { z } from 'zod';
 import type { DbOrTx } from '../db/client';
 import { tasks, type NoteRow, type TaskRow } from '../db/schema';
 import { ACCOUNT_TABLES, deleteAccount, exportPage, importRows, summarize } from '../services/account';
+import { AppError } from '../services/errors';
 import { heldTasks, type Hold } from '../services/groups';
 import { getKeys, replaceSlots, setupKeys } from '../services/keys';
 import { getLinkRules, setLinkRules } from '../services/linkRules';
 import { getMachineSettings, setMachineSettings } from '../services/machineSettings';
 import { issueToken, listMachineCatalogs, listMachines, revokeMachine } from '../services/machines';
+import { subscribePush, unsubscribePush } from '../services/push/subscriptions';
 import { sharedAgentsForBrowser } from '../services/sharedAgents';
 import {
   addSchedule,
@@ -71,7 +73,7 @@ import {
   wakeNow,
 } from '../services/tasks';
 import { authRouter, passkeysRouter } from './auth';
-import { parsedBy, sealed } from './inputs';
+import { parsedBy, pushEndpoint, pushKeys, sealed } from './inputs';
 import { procedure, router } from './trpc';
 
 const id = z.string().refine(isSafeTaskId, 'not a task id');
@@ -737,6 +739,24 @@ const accountRouter = router({
     .mutation(({ ctx, input }) => deleteAccount(ctx.db, { username: ctx.username, confirm: input.username })),
 });
 
+const pushRouter = router({
+  /** The VAPID public key the browser subscribes with, or null when the server has no push keys. */
+  config: procedure.query(({ ctx }) => (ctx.push ? { publicKey: ctx.push.publicKey } : null)),
+  subscribe: procedure.input(z.object({ endpoint: pushEndpoint, keys: pushKeys })).mutation(async ({ ctx, input }) => {
+    await subscribePush(ctx.db, input);
+    return { ok: true as const };
+  }),
+  unsubscribe: procedure.input(z.object({ endpoint: pushEndpoint })).mutation(async ({ ctx, input }) => {
+    await unsubscribePush(ctx.db, input.endpoint);
+    return { ok: true as const };
+  }),
+  /** Sends a test push to the caller's subscriptions and says how many accepted it. */
+  test: procedure.mutation(async ({ ctx }) => {
+    if (!ctx.push) throw new AppError('BAD_REQUEST', 'This board has no push keys configured.');
+    return { sent: await ctx.push.test(ctx.username) };
+  }),
+});
+
 export const appRouter = router({
   account: accountRouter,
   transcript: transcriptRouter,
@@ -751,6 +771,7 @@ export const appRouter = router({
   machines: machinesRouter,
   agents: agentsRouter,
   links: linksRouter,
+  push: pushRouter,
 });
 
 export type AppRouter = typeof appRouter;

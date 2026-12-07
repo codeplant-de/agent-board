@@ -42,6 +42,7 @@ export const ADDED_SERVER_FEATURES = [
   'task.group',
   'task.close',
   'machine.settings',
+  'wait.settle',
   'task.continue-from',
 ] as const;
 
@@ -86,6 +87,7 @@ export const SERVER_FEATURE_LABELS: Record<ServerFeature, string> = {
   'task.group': 'concurrency groups',
   'task.close': 'closing a task whatever it is doing',
   'machine.settings': 'machine settings held on the board',
+  'wait.settle': 'settling a wait without a resume',
   'task.continue-from': 'choosing how a task continues its session',
   wait: 'waiting',
 };

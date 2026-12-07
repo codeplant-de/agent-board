@@ -285,6 +285,13 @@ function fakeWire(): FakeWire {
       push(state, id, parseWireNoteInput(JSON.parse(record(state, note)), 'note'), 'system', 'event');
       return { applied: true, task: state.tasks.find((t) => t.id === id)! };
     },
+    async settleWait(id, settle) {
+      push(state, id, settle.note, 'agent', 'comment');
+      return { applied: true, task: state.tasks.find((t) => t.id === id)! };
+    },
+    async hasFeature() {
+      return true;
+    },
     async runInbox(id) {
       return { stop: false, messages: state.notes.get(id) ?? [] };
     },
@@ -1608,4 +1615,19 @@ test('the machine settings are sealed for one machine and version, keep the labe
     board.setMachineSettings('laptop', { ...document, version: 3, maxRunHours: 0 }, 2),
     (error: unknown) => error instanceof BackendError && error.status === 400,
   );
+});
+
+test('the summary of a settled wait is sealed as the agent’s own comment, never the user’s, with its suggestion apart', async () => {
+  const wire = fakeWire();
+  wire.tasks.push(await wireTask({ id: 't1' }));
+  const board = sealingBackend(wire, KEYS);
+  const result = await board.settleWait('t1', { text: 'MARKER-summary', suggestion: 'MARKER-reply' }, 'needs-me');
+  assert.equal(result.applied, true);
+  const [sent] = wire.notes.get('t1')!;
+  assert.equal(await open(KEYS, 'note.body', 'note:t1:agent:comment', sent!.body), 'MARKER-summary');
+  assert.equal(await open(KEYS, 'note.suggestion', 'note:t1:agent:comment', sent!.suggestion!), 'MARKER-reply');
+  await assert.rejects(open(KEYS, 'note.body', 'note:t1:user:comment', sent!.body));
+  await assert.rejects(board.settleWait('t1', { text: '  ' }, 'needs-me'), /note text is empty/);
+  await assert.rejects(board.settleWait('t1', { text: 'x', suggestion: 'y'.repeat(2001) }, 'done'), /at most 2000/);
+  noMarkers(wire);
 });

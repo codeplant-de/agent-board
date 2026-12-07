@@ -16,6 +16,7 @@ The operator of the server and database sees:
 - which sealed values are equal, through blind indexes of a script's key (a PR URL, say) and of the PR head. The same key or head gives the same value, but neither can be searched for.
 - for each machine's directory list, catalogue and usage status: that the machine sent one, the size of its ciphertext, when it last changed, and whether a new one differs from the old (a blind index)
 - for each machine's settings: that there are some, their version, when they were saved and the size of the ciphertext
+- for each browser that turned on push notifications: its push endpoint and keys, and when the server last sent to it. Until a push is sent, the server also holds which task entered Needs me and whether it has a question.
 
 The operator does not see what a task, a note or a transcript says.
 
@@ -482,6 +483,18 @@ The CLI never crashes a listing on a value it cannot open, and never treats one 
 - `board show` and `board tasks` print `(cannot decrypt …)` instead of text.
 
 The data key is read from `AGENT_BOARD_DATA_KEY`. It is never printed or put into an error.
+
+## Push notifications
+
+A browser that turns on notifications gives the server its push endpoint and the keys the server encrypts to. When a task enters Needs me by an agent's or machine's move (not the user's own), the server sends a push with a task id and a kind (`question` or `needs-me`). It cannot read titles, so it sends no title: the service worker shows a fixed text and the click opens the task, which the browser opens and verifies like any other.
+
+**The push service** (Google for Chrome and Android, Apple, Mozilla, Microsoft) sees the endpoint, and with it the device and browser, the server's IP address, and the time and size of every push, so when your tasks enter Needs me. It does not see the payload, which is encrypted to the browser (RFC 8291) and signed with the server's VAPID key.
+
+**A hostile server** can send a push at any time, for any task id, or drop one. It cannot put words in a notification, because the service worker shows fixed text and takes nothing from the payload but a task id, and the task that a click opens is decrypted and checked as usual. It can learn which task entered Needs me, which it already sees as a status.
+
+**The endpoint is a URL the browser names**, so the server posts only to the push services that exist: `https:`, the default port, no user name or password, and a host that is `fcm.googleapis.com` or ends in `.push.apple.com`, `.push.services.mozilla.com` or `.notify.windows.com`. The check runs when the browser subscribes and again before every send, and the HTTP client does not follow redirects. Without it a subscription could point the server at an internal address. The keys are checked for shape too: a 65-byte P-256 point and a 16-byte secret.
+
+Subscriptions and outbox rows are clear because the server has to use them. They belong to a device, not to the board, so they are not in the [export](#the-export-file) and not imported.
 
 ## What the server can still do
 
