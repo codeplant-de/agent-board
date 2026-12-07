@@ -1,4 +1,5 @@
 import {
+  CONTINUE_FROM,
   EFFORTS,
   isModelName,
   isSafeLane,
@@ -56,6 +57,7 @@ import {
   moveTask,
   readNotes,
   rerunFresh,
+  setContinueFrom,
   removePr,
   reply,
   send,
@@ -453,6 +455,11 @@ const tasksRouter = router({
   rerun: procedure
     .input(z.object({ id }))
     .mutation(async ({ ctx, input }) => boardTask(ctx.db, await rerunFresh(ctx.db, input.id, ctx.username))),
+
+  /** How the next run continues the task's session: its own (`session`), a fresh one from the hand-over (`handover`), or the default (null). Refused for a closed task and one without a session. */
+  setContinueFrom: procedure
+    .input(z.object({ id, continueFrom: z.enum(CONTINUE_FROM).nullable() }))
+    .mutation(async ({ ctx, input }) => boardTask(ctx.db, await setContinueFrom(ctx.db, input.id, input.continueFrom))),
 
   setPriority: procedure
     .input(z.object({ id, priority }))

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { HANDOVER_MARKER } from '@agent-board/shared';
 import { note as makeNote, SESSION, task } from '../__tests__/helpers/fakes.mts';
 import { START_MARKER, WAKE_MARKER, WATCH_MARKER } from '../task-rules.mts';
 import type { WatchDef } from '../watch/store.mts';
@@ -7,6 +8,7 @@ import {
   boardRules,
   buildResumePrompt,
   freshThreadBlock,
+  handoverRequestPrompt,
   inboxMessageText,
   pauseMessageText,
   userReply,
@@ -245,6 +247,39 @@ test('an event note does not count as the agent having spoken', () => {
   const wake = makeNote(`${WAKE_MARKER} 20 minutes passed.`, at(7), { author: 'system', kind: 'event' });
   assert.match(buildResumePrompt(resumable({ woken: true }), [...notes, wake]) ?? '', /20 minutes passed/);
   assert.equal(freshThreadBlock(task({ id: 'a' }), [watchNote]), undefined, 'only the unit has written to the thread');
+});
+
+test('a hand-over note does not count as the agent speaking: a reply sent while it was written still reaches the next run', () => {
+  const handover = makeNote(`${HANDOVER_MARKER}\n\n## Goal\nShip it.`, at(5));
+  const notes = [
+    makeNote('Which scope?', at(1), { author: 'agent', kind: 'question' }),
+    makeNote('the whole thing', at(3), { author: 'user' }),
+    handover,
+  ];
+  assert.deepEqual(
+    userReply(notes).map((note) => note.text),
+    ['the whole thing'],
+  );
+  const prompt = buildResumePrompt(task({ id: 'p', next: 'resume', sessionId: SESSION }), notes);
+  assert.match(prompt ?? '', /the whole thing/);
+  // Without the marker the same note is the agent's speech, and what the user wrote before it is read.
+  assert.deepEqual(userReply([...notes.slice(0, 2), { ...handover, text: 'a summary' }]), []);
+});
+
+test('a hand-over note alone is not a note in the thread that a fresh run must read', () => {
+  const handover = makeNote(`${HANDOVER_MARKER}\n\nsummary`, at(5));
+  assert.equal(freshThreadBlock(task({ id: 'a' }), [start(1), handover]), undefined);
+  assert.match(
+    freshThreadBlock(task({ id: 'a' }), [start(1), handover, makeNote('Findings', at(6))]) ?? '',
+    /board show a/,
+  );
+});
+
+test('the hand-over request tells the agent to answer from memory in a fixed outline, without tools', () => {
+  const prompt = handoverRequestPrompt('abc');
+  assert.match(prompt, /hand-over for board task abc/);
+  assert.match(prompt, /do not call any tools and do not run any board command/);
+  assert.match(prompt, /Goal; State of the work.*Decisions and why; Open questions.*Traps/s);
 });
 
 test('a settled event alone makes a resume prompt: CI passed, and what the board did for the agent', () => {

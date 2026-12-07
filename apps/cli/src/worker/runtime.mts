@@ -1,5 +1,5 @@
 // Per-task files of a run on this machine, shared by the dispatcher, the worker and the agent's hook:
-//   <task>.run    which lane runs it, whether borrowed, since when (written by the dispatcher at the start)
+//   <task>.run    which lane runs it, whether borrowed, since when, and whether it is a hand-over (written by the dispatcher at the start)
 //   <task>.alive  touched by the hook on every tool call: its mtime is the agent's last sign of life
 //   <task>.pause  present while the dispatcher asks the run to give up its slot
 //   <task>.cwd    the agent's working directory at its last tool call (it may have entered a worktree)
@@ -20,6 +20,8 @@ export interface RunRecord {
   lane: string;
   borrowed: boolean;
   startedAt: Date;
+  // A hand-over run (see worker/handover-run.mts): it holds the lane's slot but does not claim the task.
+  kind?: 'handover';
 }
 
 export interface RunFiles {
@@ -97,7 +99,12 @@ export function createRunFiles(dir: string = runDir()): RunFiles {
           typeof raw['startedAt'] !== 'string'
         )
           return undefined;
-        return { lane: raw['lane'], borrowed: raw['borrowed'], startedAt: new Date(raw['startedAt']) };
+        return {
+          lane: raw['lane'],
+          borrowed: raw['borrowed'],
+          startedAt: new Date(raw['startedAt']),
+          ...(raw['kind'] === 'handover' ? { kind: 'handover' as const } : {}),
+        };
       } catch {
         return undefined;
       }

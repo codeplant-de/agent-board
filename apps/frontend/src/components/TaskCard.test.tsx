@@ -198,3 +198,27 @@ describe('TaskCard hold for usage', () => {
     expect(screen.queryByText(/Held until/)).not.toBeInTheDocument();
   });
 });
+
+describe('TaskCard hand-over badge', () => {
+  const lastNote = {
+    kind: 'comment',
+    author: 'agent',
+    text: 'agent-board: hand-over\n\nGoal: ship it.',
+    createdAt: new Date().toISOString(),
+    unreadable: false,
+  } as const;
+
+  it('shows a badge and a plain last-note line when the last note is a hand-over of a parked task', () => {
+    renderCard({ status: 'waiting', sessionId: 's', lastNote });
+    expect(screen.getByText('Hand-over')).toBeInTheDocument();
+    expect(screen.getByText(/agent: wrote a hand-over/)).toBeInTheDocument();
+  });
+
+  it('shows none for a running or closed task, one without a session, or another last note', () => {
+    renderCard({ status: 'running', sessionId: 's', lastNote });
+    renderCard({ status: 'needs-me', sessionId: 's', closed: true, lastNote });
+    renderCard({ status: 'needs-me', sessionId: null, lastNote });
+    renderCard({ status: 'needs-me', sessionId: 's', lastNote: { ...lastNote, text: 'Done.' } });
+    expect(screen.queryByText('Hand-over')).not.toBeInTheDocument();
+  });
+});

@@ -1,4 +1,12 @@
-import { isEffort, isModelName, isSafeWorkdir, isSessionId, parsePrUrl, prUrlIn } from '@agent-board/shared';
+import {
+  cacheExpiresAt,
+  isEffort,
+  isModelName,
+  isSafeWorkdir,
+  isSessionId,
+  parsePrUrl,
+  prUrlIn,
+} from '@agent-board/shared';
 import type { Note, Task } from '@agent-board/shared';
 import type { AgentConfig } from '../config/config.mts';
 import { agentFor, neverRun, removedIntakeProblem } from '../task-rules.mts';
@@ -7,10 +15,12 @@ import {
   buildResumePrompt,
   forkPrompt,
   freshThreadBlock,
+  handoverPrompt,
   userReply,
   writtenSincePreviousRun,
 } from './prompts.mts';
 import type { ResumeWatches } from './prompts.mts';
+import type { HandoverRecord } from './handover.mts';
 
 // `{<plugin>}` in an allow or deny rule stands for the root Claude Code gives the one installed `<plugin>@*`, such as
 // {pr-review}; `{<plugin>@<marketplace>}` names the marketplace.
@@ -85,8 +95,9 @@ export interface FreshRun {
 // The task a fork was made from, as the board has it.
 export type ForkParent = Pick<Task, 'id' | 'title' | 'sessionId'>;
 
-// What the worker starts: a new Claude session, a copy of another task's session (a fork), or the task's last one with the
-// user's reply; or why it starts nothing. A fork's `sessionId` is the copy's own, and `fromSessionId` the parent's.
+// What the worker starts: a new Claude session, a copy of another task's session (a fork), the task's last one with the
+// user's reply, or a new one that continues the last from the hand-over it wrote (`sessionId` is the new one's, `fromSessionId`
+// the old one's); or why it starts nothing. A fork's `sessionId` is the copy's own, and `fromSessionId` the parent's.
 export type RunPlan =
   | FreshRun
   | {
@@ -97,6 +108,7 @@ export type RunPlan =
       thread?: string;
     }
   | { kind: 'resume'; sessionId: string; prompt: string }
+  | { kind: 'handover'; sessionId: string; fromSessionId: string; prompt: string }
   | { kind: 'blocked'; reason: string };
 
 const UNREADABLE_NOTE_REASON =
@@ -109,10 +121,28 @@ export interface RunPlanOptions {
   isOwnSession: (taskId: string, sessionId: string) => boolean;
   // What the task's watches have to say to a resumed run: undelivered events alone make a resume prompt.
   watches?: ResumeWatches;
+  // This machine's record of the task's session, and the time: a run that would resume a session with a hand-over starts over
+  // from it once the session's prompt cache has expired. Without it every such run resumes.
+  handover?: { record: HandoverRecord | undefined; now: Date };
+}
+
+// The hand-over the run continues from instead of resuming `sessionId`: the one in this machine's record of that session, when
+// the user chose it or, with no choice made, the session's cache has expired.
+function handoverToContinueFrom(
+  task: Pick<Task, 'continueFrom'>,
+  sessionId: string,
+  handover: RunPlanOptions['handover'],
+): string | undefined {
+  const record = handover?.record;
+  if (handover === undefined || record?.handover === undefined || record.sessionId !== sessionId) return undefined;
+  if (task.continueFrom === 'session') return undefined;
+  const expired = handover.now >= cacheExpiresAt(record.lastRequestAt);
+  return task.continueFrom === 'handover' || expired ? record.handover.summary : undefined;
 }
 
 /**
- * Resume when the user asked for it, a session exists and there is a reply to give it; otherwise start over. A run is blocked
+ * Resume when the user asked for it, a session exists and there is a reply to give it; otherwise start over. A resume of a
+ * session that left a hand-over starts a new session from it instead when its cache is cold (or the user said so). A run is blocked
  * when it would resume a session this machine did not start for the task, or hand the agent a note of the user's that could
  * not be opened: the agent would act on less than the user wrote.
  */
@@ -127,7 +157,16 @@ export function planRun(task: Task, notes: Note[], options: RunPlanOptions): Run
         };
       if (userReply(notes, task.runStartedAt).some((note) => note.unreadable))
         return { kind: 'blocked', reason: UNREADABLE_NOTE_REASON };
-      return { kind: 'resume', sessionId: task.sessionId.toLowerCase(), prompt };
+      const sessionId = task.sessionId.toLowerCase();
+      const summary = handoverToContinueFrom(task, sessionId, options.handover);
+      if (summary !== undefined)
+        return {
+          kind: 'handover',
+          sessionId: options.newSessionId(),
+          fromSessionId: sessionId,
+          prompt: handoverPrompt(task, summary, prompt),
+        };
+      return { kind: 'resume', sessionId, prompt };
     }
   }
   if (writtenSincePreviousRun(task, notes).some((note) => note.unreadable))
@@ -298,7 +337,10 @@ export function buildInvocation(input: {
     return { ok: false, reason: `The task runs as an agent that is not defined on this machine: ${agent.reason}.` };
   if (input.run.kind === 'blocked') return { ok: false, reason: input.run.reason };
   if (input.run.kind !== 'resume' && prompt === '') return { ok: false, reason: 'The task has no prompt.' };
-  if (!isSessionId(input.run.sessionId) || (input.run.kind === 'fork' && !isSessionId(input.run.fromSessionId)))
+  if (
+    !isSessionId(input.run.sessionId) ||
+    ((input.run.kind === 'fork' || input.run.kind === 'handover') && !isSessionId(input.run.fromSessionId))
+  )
     return { ok: false, reason: 'The session id is not a UUID.' };
   if (task.workdir !== null && !isSafeWorkdir(task.workdir))
     return { ok: false, reason: 'The task directory is not an absolute path.' };
@@ -307,7 +349,7 @@ export function buildInvocation(input: {
   if (task.effort !== null && !isEffort(task.effort))
     return { ok: false, reason: 'The task effort is not an effort level.' };
 
-  // Where it runs: a resume where the session stopped; a scheduled task in its own directory; a task whose prompt
+  // Where it runs: a resume, or a run from a hand-over, where the session stopped; a scheduled task in its own directory; a task whose prompt
   // names a PR in that repo's checkout; else its lane's directory, else the default one.
   const pr = parsePrUrl(prUrlIn(task.input) ?? '');
   const checkout = pr === undefined ? undefined : input.repos[pr.repo];
@@ -327,7 +369,7 @@ export function buildInvocation(input: {
         : [`--session-id=${input.run.sessionId}`];
   const startPrompt = input.run.kind === 'fork' ? forkPrompt(task, input.run.parent, cwd, prompt) : prompt;
   const promptText =
-    input.run.kind === 'resume'
+    input.run.kind === 'resume' || input.run.kind === 'handover'
       ? input.run.prompt
       : [startPrompt, input.run.thread].filter((part) => part !== undefined).join('\n\n');
   const args = [

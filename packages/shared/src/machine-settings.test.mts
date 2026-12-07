@@ -39,6 +39,7 @@ test('the top-level keys are the ones the parser reads, in the order its message
     'repos',
     'dirs',
     'usageLimits',
+    'handover',
     'titlePrompt',
     'intakeScripts',
   ]);
@@ -100,7 +101,14 @@ test('the schema is draft 2020-12, names itself, and is strict only where the CL
 });
 
 test('the tuning keys and the label of a directory live on the board, everything else in the file', () => {
-  assert.deepEqual(BOARD_KEYS, ['lanes', 'pauseAfterMinutes', 'inactivityMinutes', 'maxRunHours', 'usageLimits']);
+  assert.deepEqual(BOARD_KEYS, [
+    'lanes',
+    'pauseAfterMinutes',
+    'inactivityMinutes',
+    'maxRunHours',
+    'usageLimits',
+    'handover',
+  ]);
   const onBoard = MACHINE_SETTINGS.filter((setting) => setting.scope === 'board').map((setting) => setting.path);
   assert.deepEqual(onBoard, [
     'lanes',
@@ -115,6 +123,9 @@ test('the tuning keys and the label of a directory live on the board, everything
     'usageLimits.fiveHour',
     'usageLimits.sevenDay',
     'usageLimits.priority',
+    'handover',
+    'handover.afterMinutes',
+    'handover.minContextTokens',
   ]);
   for (const key of ['machine', 'dirs', 'agents', 'autoUpdate', 'repos', 'defaultCwd', 'titlePrompt', 'intakeScripts'])
     assert.equal(machineSetting(key)?.scope, 'local', key);

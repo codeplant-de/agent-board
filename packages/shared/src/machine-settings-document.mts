@@ -1,5 +1,5 @@
 // The tuning settings of one machine (`machine.settings`): one sealed document per machine, `{"version":n,"lanes":{…},
-// "pauseAfterMinutes":n,"inactivityMinutes":n,"maxRunHours":n,"usageLimits":{…},"labels":{"<path>":"<label>"}}`, bound to the
+// "pauseAfterMinutes":n,"inactivityMinutes":n,"maxRunHours":n,"usageLimits":{…},"handover":{…},"labels":{"<path>":"<label>"}}`, bound to the
 // machine's name and to its version. The browser, the user's CLI outside a run and the one-time import of config.json seal it;
 // the machine opens it under the version the board reports and applies it. The checks are here, with no `node:` import, so the
 // browser runs the same ones before it seals. A document that fails them is unreadable, and the machine keeps its last version.
@@ -19,6 +19,9 @@ import { isRecord } from './guards.mts';
 import {
   MACHINE_DEFAULTS,
   MAX_DIRS,
+  MAX_HANDOVER_AFTER_MINUTES,
+  MAX_HANDOVER_CONTEXT_TOKENS,
+  MIN_HANDOVER_AFTER_MINUTES,
   MAX_LANES,
   MAX_USAGE_PERCENT,
   MIN_USAGE_PERCENT,
@@ -39,6 +42,12 @@ export interface BoardUsageLimits {
   priority?: Priority;
 }
 
+/** The hand-over before a session's prompt cache expires, with its defaults filled in (see handover.mts). */
+export interface BoardHandover {
+  afterMinutes: number;
+  minContextTokens: number;
+}
+
 /** What the board keeps of a machine's tuning, without its version. */
 export interface MachineSettings {
   /** In the order the document lists them; at most one is marked default (none marked: the first is). */
@@ -48,6 +57,8 @@ export interface MachineSettings {
   maxRunHours: number;
   /** Absent: nothing is held back for usage. */
   usageLimits?: BoardUsageLimits;
+  /** Absent: no hand-overs, and every run that has a session to resume resumes it. */
+  handover?: BoardHandover;
   /** The label of a listed directory, by its absolute path; display text only. */
   labels: Record<string, string>;
 }
@@ -66,6 +77,7 @@ export function machineSettingsBinding(machine: string, version: number): Bindin
 
 const LANE_KEYS = ['slots', 'default'];
 const USAGE_KEYS = ['fiveHour', 'sevenDay', 'priority'];
+const HANDOVER_KEYS = ['afterMinutes', 'minContextTokens'];
 const DOCUMENT_KEYS = [
   'version',
   'lanes',
@@ -73,6 +85,7 @@ const DOCUMENT_KEYS = [
   'inactivityMinutes',
   'maxRunHours',
   'usageLimits',
+  'handover',
   'labels',
 ];
 
@@ -160,6 +173,23 @@ export function parseBoardUsageLimits(raw: unknown, ignored?: Ignored): BoardUsa
   };
 }
 
+/** The hand-over setting of a document, with the defaults of the keys it leaves out. */
+export function parseBoardHandover(raw: unknown, ignored?: Ignored): BoardHandover {
+  if (!isRecord(raw)) throw new ContractError('handover must be an object');
+  rejectUnknown(raw, HANDOVER_KEYS, 'handover', ignored);
+  const afterMinutes = raw['afterMinutes'] ?? MACHINE_DEFAULTS.handoverAfterMinutes;
+  if (!isWhole(afterMinutes, MIN_HANDOVER_AFTER_MINUTES, MAX_HANDOVER_AFTER_MINUTES))
+    throw new ContractError(
+      `handover.afterMinutes must be a whole number of minutes from ${MIN_HANDOVER_AFTER_MINUTES} to ${MAX_HANDOVER_AFTER_MINUTES}`,
+    );
+  const minContextTokens = raw['minContextTokens'] ?? MACHINE_DEFAULTS.handoverMinContextTokens;
+  if (!isWhole(minContextTokens, 0, MAX_HANDOVER_CONTEXT_TOKENS))
+    throw new ContractError(
+      `handover.minContextTokens must be a whole number from 0 to ${MAX_HANDOVER_CONTEXT_TOKENS}`,
+    );
+  return { afterMinutes, minContextTokens };
+}
+
 /** The labels of a document: an absolute path to a safe label. */
 export function parseBoardLabels(raw: unknown): Record<string, string> {
   if (!isRecord(raw)) throw new ContractError('labels must be an object keyed by directory path');
@@ -208,13 +238,14 @@ export function parseMachineSettings(json: unknown, ignored?: Ignored): MachineS
     maxRunHours:
       json['maxRunHours'] === undefined ? defaults.maxRunHours : parsePositiveInt(json['maxRunHours'], 'maxRunHours'),
     ...(json['usageLimits'] === undefined ? {} : { usageLimits: parseBoardUsageLimits(json['usageLimits'], ignored) }),
+    ...(json['handover'] === undefined ? {} : { handover: parseBoardHandover(json['handover'], ignored) }),
     labels: json['labels'] === undefined ? {} : parseBoardLabels(json['labels']),
   };
 }
 
 /** The document as text: every key, in a fixed order, so the same settings always make the same bytes. */
 export function machineSettingsJson(document: MachineSettingsDocument): string {
-  const { usageLimits } = document;
+  const { usageLimits, handover } = document;
   return JSON.stringify({
     version: document.version,
     lanes: Object.fromEntries(
@@ -235,6 +266,9 @@ export function machineSettingsJson(document: MachineSettingsDocument): string {
             ...(usageLimits.priority === undefined ? {} : { priority: usageLimits.priority }),
           },
         }),
+    ...(handover === undefined
+      ? {}
+      : { handover: { afterMinutes: handover.afterMinutes, minContextTokens: handover.minContextTokens } }),
     labels: Object.fromEntries(Object.keys(document.labels).map((path) => [path, document.labels[path]])),
   });
 }

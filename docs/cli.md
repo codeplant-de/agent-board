@@ -1214,16 +1214,16 @@ View and change this machine's settings without a text editor. They live in two
 places (see Config in docs/setup.md): the keys that decide where work runs and
 what it may use stay in this machine's config.json (`AGENT_BOARD_CONFIG_DIR`
 changes where it is), and the tuning (`lanes`, `pauseAfterMinutes`,
-`inactivityMinutes`, `maxRunHours`, `usageLimits`, and the label of each listed
-directory) lives in settings the board holds for this machine, which the
-dispatcher applies on its next tick. Without arguments (or with `show`), print
-the path of the file and every setting as the CLI reads it, each with where it
-comes from (`local`, `board v3` or `default`), the lanes with their slots and
-directory, repos and agents (an agent that cannot be loaded with its error), the
-size of the `dirs` list, and then every warning about the file (a key the CLI
-ignores, a tuning key left in the file, a `dirs` setting that overrides an older
-key, a directory whose lane the board lacks). `show --json` prints the settings
-as one JSON document. `path` prints the path alone.
+`inactivityMinutes`, `maxRunHours`, `usageLimits`, `handover`, and the label of
+each listed directory) lives in settings the board holds for this machine, which
+the dispatcher applies on its next tick. Without arguments (or with `show`),
+print the path of the file and every setting as the CLI reads it, each with
+where it comes from (`local`, `board v3` or `default`), the lanes with their
+slots and directory, repos and agents (an agent that cannot be loaded with its
+error), the size of the `dirs` list, and then every warning about the file (a
+key the CLI ignores, a tuning key left in the file, a `dirs` setting that
+overrides an older key, a directory whose lane the board lacks). `show --json`
+prints the settings as one JSON document. `path` prints the path alone.
 
 `get <key>` prints the value at a dotted key (`machine`, `lanes.reviews.slots`,
 `agents.reviewer.tools`, `maxRunHours`): a string bare, anything else as JSON. A

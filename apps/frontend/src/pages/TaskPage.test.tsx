@@ -33,6 +33,7 @@ vi.mock('../lib/trpc', () => {
         takeBack: idle,
         setNotBefore: idle,
         wakeNow: idle,
+        setContinueFrom: idle,
         applyPolish: idle,
         fork: idle,
         edit: idle,

@@ -25,6 +25,7 @@ import {
   fakeTaskFiles,
   fakeWorktreeLocks,
   fakeWaitStore,
+  fakeHandovers,
 } from '../../cli/src/__tests__/helpers/fakes.mts';
 import { createWatchStore } from '../../cli/src/watch/store.mts';
 import { createKeySetup, exportDataKey } from '../../frontend/src/crypto/keySlots';
@@ -382,6 +383,7 @@ describe('an agent’s proposal', () => {
   });
   const workerDeps = (invocations: { args: string[]; prompt: string }[], failures: string[]): WorkerDeps => ({
     watches: watchDeps().watches,
+    handovers: fakeHandovers(),
     backend: ctx.cli,
     config: { ...CONFIG, machine: 'laptop' },
     dryRun: false,
@@ -529,6 +531,7 @@ describe('a wait', () => {
     const invocations: { args: string[]; prompt: string }[] = [];
     const worker = (agent: (taskId: string) => Promise<void>): WorkerDeps => ({
       watches: watchDeps().watches,
+      handovers: fakeHandovers(),
       backend: ctx.cli,
       config,
       dryRun: false,

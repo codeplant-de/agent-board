@@ -16,7 +16,7 @@ test('the tables list every key, link where the registry has a section, and pad 
   assert.ok(keys.some((line) => line.includes('See [Machine names](#machine-names).')));
   assert.equal(new Set(keys.map((line) => line.length)).size, 1, 'one width for every row');
   const board = renderBoardKeysTable().split('\n');
-  assert.equal(board.length, 2 + 6, 'the five tuning keys and the labels');
+  assert.equal(board.length, 2 + 7, 'the six tuning keys and the labels');
   assert.ok(
     board.some((line) =>
       /^\| `maxRunHours` +\| A run is stopped after this long, however busy\. +\| 6 +\|$/.test(line),

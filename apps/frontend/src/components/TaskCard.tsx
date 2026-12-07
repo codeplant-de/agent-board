@@ -3,6 +3,7 @@ import { ActionIcon, Card, Group, Stack, Text, Tooltip } from '@mantine/core';
 import { IconTerminal2, IconWand } from '@tabler/icons-react';
 import type { DragEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { hasHandover } from '../lib/handover';
 import { ago } from '../lib/time';
 import type { LastNote, ListedTask } from '../lib/trpc';
 import type { TaskHold } from '../lib/usageHold';
@@ -10,22 +11,23 @@ import { LivenessText } from './LivenessText';
 import { PrStateIcon } from './PrStateIcon';
 import { TaskBadges } from './TaskBadges';
 
+/** What a note says, in a few words. */
+function noteGist(note: LastNote, task: ListedTask): string {
+  if (note.kind === 'question') return 'asked a question';
+  if (note.kind === 'answer') return 'answered';
+  if (note.kind === 'polish') return 'polished a prompt';
+  if (hasHandover({ ...task, lastNote: note })) return 'wrote a hand-over';
+  return note.text
+    .replace(/[#*`>_]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 90);
+}
+
 /** The latest note as one line: who said what, how long ago. */
 function lastNoteLine(note: LastNote | null, task: ListedTask): string {
   if (!note) return `created ${ago(task.createdAt)}`;
-  const text =
-    note.kind === 'question'
-      ? 'asked a question'
-      : note.kind === 'answer'
-        ? 'answered'
-        : note.kind === 'polish'
-          ? 'polished a prompt'
-          : note.text
-              .replace(/[#*`>_]/g, '')
-              .replace(/\s+/g, ' ')
-              .trim()
-              .slice(0, 90);
-  return `${note.author}: ${text} · ${ago(note.createdAt)}`;
+  return `${note.author}: ${noteGist(note, task)} · ${ago(note.createdAt)}`;
 }
 
 /** How many pull requests a card shows an icon for; the rest are a count. */
@@ -129,7 +131,7 @@ export function TaskCard({
             </Tooltip>
           )}
         </Group>
-        <TaskBadges task={task} hold={hold} />
+        <TaskBadges task={task} hold={hold} withHandover={hasHandover(task)} />
         {task.status === 'running' && <LivenessText size="xs" lastActiveAt={task.lastActiveAt} />}
         <Text size="xs" c="dimmed" lineClamp={1} className="wrap-anywhere">
           {lastNoteLine(task.lastNote, task)}

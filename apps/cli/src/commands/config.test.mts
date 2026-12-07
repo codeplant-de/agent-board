@@ -245,6 +245,26 @@ test('set takes JSON or a string for a key of the file, creates the objects on t
   assert.deepEqual(run.backend.writes, [], 'nothing of the file reaches the board');
 });
 
+test('handover is a tuning key: set saves it on the board, and show and describe tell what it is', async (context) => {
+  const fx = fixture(context);
+  const run = runner(fx);
+  holdSettings(run, fx, { lanes: TWO_LANES }, 3);
+  await run.go(['config', 'show']);
+  assert.ok(run.printed.includes('handover           off  (board v3)'));
+  await run.go(['config', 'set', 'handover', '{"afterMinutes":45}']);
+  await run.go(['config', 'set', 'handover.minContextTokens', '1000']);
+  const held = run.backend.boardSettings.held;
+  assert.ok(held !== null && 'document' in held);
+  assert.deepEqual(held.document.handover, { afterMinutes: 45, minContextTokens: 1000 });
+  const shown = runner(fx);
+  await shown.go(['config', 'show']);
+  assert.ok(shown.printed.includes('handover           after 45 min, from 1000 tokens of context  (board v5)'));
+  await assert.rejects(run.go(['config', 'set', 'handover.afterMinutes', '55']), /afterMinutes/);
+  const described = runner(fx);
+  await described.go(['config', 'describe', 'handover']);
+  assert.match(described.printed.join('\n'), /hand-over/i);
+});
+
 test('set of a tuning key saves the next version on the board, applies it here, and leaves the file alone', async (context) => {
   const fx = fixture(context);
   const run = runner(fx);

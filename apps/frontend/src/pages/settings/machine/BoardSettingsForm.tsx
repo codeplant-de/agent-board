@@ -78,6 +78,34 @@ export function BoardSettingsForm({ draft, problems, dirs, onChange }: Props) {
           </Text>
         )}
       </Stack>
+      <Stack gap="xs">
+        <Switch
+          label="Write a hand-over before the prompt cache expires"
+          description={settingHelp('handover')}
+          checked={draft.handover}
+          onChange={(event) => onChange({ ...draft, handover: event.currentTarget.checked })}
+        />
+        {draft.handover && (
+          <>
+            <TextInput
+              label="Start after (minutes)"
+              description={settingHelp('handover.afterMinutes')}
+              value={draft.handoverAfterMinutes}
+              inputMode="numeric"
+              error={problems.handoverAfterMinutes}
+              onChange={(event) => onChange({ ...draft, handoverAfterMinutes: event.currentTarget.value })}
+            />
+            <TextInput
+              label="Smallest context (tokens)"
+              description={settingHelp('handover.minContextTokens')}
+              value={draft.handoverMinContextTokens}
+              inputMode="numeric"
+              error={problems.handoverMinContextTokens}
+              onChange={(event) => onChange({ ...draft, handoverMinContextTokens: event.currentTarget.value })}
+            />
+          </>
+        )}
+      </Stack>
       <LabelsEditor draft={draft} problems={problems.labels} dirs={dirs} onChange={onChange} />
     </Stack>
   );

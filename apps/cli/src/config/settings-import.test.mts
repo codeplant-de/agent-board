@@ -38,6 +38,7 @@ test('settingsFromConfig reads the tuning keys, the labels and the defaults, and
     lanes: { reviews: { skills: ['review-pr'], slots: 2, cwd: '~/work/app' }, general: { skills: ['*'], slots: 3 } },
     pauseAfterMinutes: 7,
     usageLimits: { fiveHour: 80, extra: 1, priority: null },
+    handover: { afterMinutes: 30 },
     dirs: { '/srv/a': { label: '  App  ' }, '/srv/b': {}, '/srv/c/../d': { label: 'D' } },
   });
   assert.deepEqual(settings.lanes, { reviews: { slots: 2 }, general: { slots: 3, default: true } });
@@ -46,6 +47,7 @@ test('settingsFromConfig reads the tuning keys, the labels and the defaults, and
   assert.equal(settings.inactivityMinutes, 15);
   assert.equal(settings.maxRunHours, 6);
   assert.deepEqual(settings.usageLimits, { fiveHour: 80, priority: 'urgent' });
+  assert.deepEqual(settings.handover, { afterMinutes: 30, minContextTokens: 40_000 });
   assert.deepEqual(settings.labels, { '/srv/a': 'App', '/srv/d': 'D' });
   assert.deepEqual(settingsFromConfig({}).settings, defaultMachineSettings());
 });

@@ -26,7 +26,14 @@ import {
   parseDuration,
   ContractError,
 } from '@agent-board/shared';
-import type { AutoUpdate, BoardUsageLimits, IntakeClose, MachineSettings, Priority } from '@agent-board/shared';
+import type {
+  AutoUpdate,
+  BoardHandover,
+  BoardUsageLimits,
+  IntakeClose,
+  MachineSettings,
+  Priority,
+} from '@agent-board/shared';
 
 import { MAX_IGNORE_CHARS, MAX_IGNORE_PATTERNS, parseIgnorePatterns } from '../watch/shapes.mts';
 import { ConfigError } from './config-error.mts';
@@ -160,6 +167,8 @@ export interface Config {
   repos: Record<string, string>;
   // Undefined when config.json has no `usageLimits` key: nothing is held back for usage.
   usageLimits?: UsageLimits;
+  // Undefined when the board's settings have no `handover`: no hand-overs, and a run with a session always resumes it.
+  handover?: BoardHandover;
   // The instructions for the title the agent writes after a task's first turn; undefined uses the built-in ones
   // (`DEFAULT_TITLE_PROMPT`).
   titlePrompt?: string;
@@ -178,6 +187,8 @@ export interface Paths {
   logDir: string;
   // Per-task records of the Claude sessions this machine started (see sessions.mts).
   sessionDir: string;
+  // Per-task records of each session's last request and its hand-over (see worker/handover.mts).
+  handoverDir: string;
   // The checks of waiting tasks this machine runs (see waits.mts).
   waitDir: string;
   // What the machine learned of each directory's skills and models (see catalog/cache.mts).
@@ -201,6 +212,7 @@ export function getPaths(env: NodeJS.ProcessEnv = process.env): Paths {
     configFile: join(configDir, 'config.json'),
     logDir: join(stateDir, 'logs'),
     sessionDir: join(stateDir, 'sessions'),
+    handoverDir: join(stateDir, 'handover'),
     waitDir: join(stateDir, 'waits'),
     catalogDir: join(stateDir, 'catalog'),
     watchDir: join(stateDir, 'watches'),
@@ -759,6 +771,7 @@ export function parseConfig(raw: unknown, board: BoardSettingsState = defaultBoa
     ...parseAgents(raw['agents']),
     repos,
     ...(usageLimits === undefined ? {} : { usageLimits }),
+    ...(settings.handover === undefined ? {} : { handover: settings.handover }),
     ...(titlePrompt === undefined ? {} : { titlePrompt }),
     ...(dirs === undefined ? {} : { dirs }),
     ...(intakeScripts === undefined ? {} : { intakeScripts }),

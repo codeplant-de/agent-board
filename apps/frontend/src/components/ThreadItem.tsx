@@ -1,15 +1,18 @@
-import { formatAnswers, UNREADABLE_TEXT, type Question } from '@agent-board/shared';
-import { Badge, Group, Paper, Spoiler, Stack, Text, ThemeIcon } from '@mantine/core';
+import { formatAnswers, handoverSummary, UNREADABLE_TEXT, type Question } from '@agent-board/shared';
+import { Anchor, Badge, Group, Paper, Spoiler, Stack, Text, ThemeIcon } from '@mantine/core';
 import {
   IconCircleDot,
   IconEye,
+  IconFileText,
   IconLockOff,
   IconMessageQuestion,
   IconRobot,
   IconServer,
   IconUser,
 } from '@tabler/icons-react';
+import { useState } from 'react';
 import { answerTo } from '../lib/answers';
+import { isHandover } from '../lib/handover';
 import { ago, clock, stamp } from '../lib/time';
 import type { ThreadNote } from '../lib/trpc';
 import { isWatchNote, splitWatchNote } from '../lib/watches';
@@ -184,11 +187,51 @@ function WatchEvent({ note }: { note: ThreadNote }) {
   );
 }
 
+/** The summary an agent wrote for its successor before the session's prompt cache expired: a compact row, the summary folded away. */
+function HandoverNote({ note }: { note: ThreadNote }) {
+  const at = new Date(note.createdAt);
+  const summary = handoverSummary(note);
+  const [open, setOpen] = useState(false);
+  return (
+    <Group gap="xs" wrap="nowrap" align="flex-start" px="xs" data-testid="handover-note">
+      <IconFileText size={14} color="var(--mantine-color-dimmed)" style={{ marginTop: 3, flexShrink: 0 }} />
+      <Stack gap={2} style={{ flex: 1, minWidth: 0 }}>
+        <Text size="xs" c="dimmed">
+          <Text span size="xs" fw={600}>
+            Hand-over
+          </Text>
+          {' · '}the agent wrote it before the session&apos;s prompt cache expired{' '}
+          <Text span size="xs" c="dimmed" title={stamp(at)}>
+            · {clock(at)}
+          </Text>
+        </Text>
+        {summary && (
+          <Anchor
+            component="button"
+            type="button"
+            size="xs"
+            onClick={() => setOpen(!open)}
+            style={{ alignSelf: 'flex-start' }}
+          >
+            {open ? 'Hide' : 'Show'}
+          </Anchor>
+        )}
+        {open && (
+          <Paper withBorder p="xs">
+            <Markdown>{summary}</Markdown>
+          </Paper>
+        )}
+      </Stack>
+    </Group>
+  );
+}
+
 export function ThreadItem({ note, thread, openQuestionId }: Props) {
   const at = new Date(note.createdAt);
   if (note.unreadable) return <UnreadableNote note={note} />;
   if (note.author === 'server') return <BoardEvent note={note} />;
   if (isWatchNote(note)) return <WatchEvent note={note} />;
+  if (isHandover(note)) return <HandoverNote note={note} />;
   if (note.author === 'system') {
     const [raw = '', ...rest] = note.text.trim().split('\n');
     const more = rest.join('\n').trim();

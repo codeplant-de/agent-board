@@ -2,6 +2,7 @@ import type { CatalogEntry, CatalogStore, InitRecord } from '../../catalog/cache
 import type { Config } from '../../config/config.mts';
 import type { RunFiles, RunRecord } from '../../worker/runtime.mts';
 import type { WorktreeLocks } from '../../worker/worktree-lock.mts';
+import type { HandoverRecord, HandoverStore } from '../../worker/handover.mts';
 import type { SessionStore } from '../../worker/sessions.mts';
 import type { TaskFile, TaskFileStore } from '../../dispatch/task-files.mts';
 import type { UpdateState } from '../../self/update-state.mts';
@@ -920,6 +921,20 @@ export function fakeWorktreeLocks(
       return dirs.filter((dir) => dir !== keep).map((dir) => `unlocked the worktree ${dir}`);
     },
     tasks: () => [...held.keys()],
+  };
+}
+
+// The hand-over records of tasks, in memory.
+export interface FakeHandovers extends HandoverStore {
+  records: Map<string, HandoverRecord>;
+}
+
+export function fakeHandovers(known: [string, HandoverRecord][] = []): FakeHandovers {
+  const records = new Map(known);
+  return {
+    records,
+    read: (taskId) => records.get(taskId),
+    write: (taskId, record) => void records.set(taskId, record),
   };
 }
 

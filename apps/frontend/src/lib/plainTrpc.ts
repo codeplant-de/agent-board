@@ -267,6 +267,7 @@ export function createPlainTRPC(raw: RawTRPC, client: RawClient, keys: Keys | nu
     tasks: {
       done: raw.tasks.done,
       rerun: raw.tasks.rerun,
+      setContinueFrom: raw.tasks.setContinueFrom,
       setPriority: raw.tasks.setPriority,
       setNotBefore: raw.tasks.setNotBefore,
       takeBack: raw.tasks.takeBack,

@@ -212,6 +212,14 @@ Stopping the listener waits for a dispatch tick that is running. The unit's `Tim
 
 The listener checks the API range each time it connects. When the server no longer serves this CLI, the listener logs that and exits, and systemd restarts it every 10 seconds until the CLI matches. When the server is older than the CLI, the listener logs that once and keeps reconnecting with its usual backoff.
 
+### Hand-over before the prompt cache expires (CLI 0.39.0)
+
+A new board setting, `handover`, a new server feature, `task.continue-from`, and a migration that adds the clear column `task.continue_from`. No version number is raised, and nothing changes until you set `handover` for a machine (see [handover](#handover)).
+
+Update the server first, then the CLI on each machine, and set `handover` only after every CLI that applies the machine's settings is 0.39.0 or newer. An older CLI ignores the key with a warning on every tick, so it neither writes hand-overs nor starts fresh from one, and `board config set` on it refuses to save over the document. A hand-over is an ordinary agent comment on the wire, so older CLIs and `board show` read it as one.
+
+The per-task choice (**Start fresh from hand-over**, **Resume session instead**) is the task's `continueFrom` field. An older CLI ignores it and resumes.
+
 ### Machine settings on the board (CLI 0.38.0)
 
 **This raises `MIN_CLIENT`**, from 9 to 10 (`API_VERSION` is 10 too, and a CLI at 0.38.0 needs a server at 10: `MIN_SERVER` is 10). The server and every machine's CLI update together, in the order under [A raised MIN_CLIENT](#a-raised-min_client). `LEGACY_CONTRACT` stays 9. A new server feature, `machine.settings`: the tuning of each machine (`lanes`, `pauseAfterMinutes`, `inactivityMinutes`, `maxRunHours`, `usageLimits` and the labels of its directories) lives on the board, in a sealed document per machine, and `config.json` keeps the rest (see [Machine settings on the board](#machine-settings-on-the-board)). A migration adds the table `machine_settings`, and a CLI before this release would read its tuning keys from the file and silently ignore the board, which is why older CLIs are refused.
@@ -621,6 +629,7 @@ These are the settings the board holds for each machine, sealed with your data k
 | `inactivityMinutes` | A run with no tool call for this long is stopped.                                                                                                                                                                    | 15                               |
 | `maxRunHours`       | A run is stopped after this long, however busy.                                                                                                                                                                      | 6                                |
 | `usageLimits`       | Holds Todo tasks back while Claude usage is high. See [usageLimits](#usagelimits).                                                                                                                                   | Absent.                          |
+| `handover`          | Writes a hand-over of a parked task's Claude session shortly before its prompt cache expires, and starts the next run fresh from it once the cache has expired. Present (even `{}`): on. See [handover](#handover).  | Absent.                          |
 | `labels`            | A short name the New task form shows with the path. 1 to 64 characters, no control characters, no space around it. It lives in the settings the board holds for the machine, not in config.json. See [dirs](#dirs).  | Absent.                          |
 
 <!-- board-keys:end -->
@@ -649,6 +658,19 @@ A setting on the board (see [Machine settings on the board](#machine-settings-on
 - `priority` is the lowest priority that still starts: `urgent` (the default), `high` or `normal`. `low` is refused, since it would hold nothing.
 
 [Usage limits](workers.md#usage-limits) describes what is held and when.
+
+### handover
+
+A setting on the board (see [Machine settings on the board](#machine-settings-on-the-board)). While it is there, the machine has the agent of a parked task write a hand-over before the session's prompt cache expires, and starts the next run fresh from it once the cache has expired. `board config set handover '{}'` turns it on with the defaults, and `board config unset handover` turns it off.
+
+```json
+"handover": { "afterMinutes": 50, "minContextTokens": 40000 }
+```
+
+- `afterMinutes` is how long after the session's last request the hand-over run may start, from 5 to 54. The default is 50. The run is skipped when it cannot start before minute 55, because the cache expires at 60.
+- `minContextTokens` is the smallest context, in tokens at the session's last request, that gets a hand-over. The default is 40,000. A smaller session costs little to resume.
+
+Without the setting nothing changes: no hand-over runs, and every run that has a session to resume resumes it. [Hand-over before the cache expires](workers.md#hand-over-before-the-cache-expires) describes when the run starts and how the next run is picked.
 
 ### agents
 

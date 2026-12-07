@@ -23,6 +23,7 @@ import {
   isSafeTaskId,
   isSafeWorkdir,
   isStatus,
+  nextContinuation,
   parseQuestions,
   PRIORITIES,
   QuestionError,
@@ -49,6 +50,7 @@ import {
 import { resolveScheduleId } from './ids.mts';
 import type { Choice, Scheduled, ScheduledAfter, ScheduleFlags } from './schedule.mts';
 import { publishWatches } from '../watch/publish.mts';
+import { clockTime } from '../watch/fence.mts';
 import { newWatchId } from '../watch/store.mts';
 import type { WatchStore } from '../watch/store.mts';
 
@@ -245,7 +247,18 @@ export async function ask(context: LinkingContext, id: string, path: string): Pr
   confirm(context, `asked ${count} on ${id}, now in needs-me  ${context.taskLink(id)}`);
 }
 
-export function renderThread(task: Task, notes: Note[]): string {
+// How the next run of a parked task continues, once its last run left a hand-over; undefined otherwise.
+function continuationLine(task: Task, notes: Note[], now: Date): string | undefined {
+  if (task.closed || task.status === 'done') return undefined;
+  const next = nextContinuation({ task, notes, now });
+  if (next === undefined) return undefined;
+  const cache = `${now < next.expiresAt ? 'cache warm until' : 'cache expired at'} ${clockTime(next.expiresAt, now)}`;
+  const way = next.way === 'session' ? 'resumes its session' : 'starts fresh from the hand-over';
+  return `next run: ${way} (${cache}${next.chosen ? ', your choice' : ''})`;
+}
+
+export function renderThread(task: Task, notes: Note[], now: Date = new Date()): string {
+  const continuation = continuationLine(task, notes, now);
   const lines = [
     `# ${task.title}`,
     '',
@@ -254,6 +267,7 @@ export function renderThread(task: Task, notes: Note[]): string {
     ...(task.forkOf === undefined ? [] : [`fork of: ${task.forkOf}`]),
     ...task.prs.map((pr) => `pr: ${pr.url}`),
     ...(task.sessionId ? [`session: ${task.sessionId} · ${task.machine ?? '-'}:${task.workdir ?? '-'}`] : []),
+    ...(continuation === undefined ? [] : [continuation]),
     '',
     '## Input',
     '',

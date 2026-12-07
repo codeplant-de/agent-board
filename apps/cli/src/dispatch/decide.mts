@@ -47,6 +47,8 @@ export interface LaneRun {
   borrowed: boolean;
   startedAt: Date | undefined;
   pauseRequested: boolean;
+  // A hand-over run: short, and never paused for a lane's own work.
+  handover?: boolean;
 }
 
 export interface Start {
@@ -110,6 +112,7 @@ export function planPauses(input: {
       .filter(
         (run) =>
           run.borrowed &&
+          run.handover !== true &&
           run.startedAt !== undefined &&
           input.now.getTime() - run.startedAt.getTime() >= input.pauseAfterMinutes * 60_000,
       )
@@ -136,7 +139,7 @@ export function nextPauseAt(input: {
     if (inLane.length < lane.slots || (input.waitingOwn.get(lane.name) ?? 0) === 0) continue;
     if (inLane.some((run) => run.pauseRequested)) continue;
     for (const run of inLane) {
-      if (!run.borrowed || run.startedAt === undefined) continue;
+      if (!run.borrowed || run.handover === true || run.startedAt === undefined) continue;
       const at = run.startedAt.getTime() + input.pauseAfterMinutes * 60_000;
       if (at > input.now.getTime() && (next === undefined || at < next)) next = at;
     }

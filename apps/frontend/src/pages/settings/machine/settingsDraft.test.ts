@@ -16,6 +16,7 @@ const SETTINGS: MachineSettings = {
   inactivityMinutes: 15,
   maxRunHours: 6,
   usageLimits: { fiveHour: 80, priority: 'high' },
+  handover: { afterMinutes: 45, minContextTokens: 1000 },
   labels: { '/work/app': 'App' },
 };
 
@@ -23,6 +24,27 @@ describe('settingsDraft', () => {
   it('round-trips settings through the form', () => {
     expect(settingsFromDraft(draftFrom(SETTINGS))).toEqual({ settings: SETTINGS });
     expect(settingsFromDraft(defaultDraft())).toEqual({ settings: defaultMachineSettings() });
+  });
+
+  it('leaves the hand-over out when the switch is off and fills its defaults when it turns on', () => {
+    const off = draftFrom({ ...SETTINGS, handover: undefined });
+    expect(off.handover).toBe(false);
+    expect(settingsFromDraft(off).settings).not.toHaveProperty('handover');
+    expect(settingsFromDraft({ ...off, handover: true }).settings?.handover).toEqual({
+      afterMinutes: 50,
+      minContextTokens: 40000,
+    });
+  });
+
+  it('names the hand-over field that is out of its limits, and ignores them while the switch is off', () => {
+    const draft = { ...draftFrom(SETTINGS), handoverAfterMinutes: '55', handoverMinContextTokens: '-1' };
+    const { problems } = settingsFromDraft(draft);
+    expect(problems?.handoverAfterMinutes).toBe('A whole number, 5 to 54');
+    expect(problems?.handoverMinContextTokens).toMatch(/whole number/);
+    expect(settingsFromDraft({ ...draft, handover: false }).problems).toBeUndefined();
+    expect(
+      settingsFromDraft({ ...draft, handoverMinContextTokens: '0', handoverAfterMinutes: '5' }).settings?.handover,
+    ).toEqual({ afterMinutes: 5, minContextTokens: 0 });
   });
 
   it('takes the first lane as the default when the document marks none', () => {
@@ -76,8 +98,17 @@ describe('settingsDraft', () => {
     expect(merged.labels).toEqual({ '/work/app': 'App', '/work/b': 'B' });
   });
 
+  it('treats the hand-over as one part, kept or merged together', () => {
+    const origin = draftFrom(SETTINGS);
+    const mine = { ...origin, handoverAfterMinutes: '30' };
+    const theirs = { ...origin, maxRunHours: '8' };
+    expect(changedSections(origin, mine)).toEqual(['handover']);
+    expect(mergeDrafts(origin, mine, theirs)).toMatchObject({ maxRunHours: '8', handoverAfterMinutes: '30' });
+  });
+
   it('names a part in words', () => {
     expect(sectionName('maxRunHours')).toBe('maximum run time');
+    expect(sectionName('handover')).toBe('hand-over');
     expect(sectionName('label /work/app')).toBe('label of /work/app');
   });
 });

@@ -229,8 +229,12 @@ function lineOf(config: Config, raw: Record<string, unknown>, key: Defaulted): s
 
 /** The settings the board holds for this machine as the file's own keys write them: the tuning keys, without the labels. */
 function boardDocument(settings: MachineSettings): Record<string, unknown> {
-  const { labels: _labels, usageLimits, ...rest } = settings;
-  return { ...rest, ...(usageLimits === undefined ? {} : { usageLimits }) };
+  const { labels: _labels, usageLimits, handover, ...rest } = settings;
+  return {
+    ...rest,
+    ...(usageLimits === undefined ? {} : { usageLimits }),
+    ...(handover === undefined ? {} : { handover }),
+  };
 }
 
 export function configShow(deps: ConfigDeps, flags: { json?: boolean } = {}): void {
@@ -266,6 +270,14 @@ export function configShow(deps: ConfigDeps, flags: { json?: boolean } = {}): vo
           ]
             .filter((part) => part !== undefined)
             .join(', ')}  ${source}`
+    }`,
+  );
+  const { handover } = config;
+  deps.print(
+    `${label('handover')}${
+      handover === undefined
+        ? `off  ${source}`
+        : `after ${handover.afterMinutes} min, from ${handover.minContextTokens} tokens of context  ${source}`
     }`,
   );
   const repos = Object.entries(config.repos);

@@ -22,6 +22,25 @@ test("an agent's definition is written private to the user, next to the task's o
   }
 });
 
+test('a run file says which lane runs the task, and whether it is a hand-over run', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-run-'));
+  try {
+    const files = createRunFiles(join(dir, 'run'));
+    const startedAt = new Date('2026-01-01T12:00:00Z');
+    files.writeRun('abc', { lane: 'general', borrowed: true, startedAt });
+    assert.deepEqual(files.readRun('abc'), { lane: 'general', borrowed: true, startedAt });
+    files.writeRun('abc', { lane: 'general', borrowed: false, startedAt, kind: 'handover' });
+    assert.deepEqual(files.readRun('abc'), { lane: 'general', borrowed: false, startedAt, kind: 'handover' });
+    writeFileSync(
+      join(dir, 'run', 'abc.run'),
+      JSON.stringify({ lane: 'g', borrowed: false, startedAt: startedAt.toISOString(), kind: 'other' }),
+    );
+    assert.equal(files.readRun('abc')?.kind, undefined, 'only the one known kind');
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
 test('the run directory: an override, the runtime directory, then on macOS the state directory', () => {
   assert.equal(runDir({ AGENT_BOARD_RUN_DIR: '/x/run', XDG_RUNTIME_DIR: '/run/user/1' }, 'linux'), '/x/run');
   assert.equal(runDir({ XDG_RUNTIME_DIR: '/run/user/1000' }, 'linux'), '/run/user/1000/agent-board');

@@ -20,3 +20,4 @@ export * from './agentGrants.mts';
 export * from './machine-settings.mts';
 export * from './machine-settings-schema.mts';
 export * from './machine-settings-document.mts';
+export * from './handover.mts';

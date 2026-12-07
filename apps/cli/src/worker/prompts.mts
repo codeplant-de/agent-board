@@ -1,4 +1,4 @@
-import { formatAnswers } from '@agent-board/shared';
+import { formatAnswers, isHandoverNote } from '@agent-board/shared';
 import type { Note, Task } from '@agent-board/shared';
 import { plainLine } from '../output/terminal.mts';
 import { START_MARKER, WAKE_MARKER, WATCH_MARKER } from '../task-rules.mts';
@@ -8,8 +8,10 @@ import type { WatchEvent } from '../watch/store.mts';
 
 const byTime = (notes: Note[]): Note[] => [...notes].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 
-// The agent's own notes. The unit's event notes are posted as the agent too, while the task waits, so they do not count.
-const isAgentSpeech = (note: Note): boolean => note.author === 'agent' && !note.text.startsWith(WATCH_MARKER);
+// The agent's own notes. The unit's event notes and the hand-over, a note the worker posts as the agent while the task is parked,
+// do not count: a reply the user sent meanwhile would count as read.
+const isAgentSpeech = (note: Note): boolean =>
+  note.author === 'agent' && !note.text.startsWith(WATCH_MARKER) && !isHandoverNote(note);
 
 const isAnswer = (note: Note): boolean => note.kind === 'answer';
 
@@ -78,7 +80,13 @@ export function writtenSincePreviousRun(task: Task, notes: Note[]): Note[] {
  */
 export function freshThreadBlock(task: Task, notes: Note[]): string | undefined {
   if (
-    !notes.some((note) => note.author !== 'system' && note.author !== 'server' && !note.text.startsWith(WATCH_MARKER))
+    !notes.some(
+      (note) =>
+        note.author !== 'system' &&
+        note.author !== 'server' &&
+        !note.text.startsWith(WATCH_MARKER) &&
+        !isHandoverNote(note),
+    )
   )
     return undefined;
   const written = writtenSincePreviousRun(task, notes);
@@ -157,6 +165,26 @@ export function buildResumePrompt(
   ].join('\n');
 }
 
+/**
+ * What the first message of a new session that continues a task from the hand-over of its previous session says: where it comes
+ * from, the task, the hand-over, and what the resume would have told the old session (`resume`: the reply, the answers, the wake
+ * or the watch events). `summary` is this machine's own copy of the hand-over, not the board's note.
+ */
+export function handoverPrompt(task: Pick<Task, 'id' | 'input'>, summary: string, resume: string): string {
+  return [
+    `This is a new session for board task ${task.id}. Its previous session wrote the hand-over below before its prompt cache expired; continue the task from it.`,
+    `Your task:\n\n${task.input.trim()}`,
+    `Hand-over from the previous session:\n\n${summary.trim()}`,
+    resume,
+    `The thread holds earlier notes: run \`board show ${task.id}\` first to read it.`,
+  ].join('\n\n');
+}
+
+/** What the worker asks a parked session for the hand-over: from what it knows, with no tool call. */
+export function handoverRequestPrompt(taskId: string): string {
+  return `The board needs a hand-over for board task ${taskId}: this session has been idle for a while and its prompt cache expires soon. The next run of the task may start a NEW session that sees only your hand-over, the task's prompt and the user's next message. Write the hand-over now, from what you already know: do not call any tools and do not run any board command. Answer with the hand-over only, in markdown, at most about 600 words, under these headings: Goal; State of the work (repository, branch, worktree path, PR, what is done, what is left, anything uncommitted); Decisions and why; Open questions (what you asked the user, what you are waiting for); Traps (what not to redo or to watch out for). Then end your turn.`;
+}
+
 const SUGGEST_RULE = (id: string): string =>
   `the reply you expect the user to send next, in their voice (for example a go-ahead for your proposed next step): \`board comment --suggest "<reply>" ${id} "<summary>"\`. Skip it when no single reply is obvious, and if the board refuses \`--suggest\`, post the comment without it.`;
 
@@ -208,8 +236,11 @@ export function boardRules(task: Task, options: { asAgent?: boolean } = {}): str
 }
 
 /** Told to a resumed session whose directory is gone, ahead of the reply: it has to get back to its worktree itself. */
-export function goneDirNotice(gone: string, checkout: string): string {
-  return `The directory this session last worked in, ${gone}, no longer exists on this machine (it was deleted, for example when its worktree was cleaned up). This run continues the same session in ${checkout}, the git checkout that held it. Anything in ${gone} that was not committed and pushed is lost. Before you change any files, get back to where you were working: if it was a git worktree, recreate it on its branch the way this repository creates worktrees (see its CLAUDE.md) and move into it, then check that the branch still has your last commits (locally or on the remote), and say in your next board comment which commit you continue from. If the branch is gone as well, say so with \`board comment\` and ask the user how to go on instead of working in this checkout.`;
+export function goneDirNotice(gone: string, checkout: string, options: { fromHandover?: boolean } = {}): string {
+  const where = options.fromHandover
+    ? `The directory the previous session last worked in, ${gone}, no longer exists on this machine (it was deleted, for example when its worktree was cleaned up). This new session starts in ${checkout}, the git checkout that held it.`
+    : `The directory this session last worked in, ${gone}, no longer exists on this machine (it was deleted, for example when its worktree was cleaned up). This run continues the same session in ${checkout}, the git checkout that held it.`;
+  return `${where} Anything in ${gone} that was not committed and pushed is lost. Before you change any files, get back to where you were working: if it was a git worktree, recreate it on its branch the way this repository creates worktrees (see its CLAUDE.md) and move into it, then check that the branch still has your last commits (locally or on the remote), and say in your next board comment which commit you continue from. If the branch is gone as well, say so with \`board comment\` and ask the user how to go on instead of working in this checkout.`;
 }
 
 const FORK_TITLE_CHARS = 200;
